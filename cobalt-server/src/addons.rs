@@ -158,9 +158,18 @@ pub struct WebchatAddonStatus {
     pub port: u16,
     pub https: bool,
     pub llm_url: String,
+    pub llm_engine: String,
+    pub llm_model: String,
+    pub voice_gpu: usize,
+    pub voice_vram_reserve_mb: u64,
+    pub llm_vram_budget_mb: u64,
+    pub tensor_split: Option<String>,
     pub tts_model: String,
     pub tts_voice: String,
     pub endpoint_url: String,
+    pub lan_hostname: String,
+    pub lan_ready: bool,
+    pub lan_setup_cmd: String,
     pub dependencies: Vec<String>,
     pub whisper_installed: bool,
     pub whisper_running: bool,
@@ -879,6 +888,116 @@ pub fn is_webchat_addon_running() -> bool {
     active_webchat_addon_pid().is_some()
 }
 
+/// Default LAN mDNS hostname for WebChat (e.g. `chat.debian.local`).
+pub fn default_webchat_lan_hostname() -> String {
+    let base = local_hostname()
+        .map(|h| h.trim().trim_end_matches(".local").to_string())
+        .filter(|h| !h.is_empty())
+        .unwrap_or_else(|| "cobalt".to_string());
+    format!("chat.{}.local", base)
+}
+
+pub fn resolved_webchat_lan_hostname(wcfg: &crate::webchat::WebchatAddonConfig) -> String {
+    let custom = wcfg.lan_hostname.trim();
+    if custom.is_empty() {
+        default_webchat_lan_hostname()
+    } else if custom.ends_with(".local") {
+        custom.to_string()
+    } else {
+        format!("{}.local", custom)
+    }
+}
+
+pub fn write_webchat_lan_script() -> Result<PathBuf> {
+    let dir = addons_data_dir().join("webchat");
+    std::fs::create_dir_all(&dir)?;
+    let path = dir.join("setup-lan-hostname.sh");
+    std::fs::write(&path, crate::webchat::EMBEDDED_WEBCHAT_LAN_SCRIPT)?;
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+    }
+    Ok(path)
+}
+
+pub fn is_webchat_lan_ready(lan_host: &str) -> bool {
+    let avahi_ok = std::fs::read_to_string("/etc/avahi/hosts")
+        .map(|s| s.lines().any(|l| {
+            let trimmed = l.trim();
+            !trimmed.starts_with('#')
+                && trimmed.split_whitespace().any(|tok| tok.eq_ignore_ascii_case(lan_host))
+        }))
+        .unwrap_or(false);
+    let socket_ok = std::path::Path::new("/etc/systemd/system/cobalt-webchat-http.socket").is_file()
+        && std::net::TcpStream::connect_timeout(
+            &std::net::SocketAddr::from(([127, 0, 0, 1], 80)),
+            Duration::from_millis(120),
+        )
+        .is_ok();
+    avahi_ok && socket_ok
+}
+
+/// Automatically configures `chat.<hostname>.local`, port 80 -> WebChat forwarding, and UFW LAN rules
+/// when running as root, with passwordless sudo, or from an interactive terminal.
+pub fn ensure_webchat_lan_setup(lan_host: &str, port: u16) -> bool {
+    let Ok(script) = write_webchat_lan_script() else {
+        return false;
+    };
+    if is_webchat_lan_ready(lan_host) {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::IsTerminal;
+        let port_s = port.to_string();
+        // 1) Already root
+        let is_root = std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .map(|s| s.trim() == "0")
+            .unwrap_or(false);
+        if is_root {
+            let _ = std::process::Command::new(&script)
+                .args([lan_host, &port_s])
+                .status();
+            return is_webchat_lan_ready(lan_host);
+        }
+        // 2) Passwordless sudo
+        let has_nopasswd_sudo = std::process::Command::new("sudo")
+            .args(["-n", "true"])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null())
+            .status()
+            .map(|s| s.success())
+            .unwrap_or(false);
+        if has_nopasswd_sudo {
+            let _ = std::process::Command::new("sudo")
+                .arg("-n")
+                .arg(&script)
+                .args([lan_host, &port_s])
+                .status();
+            return is_webchat_lan_ready(lan_host);
+        }
+        // 3) Interactive terminal (e.g. `cobalt-server -a webchat -start`)
+        if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
+            println!(
+                "Setting up LAN access for http://{} (Avahi + port 80 -> :{} + UFW)...",
+                lan_host, port
+            );
+            let _ = std::process::Command::new("sudo")
+                .arg(&script)
+                .args([lan_host, &port_s])
+                .status();
+            return is_webchat_lan_ready(lan_host);
+        }
+    }
+    false
+}
+
 pub fn webchat_addon_status(_cfg: &CobaltServerConfig) -> WebchatAddonStatus {
     let wcfg = crate::webchat::WebchatAddonConfig::load();
     let pid = active_webchat_addon_pid();
@@ -886,6 +1005,17 @@ pub fn webchat_addon_status(_cfg: &CobaltServerConfig) -> WebchatAddonStatus {
         .ok()
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
+    let lan_hostname = resolved_webchat_lan_hostname(&wcfg);
+    let lan_ready = is_webchat_lan_ready(&lan_hostname);
+    let script_path = addons_data_dir()
+        .join("webchat")
+        .join("setup-lan-hostname.sh");
+    let lan_setup_cmd = format!(
+        "sudo {} {} {}",
+        script_path.display(),
+        lan_hostname,
+        wcfg.port
+    );
     let host_disp = if wcfg.host == "0.0.0.0" {
         local_hostname()
             .map(|h| format!("{}.local", h))
@@ -894,6 +1024,12 @@ pub fn webchat_addon_status(_cfg: &CobaltServerConfig) -> WebchatAddonStatus {
         wcfg.host.clone()
     };
     let scheme = if wcfg.https { "https" } else { "http" };
+    let endpoint_url = if lan_ready && !wcfg.https {
+        format!("http://{}", lan_hostname)
+    } else {
+        format!("{}://{}:{}", scheme, host_disp, wcfg.port)
+    };
+    let plan = crate::webchat::compute_voice_and_llm_vram_plan(&wcfg);
     WebchatAddonStatus {
         id: "webchat".to_string(),
         installed: is_addon_installed("webchat"),
@@ -903,9 +1039,18 @@ pub fn webchat_addon_status(_cfg: &CobaltServerConfig) -> WebchatAddonStatus {
         port: wcfg.port,
         https: wcfg.https,
         llm_url: wcfg.llm_url.clone(),
+        llm_engine: wcfg.llm_engine.clone(),
+        llm_model: wcfg.llm_model.clone(),
+        voice_gpu: plan.voice_gpu,
+        voice_vram_reserve_mb: plan.voice_reserve_mib,
+        llm_vram_budget_mb: plan.llm_vram_budget_mib,
+        tensor_split: plan.tensor_split,
         tts_model: wcfg.tts_model.clone(),
         tts_voice: wcfg.tts_voice.clone(),
-        endpoint_url: format!("{}://{}:{}", scheme, host_disp, wcfg.port),
+        endpoint_url,
+        lan_hostname,
+        lan_ready,
+        lan_setup_cmd,
         dependencies: addon_dependencies("webchat"),
         whisper_installed: is_addon_installed("whisper"),
         whisper_running: is_whisper_addon_running(),
@@ -915,6 +1060,10 @@ pub fn webchat_addon_status(_cfg: &CobaltServerConfig) -> WebchatAddonStatus {
 
 /// Start the detached always-on Webchat addon daemon (auto-installs/starts `whisper` dependency).
 pub async fn start_webchat_addon(server_cfg: &CobaltServerConfig) -> Result<WebchatAddonStatus> {
+    let wcfg_pre = crate::webchat::WebchatAddonConfig::load();
+    let lan_host = resolved_webchat_lan_hostname(&wcfg_pre);
+    let _ = ensure_webchat_lan_setup(&lan_host, wcfg_pre.port);
+
     if active_webchat_addon_pid().is_some() {
         return Ok(webchat_addon_status(server_cfg));
     }
@@ -927,9 +1076,23 @@ pub async fn start_webchat_addon(server_cfg: &CobaltServerConfig) -> Result<Webc
         if !is_addon_installed(&dep) {
             let _ = install_addon_from_github(&dep).await;
         }
-        if dep == "whisper" && !is_whisper_addon_running() {
-            // Auto-start Whisper dependency when whisper-server + model are available
-            let _ = start_whisper_addon(server_cfg).await;
+        if dep == "whisper" {
+            // Pin Whisper to the dedicated Voice VRAM pool GPU so it shares the same
+            // dedicated pool as audio.cpp TTS and never steals VRAM from GPU 0 / LLM.
+            let plan = crate::webchat::compute_voice_and_llm_vram_plan(&wcfg_pre);
+            let mut wh_cfg = WhisperAddonConfig::load();
+            let desired_gpu = plan.voice_gpu as u32;
+            let gpu_changed = wh_cfg.use_gpu && wh_cfg.gpu_device != desired_gpu;
+            if gpu_changed {
+                wh_cfg.gpu_device = desired_gpu;
+                let _ = wh_cfg.save();
+                if is_whisper_addon_running() {
+                    let _ = stop_whisper_addon().await;
+                }
+            }
+            if !is_whisper_addon_running() {
+                let _ = start_whisper_addon(server_cfg).await;
+            }
         }
     }
 

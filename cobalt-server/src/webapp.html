@@ -2015,6 +2015,11 @@ function readWebchatAddonForm() {
     tts_voice: (g('addon-wc-tts-voice')?.value || wc.tts_voice || 'en_woman').trim(),
     tts_language: (g('addon-wc-tts-lang')?.value || wc.tts_language || 'en').trim(),
     whisper_url: (g('addon-wc-whisper')?.value ?? wc.whisper_url ?? '').trim(),
+    lan_hostname: (g('addon-wc-lan-host')?.value ?? wc.lan_hostname ?? '').trim(),
+    llm_engine: (g('addon-wc-llm-engine')?.value ?? wc.llm_engine ?? '').trim(),
+    llm_model: (g('addon-wc-llm-model')?.value ?? wc.llm_model ?? '').trim(),
+    voice_vram_reserve_mb: Math.max(512, Number(g('addon-wc-voice-vram')?.value || wc.voice_vram_reserve_mb || 2560)),
+    voice_gpu_device: Number(g('addon-wc-voice-gpu')?.value ?? wc.voice_gpu_device ?? -1),
   };
 }
 async function saveWebchatAddonConfig() {
@@ -2214,6 +2219,9 @@ function renderAddonsBody() {
   if (addonsSelectedId === 'webchat') {
     const wcModels = wc.tts_models || [];
     const wcVoicesMap = wc.voices_by_model || {};
+    const wcLlmEngines = wc.llm_engines || [];
+    const wcLlmModels = wc.llm_models || [];
+    const wcGpus = wc.gpus || [];
     const curVoices = wcVoicesMap[wcCfg.tts_model] || Object.values(wcVoicesMap).flat() || ['en_woman', 'en_man'];
     const uniqueVoices = [...new Set(curVoices.length ? curVoices : ['en_woman', 'en_man'])];
     el.innerHTML = `
@@ -2246,9 +2254,59 @@ function renderAddonsBody() {
         <button class="btn btn-sm" onclick="selectAddon('whisper')">Configure Whisper →</button>
       </div>
 
+      <div class="engine-group" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;">
+        <div style="font-size:12px;">
+          <strong>LAN Address:</strong> <code>http://${esc(wcSt.lan_hostname || 'chat.debian.local')}</code>
+          <span class="stat-chip" style="margin-left:6px;${wcSt.lan_ready ? 'color:#4ADE80;border-color:rgba(74,222,128,0.45);' : 'color:#F0B429;'}">
+            ${wcSt.lan_ready ? '● LAN READY (port 80 + Avahi)' : '○ Needs one-time sudo setup'}
+          </span>
+          ${!wcSt.lan_ready && wcSt.lan_setup_cmd ? `<div class="muted" style="font-size:11px;margin-top:4px;">Run once in terminal (or <code>cobalt-server -a webchat -start</code>): <code>${esc(wcSt.lan_setup_cmd)}</code></div>` : ''}
+        </div>
+      </div>
+
+      <div class="engine-group" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;">
+        <div style="font-size:12px;">
+          <strong>Dedicated VRAM Pools:</strong>
+          <span class="stat-chip" style="margin-left:6px;color:#60A5FA;border-color:rgba(96,165,250,0.45);">
+            Voice (Whisper + TTS): ${wcSt.voice_vram_reserve_mb || 2560} MiB on GPU ${wcSt.voice_gpu ?? 0}
+          </span>
+          <span class="stat-chip" style="margin-left:6px;color:#4ADE80;border-color:rgba(74,222,128,0.45);">
+            LLM Pool (:8080): ${((wcSt.llm_vram_budget_mb || 0) / 1024).toFixed(1)} GiB${wcSt.tensor_split ? ` (-ts ${esc(wcSt.tensor_split)})` : ''}
+          </span>
+        </div>
+      </div>
+
       <div class="engine-group" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;padding:12px;">
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">LLM Engine (auto-launch on :8080)</label>
+          <select id="addon-wc-llm-engine" class="input" style="width:100%;">
+            <option value="" ${!wcCfg.llm_engine ? 'selected' : ''}>Auto (Cobalt Server active engine)</option>
+            ${wcLlmEngines.filter(e => e.installed).map(e =>
+              `<option value="${esc(e.id)}" ${e.id === wcCfg.llm_engine ? 'selected' : ''}>${esc(e.name)}</option>`
+            ).join('')}
+          </select>
+        </div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">LLM Model (auto-launch on :8080)</label>
+          <select id="addon-wc-llm-model" class="input" style="width:100%;">
+            <option value="" ${!wcCfg.llm_model ? 'selected' : ''}>Auto (Cobalt Server active model)</option>
+            ${wcLlmModels.map(m =>
+              `<option value="${esc(m.id)}" ${m.id === wcCfg.llm_model ? 'selected' : ''}>${esc(m.id)} (${Number(m.size_gb || 0).toFixed(1)} GB)</option>`
+            ).join('')}
+          </select>
+        </div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Dedicated Voice VRAM Pool (MiB)</label>
+          <input id="addon-wc-voice-vram" type="number" min="512" step="256" class="input" value="${wcCfg.voice_vram_reserve_mb || 2560}" style="width:100%;" />
+        </div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Voice Pool GPU (Whisper + TTS)</label>
+          <select id="addon-wc-voice-gpu" class="input" style="width:100%;">
+            <option value="-1" ${(wcCfg.voice_gpu_device ?? -1) < 0 ? 'selected' : ''}>Auto (Dedicated GPU ${wcSt.voice_gpu ?? 0})</option>
+            ${wcGpus.map(g =>
+              `<option value="${g.index}" ${Number(wcCfg.voice_gpu_device) === g.index ? 'selected' : ''}>GPU ${g.index}: ${esc(g.name)} (${Math.round(g.vram_total_mib / 1024)} GB)</option>`
+            ).join('')}
+          </select>
+        </div>
         <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Host</label><input id="addon-wc-host" class="input" value="${esc(wcCfg.host || '0.0.0.0')}" style="width:100%;" /></div>
         <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Port</label><input id="addon-wc-port" type="number" class="input" value="${wcCfg.port || 8084}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">LAN Hostname (default: auto)</label><input id="addon-wc-lan-host" class="input" placeholder="${esc(wcSt.lan_hostname || 'chat.debian.local')}" value="${esc(wcCfg.lan_hostname || '')}" style="width:100%;" /></div>
         <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">LLM Backend</label><div class="input" style="width:100%;opacity:0.85;cursor:default;">Auto — active LLM on :8080</div></div>
         <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">audio.cpp TTS Model</label>
           <select id="addon-wc-tts-model" class="input" style="width:100%;">

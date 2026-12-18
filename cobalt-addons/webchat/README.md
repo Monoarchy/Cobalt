@@ -14,6 +14,7 @@ Clean, always-on dark web chat UI for **Cobalt 0.1** (`:8084` by default).
 - **audio.cpp Voices (Default: Qwen3-TTS 0.6B)**: Select supported emulated voices and toggle the speaker button (muted/OFF by default). Clicking it lists the text being sent to TTS and reads it aloud once synthesized.
 - **Server-Side Chats + Secure Wipe**: Chats are saved inside `~/.local/share/cobalt-server/addons/webchat/chats/`. Deleting a chat overwrites the file with random bytes + zeroes, fsyncs, truncates, renames, unlinks, and fsyncs the directory so it cannot be recovered.
 - **Always-On Background Service**: Keeps running even if you close `cobalt-server`.
+- **Automatic LAN Hostname (`http://chat.<hostname>.local`)**: On Linux, starting WebChat from a terminal (`cobalt-server -a webchat -start`) automatically configures Avahi mDNS (`chat.<hostname>.local`), a lightweight `systemd-socket-proxyd` port `80` → `:8084` proxy, and UFW LAN rules so any device on the same LAN can open `http://chat.<hostname>.local` directly.
 
 ## CLI Usage
 ```bash

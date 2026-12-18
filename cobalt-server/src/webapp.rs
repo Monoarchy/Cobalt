@@ -3380,6 +3380,44 @@ async fn handle_addons_get(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
         voices_by_model.insert(m.id.clone(), crate::webchat::list_voices_for_model(m));
     }
 
+    // Available LLM engines, LLM models, and GPUs for WebChat auto-launch & Voice VRAM pool UI
+    let llm_engines: Vec<Value> = detect_engines(&cfg)
+        .into_iter()
+        .filter(|e| e.kind.is_llm())
+        .map(|e| {
+            json!({
+                "id": e.kind.as_str(),
+                "name": e.kind.display_name(),
+                "installed": e.installed,
+            })
+        })
+        .collect();
+    let mut llm_disc_cfg = cfg.clone();
+    if !llm_disc_cfg.engine.is_llm() {
+        llm_disc_cfg.engine = crate::config::EngineKind::Pxa;
+    }
+    let llm_models: Vec<Value> = crate::models::discover_models(&llm_disc_cfg)
+        .into_iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "size_gb": (m.size_bytes as f64) / 1_073_741_824.0,
+            })
+        })
+        .collect();
+    let gpus_list: Vec<Value> = crate::monitor::sample_metrics()
+        .gpus
+        .into_iter()
+        .enumerate()
+        .map(|(idx, g)| {
+            json!({
+                "index": idx,
+                "name": g.name,
+                "vram_total_mib": g.vram_total_mib,
+            })
+        })
+        .collect();
+
     Json(json!({
         "repo": crate::addons::ADDONS_REPO,
         "online": online,
@@ -3398,6 +3436,9 @@ async fn handle_addons_get(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
             "chats_dir": crate::webchat::webchat_chats_dir().display().to_string(),
             "tts_models": audiocpp_models,
             "voices_by_model": voices_by_model,
+            "llm_engines": llm_engines,
+            "llm_models": llm_models,
+            "gpus": gpus_list,
         }
     }))
 }

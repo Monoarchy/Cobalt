@@ -1918,14 +1918,22 @@ impl EngineSupervisor {
                 .extra_args
                 .iter()
                 .any(|a| a == "-fa" || a == "--flash-attn" || a.starts_with("--flash-attn="));
+            let has_active_lora = model.lora_adapters.iter().any(|p| p.exists());
             let kv_val = kv_type.cli_value();
             if !has_ctk {
                 c.arg("-ctk").arg(kv_val);
             }
             if !has_ctv {
-                c.arg("-ctv").arg(kv_val);
+                // llama.cpp / pxa disables flash attention when --lora is attached, and
+                // quantized V cache throws "Quantized V cache cannot be used without flash attention".
+                let ctv_val = if has_active_lora && kv_type != KvCacheType::Fp16 {
+                    "f16"
+                } else {
+                    kv_val
+                };
+                c.arg("-ctv").arg(ctv_val);
             }
-            if kv_type != KvCacheType::Fp16 && !has_fa {
+            if kv_type != KvCacheType::Fp16 && !has_fa && !has_active_lora {
                 c.arg("-fa").arg("on");
             }
 

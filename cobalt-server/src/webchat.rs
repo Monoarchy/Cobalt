@@ -30,6 +30,8 @@ pub const EMBEDDED_WEBCHAT_HTML: &str =
     include_str!("../../cobalt-addons/webchat/webchat.html");
 pub const EMBEDDED_WEBCHAT_MANIFEST: &str =
     include_str!("../../cobalt-addons/webchat/addon.json");
+pub const EMBEDDED_WEBCHAT_LAN_SCRIPT: &str =
+    include_str!("../../cobalt-addons/webchat/setup-lan-hostname.sh");
 
 pub const QWEN3_CUSTOM_SPEAKERS: &[&str] = &[
     "ryan", "vivian", "serena", "aiden", "dylan", "eric", "ono_anna", "sohee", "uncle_fu",
@@ -53,6 +55,29 @@ pub struct WebchatAddonConfig {
     pub tts_voice: String,
     pub tts_language: String,
     pub whisper_url: String,
+    /// Optional LAN mDNS hostname (blank = auto `chat.<hostname>.local`, e.g. `chat.debian.local`).
+    #[serde(default)]
+    pub lan_hostname: String,
+    /// LLM engine to auto-launch when starting WebChat (blank = Cobalt Server's active LLM engine).
+    #[serde(default)]
+    pub llm_engine: String,
+    /// LLM model ID to auto-launch on :8080 when starting WebChat (blank = active/first LLM model).
+    #[serde(default)]
+    pub llm_model: String,
+    /// Dedicated VRAM pool (MiB) reserved for Whisper STT + audio.cpp TTS (default 2560 MiB).
+    #[serde(default = "default_voice_vram_reserve_mb")]
+    pub voice_vram_reserve_mb: u32,
+    /// Dedicated GPU index for Whisper + TTS (-1 = Auto: last GPU on multi-GPU rigs, else GPU 0).
+    #[serde(default = "default_voice_gpu_device")]
+    pub voice_gpu_device: i32,
+}
+
+fn default_voice_vram_reserve_mb() -> u32 {
+    2560
+}
+
+fn default_voice_gpu_device() -> i32 {
+    -1
 }
 
 impl Default for WebchatAddonConfig {
@@ -69,7 +94,86 @@ impl Default for WebchatAddonConfig {
             tts_voice: "en_woman".to_string(),
             tts_language: "en".to_string(),
             whisper_url: String::new(),
+            lan_hostname: String::new(),
+            llm_engine: String::new(),
+            llm_model: String::new(),
+            voice_vram_reserve_mb: default_voice_vram_reserve_mb(),
+            voice_gpu_device: default_voice_gpu_device(),
         }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct VoiceLlmVramPlan {
+    pub gpu_count: usize,
+    pub voice_gpu: usize,
+    pub voice_reserve_mib: u64,
+    pub total_vram_mib: u64,
+    pub llm_vram_budget_mib: u64,
+    pub tensor_split: Option<String>,
+}
+
+/// Computes the dedicated Voice VRAM pool (Whisper STT + audio.cpp TTS) and the remaining
+/// VRAM budget + per-GPU tensor-split for the LLM on `:8080`.
+pub fn compute_voice_and_llm_vram_plan(wcfg: &WebchatAddonConfig) -> VoiceLlmVramPlan {
+    let metrics = crate::monitor::sample_metrics();
+    let gpu_count = metrics.gpus.len();
+    let voice_reserve_mib = (wcfg.voice_vram_reserve_mb.max(512)) as u64;
+
+    if gpu_count == 0 {
+        return VoiceLlmVramPlan {
+            gpu_count: 0,
+            voice_gpu: 0,
+            voice_reserve_mib,
+            total_vram_mib: 0,
+            llm_vram_budget_mib: 0,
+            tensor_split: None,
+        };
+    }
+
+    let voice_gpu = if wcfg.voice_gpu_device >= 0 {
+        (wcfg.voice_gpu_device as usize).min(gpu_count - 1)
+    } else if gpu_count >= 2 {
+        // Multi-GPU: put Whisper + TTS on the last GPU so GPU 0 stays wide open for LLM
+        gpu_count - 1
+    } else {
+        0
+    };
+
+    let mut total_vram_mib = 0u64;
+    let mut llm_per_gpu: Vec<u64> = Vec::with_capacity(gpu_count);
+    for (idx, g) in metrics.gpus.iter().enumerate() {
+        let g_tot = g.vram_total_mib;
+        total_vram_mib += g_tot;
+        let avail = if idx == voice_gpu {
+            g_tot.saturating_sub(voice_reserve_mib)
+        } else {
+            g_tot
+        };
+        llm_per_gpu.push(avail);
+    }
+
+    let llm_sum: u64 = llm_per_gpu.iter().sum();
+    // Leave 512 MiB headroom for CUDA context / driver overhead
+    let llm_vram_budget_mib = llm_sum.saturating_sub(512);
+
+    let tensor_split = if gpu_count >= 2 && llm_sum > 0 {
+        let parts: Vec<String> = llm_per_gpu
+            .iter()
+            .map(|&v| format!("{:.2}", (v as f64) / (llm_sum as f64)))
+            .collect();
+        Some(parts.join(","))
+    } else {
+        None
+    };
+
+    VoiceLlmVramPlan {
+        gpu_count,
+        voice_gpu,
+        voice_reserve_mib,
+        total_vram_mib,
+        llm_vram_budget_mib,
+        tensor_split,
     }
 }
 
@@ -905,7 +1009,9 @@ async fn handle_tts_speak(
         .arg(&out_path);
 
     if tuning.backend == "cuda" {
-        cmd.arg("--device").arg("0");
+        let wcfg_now = st.cfg.read().clone();
+        let voice_gpu = compute_voice_and_llm_vram_plan(&wcfg_now).voice_gpu;
+        cmd.arg("--device").arg(voice_gpu.to_string());
     }
     for (k, v) in &tuning.session_options {
         cmd.arg("--session-option").arg(format!("{}={}", k, v));
@@ -1034,12 +1140,156 @@ pub fn build_webchat_router(server_cfg: CobaltServerConfig, wcfg: WebchatAddonCo
         .with_state(state)
 }
 
+/// Strip any existing `-ts` / `--tensor-split` flag pair from `extra_args`.
+fn strip_tensor_split_args(args: &[String]) -> Vec<String> {
+    let mut out = Vec::with_capacity(args.len());
+    let mut i = 0;
+    while i < args.len() {
+        let a = args[i].as_str();
+        if a == "-ts" || a == "--tensor-split" {
+            i += 2;
+            continue;
+        }
+        if a.starts_with("--tensor-split=") || a.starts_with("-ts=") {
+            i += 1;
+            continue;
+        }
+        out.push(args[i].clone());
+        i += 1;
+    }
+    out
+}
+
+/// Automatically configures the chosen LLM model for the VRAM remaining after the dedicated
+/// Voice VRAM pool (Whisper + TTS) and launches it on `:8080` if not already running.
+async fn auto_launch_llm_for_webchat(server_cfg: CobaltServerConfig, wcfg: WebchatAddonConfig) {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(180))
+        .build()
+    {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+
+    // Check if Cobalt Server :8080 is reachable and whether an LLM is already loaded.
+    let (already_running, current_model) =
+        resolve_active_llm_on_8080(&client, &wcfg.api_key).await;
+
+    let want_model = wcfg.llm_model.trim().to_string();
+    if already_running {
+        if want_model.is_empty()
+            || current_model
+                .as_deref()
+                .map(|m| m.eq_ignore_ascii_case(&want_model))
+                .unwrap_or(false)
+        {
+            return;
+        }
+    }
+
+    // Pick target engine
+    let target_engine = if !wcfg.llm_engine.trim().is_empty() {
+        crate::config::EngineKind::from_str_loose(wcfg.llm_engine.trim())
+            .filter(|e| e.is_llm())
+            .unwrap_or(if server_cfg.engine.is_llm() {
+                server_cfg.engine
+            } else {
+                crate::config::EngineKind::Pxa
+            })
+    } else if server_cfg.engine.is_llm() {
+        server_cfg.engine
+    } else {
+        crate::config::EngineKind::Pxa
+    };
+
+    let mut disc_cfg = server_cfg.clone();
+    disc_cfg.engine = target_engine;
+    let discovered = crate::models::discover_models(&disc_cfg);
+
+    // Pick target model: explicit WebChat config -> Cobalt Server active_model -> first discovered LLM
+    let chosen = if !want_model.is_empty() {
+        discovered
+            .iter()
+            .find(|m| m.id.eq_ignore_ascii_case(&want_model))
+    } else if let Some(active) = server_cfg.active_model.as_deref() {
+        discovered
+            .iter()
+            .find(|m| m.id.eq_ignore_ascii_case(active))
+            .or_else(|| discovered.first())
+    } else {
+        discovered.first()
+    };
+
+    let Some(model) = chosen else {
+        return;
+    };
+
+    // Compute remaining LLM VRAM pool after subtracting the dedicated Voice VRAM pool
+    let plan = compute_voice_and_llm_vram_plan(&wcfg);
+    let metrics = crate::monitor::sample_metrics();
+    let ram_budget = server_cfg.target_ram_offload_mib;
+    let (recal_ctx, recal_ram_offload) = if plan.llm_vram_budget_mib > 0 {
+        crate::memdb::recalibrate_ctx_for_budget(
+            &model.id,
+            Some(model.size_bytes),
+            plan.llm_vram_budget_mib,
+            ram_budget,
+            &metrics,
+        )
+    } else {
+        (model.config.ctx_size, model.config.kv_offload_ram)
+    };
+
+    // Preserve user's existing extra_args while updating `-ts` to leave Voice GPU pool free
+    let mut extra_args = strip_tensor_split_args(&model.config.extra_args);
+    let supports_ts = matches!(
+        target_engine,
+        crate::config::EngineKind::Pxa
+            | crate::config::EngineKind::IkLlama
+            | crate::config::EngineKind::Llama
+            | crate::config::EngineKind::LlamaVulkan
+            | crate::config::EngineKind::LlamaRocm
+    );
+    if supports_ts {
+        if let Some(ref ts) = plan.tensor_split {
+            extra_args.push("-ts".to_string());
+            extra_args.push(ts.clone());
+        }
+    }
+
+    let mut req_cfg = client
+        .post(format!("{}/api/v1/cobalt/modelconfig", LLM_8080_BASE))
+        .json(&json!({
+            "id": model.id,
+            "engine": target_engine.as_str(),
+            "ctx_size": recal_ctx,
+            "kv_offload_ram": recal_ram_offload,
+            "extra_args": extra_args,
+        }));
+    if !wcfg.api_key.trim().is_empty() {
+        req_cfg = req_cfg.bearer_auth(wcfg.api_key.trim());
+    }
+    let _ = req_cfg.send().await;
+
+    let mut req_sw = client
+        .post(format!("{}/api/v1/cobalt/switch", LLM_8080_BASE))
+        .json(&json!({
+            "id": model.id,
+            "engine": target_engine.as_str(),
+        }));
+    if !wcfg.api_key.trim().is_empty() {
+        req_sw = req_sw.bearer_auth(wcfg.api_key.trim());
+    }
+    let _ = req_sw.send().await;
+}
+
 pub async fn serve_webchat(
     server_cfg: CobaltServerConfig,
     wcfg: WebchatAddonConfig,
 ) -> Result<()> {
     let _ = std::fs::create_dir_all(webchat_chats_dir());
-    let app = build_webchat_router(server_cfg, wcfg.clone());
+    let app = build_webchat_router(server_cfg.clone(), wcfg.clone());
+    tokio::spawn(auto_launch_llm_for_webchat(server_cfg, wcfg.clone()));
     let bind_addr: std::net::SocketAddr = format!("{}:{}", wcfg.host, wcfg.port)
         .parse()
         .with_context(|| format!("Invalid webchat bind address {}:{}", wcfg.host, wcfg.port))?;

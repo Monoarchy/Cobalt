@@ -6,7 +6,7 @@
   "category": "chat",
   "engine": "webchat",
   "dependencies": ["whisper"],
-  "assets": ["webchat.html"],
+  "assets": ["webchat.html", "setup-lan-hostname.sh"],
   "description": "Always-on dark web chat UI on port 8084 with streaming thinking blocks, mid-thought user interjections, live Whisper STT mic, audio.cpp Qwen3-TTS 0.6B voices, and server-side chats with unrecoverable secure wipe.",
   "cli": {
     "start": "cobalt-server -a webchat -start",
@@ -25,16 +25,21 @@
     "tts_model": "Qwen3-TTS-12Hz-0.6B-Base",
     "tts_voice": "en_woman",
     "tts_language": "en",
-    "whisper_url": ""
+    "whisper_url": "",
+    "lan_hostname": ""
   },
   "endpoints": [
     "GET /",
     "GET /health",
+    "GET /api/models",
     "POST /api/chat/stream",
     "GET /api/chats",
     "DELETE /api/chats/:id",
     "POST /api/stt/transcribe",
     "GET /api/tts/voices",
-    "POST /api/tts/speak"
+    "POST /api/tts/speak",
+    "POST /api/web/search",
+    "POST /api/web/fetch",
+    "POST /api/web/research"
   ]
 }
