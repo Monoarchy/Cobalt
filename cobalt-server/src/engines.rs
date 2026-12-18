@@ -428,7 +428,7 @@ pub fn install_engine_script(engine: EngineKind) -> String {
              if command -v uv >/dev/null 2>&1; then uv venv --python 3.11 venv; else python3 -m venv venv; fi && \
              if command -v nvidia-smi >/dev/null 2>&1; then \
                CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n1 | tr -d ' '); \
-               if [ \"$CC\" = \"6.0\" ] || [ \"$CC\" = \"6.1\" ]; then \
+               if [ \"$CC\" = \"6.0\" ] || [ \"$CC\" = \"6.1\" ] || [ \"$CC\" = \"7.0\" ]; then \
                  uv pip install --python venv/bin/python torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cu126 2>/dev/null || venv/bin/pip install torch==2.7.1 torchvision==0.22.1 torchaudio==2.7.1 --index-url https://download.pytorch.org/whl/cu126; \
                else \
                  uv pip install --python venv/bin/python torch torchvision torchaudio 2>/dev/null || venv/bin/pip install torch torchvision torchaudio; \
@@ -1705,9 +1705,9 @@ impl EngineSupervisor {
                 .arg("--extra-model-paths-config")
                 .arg(&yaml_path);
             let has_extra = |flag: &str| model.extra_args.iter().any(|a| a == flag);
-            if hw.tier == crate::hwdb::HardwareTier::PascalP100 {
-                // Benchmarked on Tesla P100 (sm_60) + torch 2.7.1+cu126:
-                // 2:1 native FP16 UNet/CLIP + FP32 VAE (no NaN black frames) + PyTorch SDPA (avoids -13%/-19% quad/split penalty).
+            if hw.has_fast_fp16_pascal_volta() {
+                // Pascal P100 (sm_60, 2:1 native FP16) & Volta V100/Titan V (sm_70, Tensor Core FP16)
+                // on torch 2.7.1+cu126: fast FP16 UNet/CLIP + FP32 VAE (no NaN black frames) + PyTorch SDPA.
                 if !has_extra("--force-fp16") && !has_extra("--force-fp32") {
                     c.arg("--force-fp16");
                 }
@@ -1720,12 +1720,16 @@ impl EngineSupervisor {
                 {
                     c.arg("--use-pytorch-cross-attention");
                 }
-            } else if hw.tier == crate::hwdb::HardwareTier::PascalSm61 {
-                // Pascal sm_61 (P40/GTX 10) has 1:64 FP16, so avoid --force-fp16; keep FP32 VAE + PyTorch SDPA.
+            } else if hw.is_pascal_or_volta() {
+                // Pascal sm_61 (P40, GTX 10-series, Titan Xp — incl. <=8GB NvidiaLowVram):
+                // 1:64 slow FP16, so avoid --force-fp16; keep FP32 VAE + PyTorch SDPA.
                 if !has_extra("--fp32-vae") && !has_extra("--fp16-vae") {
                     c.arg("--fp32-vae");
                 }
-                if !has_extra("--use-pytorch-cross-attention") {
+                if !has_extra("--use-pytorch-cross-attention")
+                    && !has_extra("--use-split-cross-attention")
+                    && !has_extra("--use-quad-cross-attention")
+                {
                     c.arg("--use-pytorch-cross-attention");
                 }
             }
