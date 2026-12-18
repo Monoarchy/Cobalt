@@ -216,6 +216,17 @@ pub(crate) fn builtin_addon_catalog() -> Vec<AddonCatalogEntry> {
             description: "Always-on dark web chat UI on port 8084 with streaming thinking blocks, mid-thought interjections, live Whisper STT mic, audio.cpp Qwen3-TTS 0.6B voices, and securely wiped server-side chats.".to_string(),
             installed: is_addon_installed("webchat"),
         },
+        AddonCatalogEntry {
+            id: "chim".to_string(),
+            name: "CHIM (HerikaServer) TTS Gateway".to_string(),
+            version: "0.1.0".to_string(),
+            category: "tts".to_string(),
+            default_port: 8086,
+            dependencies: vec![],
+            manifest_path: "chim/addon.json".to_string(),
+            description: "Always-on CHIM/HerikaServer-compatible audio.cpp TTS gateway on port 8086 for LAN clients, with cross-host voice_ref rewriting and Skyrim voice-pack sync.".to_string(),
+            installed: is_addon_installed("chim"),
+        },
     ]
 }
 
@@ -320,6 +331,20 @@ async fn fetch_or_fallback_addon_manifest(
             serde_json::from_str(raw).context("Embedded whisper addon.json is invalid JSON")?;
         std::fs::write(dest.join("addon.json"), raw)?;
         Ok(v)
+    } else if clean == "chim" {
+        let raw = crate::chim::EMBEDDED_CHIM_MANIFEST;
+        let v: Value =
+            serde_json::from_str(raw).context("Embedded chim addon.json is invalid JSON")?;
+        std::fs::write(dest.join("addon.json"), raw)?;
+        std::fs::write(dest.join("README.md"), crate::chim::EMBEDDED_CHIM_README)?;
+        let script = dest.join("install-chim.sh");
+        std::fs::write(&script, crate::chim::EMBEDDED_CHIM_INSTALL_SCRIPT)?;
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let _unused = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
+        }
+        Ok(v)
     } else {
         bail!("Addon '{clean}' not found in {ADDONS_REPO}");
     }
@@ -341,6 +366,32 @@ fn init_default_addon_config(clean: &str) {
             if let Some(v) = voices.first() {
                 cfg.tts_voice.clone_from(v);
             }
+        }
+        let _unused = cfg.save();
+    } else if clean == "chim" && !crate::chim::chim_config_path().is_file() {
+        let mut cfg = crate::chim::ChimAddonConfig::default();
+        let models = crate::webchat::list_installed_audiocpp_models();
+        if let Some(m) = models
+            .iter()
+            .find(|m| m.id.eq_ignore_ascii_case("PocketTTS-English"))
+            .or_else(|| {
+                models.iter().find(|m| {
+                    m.id.to_ascii_lowercase().contains("pocket")
+                        || m.family.eq_ignore_ascii_case("pocket_tts")
+                })
+            })
+            .or_else(|| models.first())
+        {
+            cfg.tts_model.clone_from(&m.id);
+        }
+        let voices = crate::proxy::list_voice_wav_stems(&crate::chim::voices_dir());
+        if let Some(v) = voices
+            .iter()
+            .find(|v| v.eq_ignore_ascii_case("en_man"))
+            .or_else(|| voices.iter().find(|v| v.eq_ignore_ascii_case("malenord")))
+            .or_else(|| voices.first())
+        {
+            cfg.tts_voice.clone_from(v);
         }
         let _unused = cfg.save();
     }
@@ -397,6 +448,19 @@ fn install_addon_recursive<'a>(
                 {
                     let _unused =
                         std::fs::write(dest.join(safe_name), crate::webchat::EMBEDDED_WEBCHAT_HTML);
+                } else if clean == "chim" && safe_name == "install-chim.sh" {
+                    let _unused = std::fs::write(
+                        dest.join("install-chim.sh"),
+                        crate::chim::EMBEDDED_CHIM_INSTALL_SCRIPT,
+                    );
+                    #[cfg(unix)]
+                    {
+                        use std::os::unix::fs::PermissionsExt;
+                        let _unused = std::fs::set_permissions(
+                            dest.join("install-chim.sh"),
+                            std::fs::Permissions::from_mode(0o755),
+                        );
+                    }
                 }
             }
         }
@@ -1204,6 +1268,9 @@ pub(crate) async fn stop_all_addons() -> Vec<String> {
     }
     if stop_whisper_addon().await {
         stopped.push("whisper".to_string());
+    }
+    if crate::chim::stop_chim_addon().await {
+        stopped.push("chim".to_string());
     }
     stopped
 }

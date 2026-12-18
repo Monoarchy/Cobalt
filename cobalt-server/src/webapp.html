@@ -1891,7 +1891,7 @@ function backToAddonsList() {
   renderAddonsBody();
 }
 async function stopBgAddon(id) {
-  if (id === 'whisper' || id === 'webchat') {
+  if (id === 'whisper' || id === 'webchat' || id === 'chim') {
     await fetch(`/api/web/addons/${id}/stop`, { method: 'POST' });
     await pollState();
     if (addonsModalOpen) await refreshAddons();
@@ -2072,6 +2072,69 @@ async function stopWebchatAddon() {
     addonsBusy = false; addonsErr = 'Stop error: ' + e; renderAddonsBody();
   }
 }
+function readChimAddonForm() {
+  const g = (id) => document.getElementById(id);
+  const ch = (addonsData && addonsData.chim && addonsData.chim.config) || {};
+  return {
+    host: (g('addon-ch-host')?.value || ch.host || '0.0.0.0').trim(),
+    port: Number(g('addon-ch-port')?.value || ch.port || 8086),
+    tts_model: (g('addon-ch-model')?.value || ch.tts_model || 'PocketTTS-English').trim(),
+    tts_voice: (g('addon-ch-voice')?.value || ch.tts_voice || 'en_man').trim(),
+    language: (g('addon-ch-lang')?.value || ch.language || 'en').trim(),
+    threads: Number(g('addon-ch-threads')?.value || ch.threads || 4),
+    gpu_device: Number(g('addon-ch-gpu')?.value ?? ch.gpu_device ?? -1),
+  };
+}
+async function saveChimAddonConfig() {
+  addonsBusy = true; addonsErr = ''; addonsMsg = '';
+  renderAddonsBody();
+  try {
+    const payload = readChimAddonForm();
+    const r = await fetch('/api/web/addons/chim/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    addonsBusy = false;
+    if (!d.ok) addonsErr = d.error || 'Failed to save CHIM config.';
+    else addonsMsg = `✓ Saved CHIM addon settings (model=${payload.tts_model}, port=${payload.port}).`;
+    await refreshAddons();
+  } catch (e) {
+    addonsBusy = false; addonsErr = 'Save error: ' + e; renderAddonsBody();
+  }
+}
+async function startChimAddon() {
+  addonsBusy = true; addonsErr = ''; addonsMsg = '';
+  renderAddonsBody();
+  try {
+    const payload = readChimAddonForm();
+    await fetch('/api/web/addons/chim/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const r = await fetch('/api/web/addons/chim/start', { method: 'POST' });
+    const d = await r.json();
+    addonsBusy = false;
+    if (!d.ok) addonsErr = d.error || 'Failed to start CHIM addon.';
+    else addonsMsg = `✓ CHIM addon is LIVE at ${d.status.endpoint_url} (PID ${d.status.pid})`;
+    await refreshAddons();
+  } catch (e) {
+    addonsBusy = false; addonsErr = 'Start error: ' + e; renderAddonsBody();
+  }
+}
+async function stopChimAddon() {
+  addonsBusy = true; addonsErr = ''; addonsMsg = '';
+  renderAddonsBody();
+  try {
+    const r = await fetch('/api/web/addons/chim/stop', { method: 'POST' });
+    const d = await r.json();
+    addonsBusy = false;
+    addonsMsg = d.stopped ? '✓ CHIM addon stopped.' : 'CHIM addon was already stopped.';
+    await refreshAddons();
+  } catch (e) {
+    addonsBusy = false; addonsErr = 'Stop error: ' + e; renderAddonsBody();
+  }
+}
 function onAddonCatalogFamilyChange(idx) {
   addonWhisperFamIdx = Number(idx) || 0;
   renderAddonsBody();
@@ -2115,6 +2178,9 @@ function renderAddonsBody() {
   const wc = d.webchat || {};
   const wcSt = wc.status || {};
   const wcCfg = wc.config || {};
+  const ch = d.chim || {};
+  const chSt = ch.status || {};
+  const chCfg = ch.config || {};
   const instModels = w.installed_models || [];
   const fams = w.catalog_families || [];
   const fam = fams[addonWhisperFamIdx] || fams[0] || null;
@@ -2141,6 +2207,16 @@ function renderAddonsBody() {
         port: wcSt.port,
         model_id: wcSt.tts_model || 'Qwen3-TTS-12Hz-0.6B-Base',
         endpoint_url: wcSt.endpoint_url,
+      });
+    }
+    if (chSt.running) {
+      runningList.push({
+        id: 'chim',
+        name: 'CHIM TTS Gateway',
+        pid: chSt.pid,
+        port: chSt.port,
+        model_id: chSt.tts_model || 'PocketTTS-English',
+        endpoint_url: chSt.base_url,
       });
     }
     el.innerHTML = `
@@ -2182,7 +2258,7 @@ function renderAddonsBody() {
 
       <div style="display:flex;flex-direction:column;gap:10px;">
         ${addons.map(a => {
-          const isRunning = (a.id === 'whisper' && !!st.running) || (a.id === 'webchat' && !!wcSt.running);
+          const isRunning = (a.id === 'whisper' && !!st.running) || (a.id === 'webchat' && !!wcSt.running) || (a.id === 'chim' && !!chSt.running);
           const deps = a.dependencies || [];
           return `
             <div class="engine-group" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:12px 14px;">
@@ -2329,6 +2405,86 @@ function renderAddonsBody() {
           <span>Enable HTTPS (recommended for LAN microphone access)</span>
         </label>
         <span class="muted">CLI: <code>cobalt-server -a webchat -start</code> · <code>-a '*' -stop</code></span>
+      </div>
+    `;
+    return;
+  }
+
+  // ---- VIEW 2C: SELECTED ADDON GUI (CHIM / HerikaServer TTS Gateway) ----
+  if (addonsSelectedId === 'chim') {
+    const chModels = ch.tts_models || [];
+    const chVoices = ch.voices || [];
+    const chGpus = ch.gpus || [];
+    const chBase = chSt.base_url || `http://${chSt.lan_ip || '192.168.12.67'}:${chCfg.port || 8086}`;
+    const chEndpoint = chSt.endpoint_url || `${chBase}/v1/audio/speech`;
+    const chVoiceList = chVoices.length ? chVoices : ['en_man', 'malenord'];
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm" onclick="backToAddonsList()" ${addonsBusy ? 'disabled' : ''}>← Addons</button>
+          <strong style="font-size:14.5px;">CHIM (HerikaServer) TTS Gateway</strong>
+          <span class="stat-chip" style="${chSt.running ? 'border-color:rgba(74,222,128,0.5);color:#4ADE80;' : ''}">
+            ${chSt.running ? `● RUNNING (PID ${chSt.pid})` : '○ STOPPED'}
+          </span>
+        </div>
+        <div class="btn-row">
+          <button class="btn btn-sm" onclick="saveChimAddonConfig()" ${addonsBusy ? 'disabled' : ''}>💾 Save</button>
+          <button class="btn btn-primary btn-sm" onclick="startChimAddon()" ${addonsBusy ? 'disabled' : ''}>${chSt.running ? '↻ Restart' : '▶ Start'}</button>
+          ${chSt.running ? `<button class="btn btn-danger btn-sm" onclick="stopChimAddon()" ${addonsBusy ? 'disabled' : ''}>■ Stop</button>` : ''}
+        </div>
+      </div>
+
+      ${addonsErr ? `<div class="tts-voice-error">${esc(addonsErr)}</div>` : ''}
+      ${addonsMsg ? `<div style="font-size:12px;color:#4ADE80;font-weight:600;">${esc(addonsMsg)}</div>` : ''}
+      ${!chSt.audiocpp_bin_found ? `<div class="tts-voice-error">audiocpp_server is not installed. Install <strong>audio.cpp</strong> in Hardware &amp; Install Engines first.</div>` : ''}
+      ${!chSt.model_found ? `<div class="tts-voice-error">No audio.cpp TTS model found for <code>${esc(chCfg.tts_model || 'PocketTTS-English')}</code>. Download one in Hardware &amp; Install Engines or TTS Studio.</div>` : ''}
+      ${chSt.last_error ? `<div class="tts-voice-error">Last error: ${esc(chSt.last_error)}</div>` : ''}
+
+      <div class="iv-path" style="display:flex;flex-direction:column;gap:3px;">
+        <div><strong>CHIM Endpoint:</strong> <code>${esc(chEndpoint)}</code></div>
+        <div><strong>LAN IP URL:</strong> <code>${esc((chSt.lan_ip ? ('http://' + chSt.lan_ip + ':' + (chCfg.port || 8086) + '/v1/audio/speech') : chEndpoint))}</code></div>
+        <div><strong>Voice Sync:</strong> <code>${esc(chBase)}/chim/install-chim.sh</code> · <strong>${Number(chSt.voice_count || 0)}</strong> voices in <code>${esc(chSt.voices_dir || '~/cobalt-server/voices')}</code></div>
+        <div><strong>CLI:</strong> <code>cobalt-server -a chim -start</code> · <code>cobalt-server -a chim -stop</code></div>
+        <div class="muted">Config: ${esc(ch.config_path || '~/.config/cobalt-server/addons/chim.toml')}</div>
+      </div>
+
+      <div class="engine-group" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;padding:12px;">
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Host</label><input id="addon-ch-host" class="input" value="${esc(chCfg.host || '0.0.0.0')}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Port</label><input id="addon-ch-port" type="number" class="input" value="${Number(chCfg.port || 8086)}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">audio.cpp TTS Model</label>
+          <select id="addon-ch-model" class="input" style="width:100%;">
+            ${(chModels.length ? chModels : [{ id: chCfg.tts_model || 'PocketTTS-English' }]).map(m =>
+              `<option value="${esc(m.id)}" ${m.id === chCfg.tts_model ? 'selected' : ''}>${esc(m.id)}</option>`
+            ).join('')}
+          </select>
+        </div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Default Fallback Voice</label>
+          <select id="addon-ch-voice" class="input" style="width:100%;">
+            ${chVoiceList.map(v => `<option value="${esc(v)}" ${v === chCfg.tts_voice ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+          </select>
+        </div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Language</label><input id="addon-ch-lang" class="input" value="${esc(chCfg.language || 'en')}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Threads</label><input id="addon-ch-threads" type="number" min="1" max="128" class="input" value="${Number(chCfg.threads || 4)}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">GPU</label>
+          <select id="addon-ch-gpu" class="input" style="width:100%;">
+            <option value="-1" ${(chCfg.gpu_device ?? -1) < 0 ? 'selected' : ''}>Auto (last GPU on multi-GPU)</option>
+            ${chGpus.map(g => `<option value="${g.index}" ${Number(chCfg.gpu_device) === g.index ? 'selected' : ''}>GPU ${g.index}: ${esc(g.name)}</option>`).join('')}
+          </select>
+        </div>
+      </div>
+
+      <div class="engine-group" style="padding:10px 12px;font-size:12px;">
+        <strong>CHIM <code>HerikaServer/conf/conf.php</code>:</strong>
+        <pre style="margin:6px 0 0;white-space:pre-wrap;font-size:11.5px;">$TTSFUNCTION="pockettts";
+
+$TTS["POCKETTTS"]["endpoint"]='${esc(chEndpoint)}';
+$TTS["POCKETTTS"]["api_format"]='audio_cpp';
+$TTS["POCKETTTS"]["model"]='pocket-tts';
+$TTS["POCKETTTS"]["language"]='${esc(chCfg.language || 'en')}';
+$TTS["POCKETTTS"]["voiceid"]='TheNarrator';
+$TTS["POCKETTTS"]["voicelogic"]='voicetype';</pre>
+        <div class="muted" style="margin-top:6px;">On the CHIM host/container, sync Skyrim voices once:
+          <code>curl -fsS ${esc(chBase)}/chim/install-chim.sh | bash -s -- ${esc(chBase)} /var/www/html/HerikaServer/data/voices</code></div>
       </div>
     `;
     return;

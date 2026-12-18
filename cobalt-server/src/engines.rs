@@ -729,6 +729,155 @@ pub(crate) fn resolve_audiocpp_cli_bin() -> Option<PathBuf> {
     .find(|candidate| is_executable_file(candidate))
 }
 
+/// Build the `audiocpp_server` launch command for a single audio.cpp model.
+///
+/// Shared by the Cobalt TTS slot (:8082) and the always-on CHIM addon (:8086) so both
+/// use the same family detection, Pascal/Volta tuning, voice library, and streaming flags.
+pub(crate) fn build_audiocpp_command(
+    cfg: &CobaltServerConfig,
+    model: &SavedModelConfig,
+    bin: &Path,
+    backend_port: u16,
+    logs: &mut Vec<String>,
+) -> Command {
+    let hw = crate::hwdb::load_or_scan_hardware();
+    let has_flag = |flag: &str| {
+        let prefix = format!("{flag}=");
+        model
+            .extra_args
+            .iter()
+            .any(|a| a == flag || a.starts_with(&prefix))
+    };
+    let has_session_opt = |key: &str| {
+        let short = key.rsplit('.').next().unwrap_or(key);
+        let mut iter = model.extra_args.iter();
+        while let Some(arg) = iter.next() {
+            let val = if arg == "--session-option" {
+                iter.next().map(String::as_str)
+            } else {
+                arg.strip_prefix("--session-option=")
+            };
+            if let Some(v) = val {
+                if let Some(k) = v.split('=').next() {
+                    if k == key || k == short {
+                        return true;
+                    }
+                }
+            }
+        }
+        false
+    };
+    let family_arg = {
+        let mut found = None;
+        let mut iter = model.extra_args.iter();
+        while let Some(arg) = iter.next() {
+            if arg == "--family" {
+                found = iter.next().cloned();
+                break;
+            } else if let Some(v) = arg.strip_prefix("--family=") {
+                found = Some(v.to_string());
+                break;
+            }
+        }
+        found
+    };
+    let detected_meta = detect_audiocpp_meta(&model.model_file);
+    let detected_family = family_arg.or_else(|| detected_meta.as_ref().map(|m| m.family.clone()));
+    let supports_streaming = detected_meta.as_ref().is_some_and(|m| m.supports_streaming);
+    let model_hint = detected_family.as_ref().map_or_else(
+        || {
+            let fname = model
+                .model_file
+                .file_name()
+                .and_then(|s| s.to_str())
+                .unwrap_or("");
+            format!("{} {fname}", model.id)
+        },
+        |fam| format!("{fam} {}", model.id),
+    );
+    let tuning = crate::hwdb::recommended_audiocpp_tuning(&hw, &model_hint, cfg.threads);
+
+    let mut c = Command::new(bin);
+    c.arg("--host")
+        .arg("127.0.0.1")
+        .arg("--port")
+        .arg(backend_port.to_string());
+    if !has_flag("--threads") {
+        c.arg("--threads").arg(tuning.threads.to_string());
+    }
+    if !has_flag("--backend") {
+        c.arg("--backend").arg(&tuning.backend);
+    }
+    for (k, v) in &tuning.session_options {
+        if !has_session_opt(k) {
+            c.arg("--session-option").arg(format!("{k}={v}"));
+        }
+    }
+    if let Some(note) = &tuning.note {
+        logs.push(format!("[cobalt-server] audio.cpp auto-tuning: {note}"));
+    }
+    if hw.is_pascal_or_volta() && std::env::var_os("GGML_CUDA_GRAPHS_PRE_AMPERE").is_some() {
+        logs.push(
+            "[cobalt-server] warning: GGML_CUDA_GRAPHS_PRE_AMPERE is set; Pascal/Volta benchmarks show CUDA graphs are 1-3% slower on sm_60 (unset it for best throughput).".to_string(),
+        );
+    }
+    let voices_dir = home_dir().join("cobalt-server/voices");
+    if voices_dir.is_dir() && !has_flag("--voice-dir") {
+        c.arg("--voice-dir").arg(&voices_dir);
+    }
+    if !has_flag("--models-root") {
+        c.arg("--models-root").arg(&cfg.models_dir);
+    }
+
+    let is_json = model
+        .model_file
+        .extension()
+        .and_then(|e| e.to_str())
+        .is_some_and(|e| e.eq_ignore_ascii_case("json"));
+    let dir_server_json =
+        model.model_file.is_dir() && model.model_file.join("server.json").is_file();
+
+    if !has_flag("--config") {
+        if is_json {
+            c.arg("--config").arg(&model.model_file);
+        } else if dir_server_json {
+            c.arg("--config").arg(model.model_file.join("server.json"));
+        } else if let Some(fam) = &detected_family {
+            if !has_flag("--family") {
+                c.arg("--family").arg(fam);
+                logs.push(format!(
+                    "[cobalt-server] audio.cpp auto-detected family='{}' from GGUF metadata for '{}'",
+                    fam, model.id
+                ));
+            }
+            if !has_flag("--model") {
+                c.arg("--model").arg(&model.model_file);
+            }
+            if !has_flag("--model-id") {
+                c.arg("--model-id").arg(&model.id);
+            }
+            if !has_flag("--mode") && supports_streaming {
+                c.arg("--mode").arg("streaming");
+            }
+            if !has_flag("--ui") && !has_flag("--no-ui") {
+                c.arg("--no-ui");
+            }
+        } else if !has_flag("--ui") {
+            c.arg("--ui").arg("--ui-management");
+            logs.push(format!(
+                "[cobalt-server] audio.cpp starting in managed UI mode (models_root={}). Provide server.json or add --family <name> in extra_args to load a single model directly.",
+                cfg.models_dir.display()
+            ));
+        }
+    }
+
+    c.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
+    for extra in &model.extra_args {
+        c.arg(extra);
+    }
+    c
+}
+
 pub(crate) fn resolve_comfyui_bin(cfg: &CobaltServerConfig) -> Option<PathBuf> {
     if let Some(p) = &cfg.comfyui_bin {
         if is_executable_file(p) {
@@ -1462,144 +1611,10 @@ impl EngineSupervisor {
             }
             c
         } else if engine == EngineKind::AudioCpp {
-            let hw = crate::hwdb::load_or_scan_hardware();
-            let has_flag = |flag: &str| {
-                let prefix = format!("{flag}=");
-                model
-                    .extra_args
-                    .iter()
-                    .any(|a| a == flag || a.starts_with(&prefix))
-            };
-            let has_session_opt = |key: &str| {
-                let short = key.rsplit('.').next().unwrap_or(key);
-                let mut iter = model.extra_args.iter();
-                while let Some(arg) = iter.next() {
-                    let val = if arg == "--session-option" {
-                        iter.next().map(String::as_str)
-                    } else {
-                        arg.strip_prefix("--session-option=")
-                    };
-                    if let Some(v) = val {
-                        if let Some(k) = v.split('=').next() {
-                            if k == key || k == short {
-                                return true;
-                            }
-                        }
-                    }
-                }
-                false
-            };
-            // Extract `--family <name>` if provided, else infer from model id / filename.
-            let family_arg = {
-                let mut found = None;
-                let mut iter = model.extra_args.iter();
-                while let Some(arg) = iter.next() {
-                    if arg == "--family" {
-                        found = iter.next().cloned();
-                        break;
-                    } else if let Some(v) = arg.strip_prefix("--family=") {
-                        found = Some(v.to_string());
-                        break;
-                    }
-                }
-                found
-            };
-            let detected_meta = detect_audiocpp_meta(&model.model_file);
-            let detected_family =
-                family_arg.or_else(|| detected_meta.as_ref().map(|m| m.family.clone()));
-            let supports_streaming = detected_meta.as_ref().is_some_and(|m| m.supports_streaming);
-            let model_hint = detected_family.as_ref().map_or_else(
-                || {
-                    let fname = model
-                        .model_file
-                        .file_name()
-                        .and_then(|s| s.to_str())
-                        .unwrap_or("");
-                    format!("{} {fname}", model.id)
-                },
-                |fam| format!("{fam} {}", model.id),
-            );
-            let tuning = crate::hwdb::recommended_audiocpp_tuning(&hw, &model_hint, cfg.threads);
-
-            let mut c = Command::new(&bin);
-            c.arg("--host")
-                .arg("127.0.0.1")
-                .arg("--port")
-                .arg(backend_port.to_string());
-            if !has_flag("--threads") {
-                c.arg("--threads").arg(tuning.threads.to_string());
-            }
-            if !has_flag("--backend") {
-                c.arg("--backend").arg(&tuning.backend);
-            }
-            for (k, v) in &tuning.session_options {
-                if !has_session_opt(k) {
-                    c.arg("--session-option").arg(format!("{k}={v}"));
-                }
-            }
-            if let Some(note) = &tuning.note {
-                self.push_log(format!("[cobalt-server] audio.cpp auto-tuning: {note}"));
-            }
-            if hw.is_pascal_or_volta() && std::env::var_os("GGML_CUDA_GRAPHS_PRE_AMPERE").is_some()
-            {
-                self.push_log(
-                    "[cobalt-server] warning: GGML_CUDA_GRAPHS_PRE_AMPERE is set; Pascal/Volta benchmarks show CUDA graphs are 1-3% slower on sm_60 (unset it for best throughput).".to_string(),
-                );
-            }
-            let voices_dir = home_dir().join("cobalt-server/voices");
-            if voices_dir.is_dir() && !has_flag("--voice-dir") {
-                c.arg("--voice-dir").arg(&voices_dir);
-            }
-            if !has_flag("--models-root") {
-                c.arg("--models-root").arg(&cfg.models_dir);
-            }
-
-            let is_json = model
-                .model_file
-                .extension()
-                .and_then(|e| e.to_str())
-                .is_some_and(|e| e.eq_ignore_ascii_case("json"));
-            let dir_server_json =
-                model.model_file.is_dir() && model.model_file.join("server.json").is_file();
-
-            if !has_flag("--config") {
-                if is_json {
-                    c.arg("--config").arg(&model.model_file);
-                } else if dir_server_json {
-                    c.arg("--config").arg(model.model_file.join("server.json"));
-                } else if let Some(fam) = &detected_family {
-                    if !has_flag("--family") {
-                        c.arg("--family").arg(fam);
-                        self.push_log(format!(
-                            "[cobalt-server] audio.cpp auto-detected family='{}' from GGUF metadata for '{}'",
-                            fam, model.id
-                        ));
-                    }
-                    if !has_flag("--model") {
-                        c.arg("--model").arg(&model.model_file);
-                    }
-                    if !has_flag("--model-id") {
-                        c.arg("--model-id").arg(&model.id);
-                    }
-                    if !has_flag("--mode") && supports_streaming {
-                        // `--mode streaming` serves both `stream=false` (WAV) and `stream=true` (SSE).
-                        c.arg("--mode").arg("streaming");
-                    }
-                    if !has_flag("--ui") && !has_flag("--no-ui") {
-                        c.arg("--no-ui");
-                    }
-                } else if !has_flag("--ui") {
-                    c.arg("--ui").arg("--ui-management");
-                    self.push_log(format!(
-                        "[cobalt-server] audio.cpp starting in managed UI mode (models_root={}). Provide server.json or add --family <name> in extra_args to load a single model directly.",
-                        cfg.models_dir.display()
-                    ));
-                }
-            }
-
-            c.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
-            for extra in &model.extra_args {
-                c.arg(extra);
+            let mut logs = Vec::new();
+            let c = build_audiocpp_command(cfg, model, &bin, backend_port, &mut logs);
+            for line in logs {
+                self.push_log(line);
             }
             c
         } else if engine == EngineKind::ComfyUi {

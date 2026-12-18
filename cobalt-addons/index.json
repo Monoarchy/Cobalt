@@ -23,6 +23,16 @@
       "dependencies": ["whisper"],
       "manifest_path": "webchat/addon.json",
       "description": "Always-on dark web chat UI on port 8084 with streaming thinking blocks, mid-thought interjections, live Whisper STT mic, audio.cpp Qwen3-TTS 0.6B voices, and securely wiped server-side chats."
+    },
+    {
+      "id": "chim",
+      "name": "CHIM (HerikaServer) TTS Gateway",
+      "version": "0.1.0",
+      "category": "tts",
+      "default_port": 8086,
+      "dependencies": [],
+      "manifest_path": "chim/addon.json",
+      "description": "Always-on CHIM/HerikaServer-compatible audio.cpp TTS gateway on port 8086 with cross-host voice_ref rewriting and Skyrim voice sync."
     }
   ]
 }

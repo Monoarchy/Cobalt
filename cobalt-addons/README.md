@@ -8,6 +8,7 @@ Optional addons for **Cobalt 0.1** (`Monoarchy/Cobalt`). Addons live in their ow
 |---|---|---|---|
 | [`whisper/`](whisper) | — | Always-on `whisper.cpp` STT background service on port `:8081` for local & LAN devices | `cobalt-server -a whisper -start` / `-stop` |
 | [`webchat/`](webchat) | `whisper` | Always-on dark Webchat UI on port `:8084` with streaming thinking, mid-thought interjection, live Whisper mic, `audio.cpp` Qwen3-TTS 0.6B voices, and securely wiped server-side chats | `cobalt-server -a webchat -start` / `-stop` |
+| [`chim/`](chim) | — | Always-on CHIM/HerikaServer-compatible `audio.cpp` TTS gateway on port `:8086` with cross-host `voice_ref` rewriting and Skyrim voice sync | `cobalt-server -a chim -start` / `-stop` |
 
 Stop all running addons at once: `cobalt-server -a '*' -stop` (or `cobalt-server -a all -stop`).
 

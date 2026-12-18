@@ -1346,6 +1346,9 @@ fn build_webapp_router(
             "/api/web/addons/webchat/stop",
             post(handle_webchat_addon_stop),
         )
+        .route("/api/web/addons/chim/config", post(handle_chim_addon_save))
+        .route("/api/web/addons/chim/start", post(handle_chim_addon_start))
+        .route("/api/web/addons/chim/stop", post(handle_chim_addon_stop))
         .route("/api/web/image/generate", post(handle_image_generate))
         .route("/api/web/save-logs", post(handle_save_logs))
         .route("/api/web/clear-logs", post(handle_clear_logs))
@@ -1468,6 +1471,7 @@ fn build_state_json(ctx: &WebContext) -> Value {
     // STT and TTS status slots so the WebUI header pills & engine rows show them as Running.
     let whisper_addon = crate::addons::whisper_addon_status(&cfg);
     let webchat_addon = crate::addons::webchat_addon_status(&cfg);
+    let chim_addon = crate::chim::chim_addon_status(&cfg);
     let mut stt_addon_pid: Option<u32> = None;
     let mut stt_managed_by_addon: Option<&'static str> = None;
     if !stt_slot.running && whisper_addon.running {
@@ -1482,7 +1486,16 @@ fn build_state_json(ctx: &WebContext) -> Value {
     }
     let mut tts_addon_pid: Option<u32> = None;
     let mut tts_managed_by_addon: Option<&'static str> = None;
-    if !tts_slot.running
+    if !tts_slot.running && chim_addon.running && chim_addon.audiocpp_bin_found {
+        tts_slot.running = true;
+        tts_slot.engine = EngineKind::AudioCpp;
+        tts_slot.model_id = Some(chim_addon.tts_model.clone());
+        tts_addon_pid = chim_addon.pid;
+        tts_managed_by_addon = Some("chim");
+        if view_cat == EngineCategory::Tts {
+            backend = tts_slot.clone();
+        }
+    } else if !tts_slot.running
         && webchat_addon.running
         && crate::engines::resolve_audiocpp_cli_bin().is_some()
     {
@@ -1854,6 +1867,18 @@ fn build_state_json(ctx: &WebContext) -> Value {
             "port": webchat_addon.port,
             "model_id": webchat_addon.tts_model,
             "endpoint_url": webchat_addon.endpoint_url,
+        }));
+    }
+    if chim_addon.running {
+        running_addons.push(json!({
+            "id": "chim",
+            "name": "CHIM TTS Gateway",
+            "category": "TTS",
+            "running": true,
+            "pid": chim_addon.pid,
+            "port": chim_addon.port,
+            "model_id": chim_addon.tts_model,
+            "endpoint_url": chim_addon.base_url,
         }));
     }
 
@@ -3472,11 +3497,26 @@ async fn handle_action(State(ctx): State<Arc<WebContext>>, Json(body): Json<Valu
                     && crate::addons::stop_whisper_addon().await
                 {
                     "Stopped Whisper Always-On STT addon (:8081).".to_string()
-                } else if !sup_was_running
-                    && target_cat == EngineCategory::Tts
-                    && crate::addons::stop_webchat_addon().await
-                {
-                    "Stopped WebChat addon & audio.cpp TTS.".to_string()
+                } else if !sup_was_running && target_cat == EngineCategory::Tts {
+                    let mut stopped_addons = Vec::new();
+                    if crate::addons::stop_webchat_addon().await {
+                        stopped_addons.push("webchat");
+                    }
+                    if crate::chim::stop_chim_addon().await {
+                        stopped_addons.push("chim");
+                    }
+                    if stopped_addons.is_empty() {
+                        format!(
+                            "Stopped {} inference engine (:{}).",
+                            target_cat.as_str(),
+                            target_cat.default_port()
+                        )
+                    } else {
+                        format!(
+                            "Stopped {} addon(s) & audio.cpp TTS.",
+                            stopped_addons.join(", ")
+                        )
+                    }
                 } else {
                     format!(
                         "Stopped {} inference engine (:{}).",
@@ -3837,6 +3877,9 @@ async fn handle_addons_get(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
 
     let webchat_status = crate::addons::webchat_addon_status(&cfg);
     let webchat_cfg = crate::webchat::WebchatAddonConfig::load();
+    let chim_status = crate::chim::chim_addon_status(&cfg);
+    let chim_cfg = crate::chim::ChimAddonConfig::load();
+    let chim_voices = crate::proxy::list_voice_wav_stems(&crate::chim::voices_dir());
     let audiocpp_models = crate::webchat::list_installed_audiocpp_models();
     let mut voices_by_model = std::collections::HashMap::new();
     for m in &audiocpp_models {
@@ -3901,6 +3944,14 @@ async fn handle_addons_get(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
             "voices_by_model": voices_by_model,
             "llm_engines": llm_engines,
             "llm_models": llm_models,
+            "gpus": gpus_list,
+        },
+        "chim": {
+            "status": chim_status,
+            "config": chim_cfg,
+            "config_path": crate::chim::chim_config_path().display().to_string(),
+            "tts_models": audiocpp_models,
+            "voices": chim_voices,
             "gpus": gpus_list,
         }
     }))
@@ -4020,6 +4071,54 @@ async fn handle_webchat_addon_stop(State(ctx): State<Arc<WebContext>>) -> Json<V
         "Webchat addon stopped.".to_string()
     } else {
         "Webchat addon was not running.".to_string()
+    };
+    Json(json!({ "ok": true, "stopped": stopped, "status": st }))
+}
+
+async fn handle_chim_addon_save(
+    State(ctx): State<Arc<WebContext>>,
+    Json(ccfg): Json<crate::chim::ChimAddonConfig>,
+) -> Json<Value> {
+    match ccfg.save() {
+        Ok(()) => {
+            let cfg = ctx.app.config.read().clone();
+            let status = crate::chim::chim_addon_status(&cfg);
+            ctx.ui.write().status_banner = format!(
+                "Saved CHIM addon config (port={}, model={})",
+                ccfg.port, ccfg.tts_model
+            );
+            Json(json!({ "ok": true, "config": ccfg, "status": status }))
+        }
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+async fn handle_chim_addon_start(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
+    let cfg = ctx.app.config.read().clone();
+    if crate::chim::is_chim_addon_running() {
+        let _ = crate::chim::stop_chim_addon().await;
+    }
+    match crate::chim::start_chim_addon(&cfg).await {
+        Ok(st) => {
+            ctx.ui.write().status_banner = format!(
+                "CHIM addon live at {} (PID {})",
+                st.endpoint_url,
+                st.pid.unwrap_or(0)
+            );
+            Json(json!({ "ok": true, "status": st }))
+        }
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+async fn handle_chim_addon_stop(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
+    let stopped = crate::chim::stop_chim_addon().await;
+    let cfg = ctx.app.config.read().clone();
+    let st = crate::chim::chim_addon_status(&cfg);
+    ctx.ui.write().status_banner = if stopped {
+        "CHIM addon stopped.".to_string()
+    } else {
+        "CHIM addon was not running.".to_string()
     };
     Json(json!({ "ok": true, "stopped": stopped, "status": st }))
 }

@@ -2,6 +2,7 @@
 
 mod addons;
 mod catalog;
+mod chim;
 mod config;
 mod ctl;
 mod engines;
@@ -437,6 +438,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
         return match addon_name.to_ascii_lowercase().as_str() {
             "whisper" => addons::run_whisper_addon_daemon(cfg).await,
             "webchat" => addons::run_webchat_addon_daemon(cfg).await,
+            "chim" => chim::run_chim_addon_daemon(cfg).await,
             other => bail!("Unknown addon daemon '{other}'"),
         };
     }
@@ -462,26 +464,33 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
             if cli.install {
                 let w = addons::install_addon_from_github("whisper").await?;
                 let c = addons::install_addon_from_github("webchat").await?;
+                let ch = addons::install_addon_from_github("chim").await?;
                 if cli.json {
                     println!(
                         "{}",
-                        serde_json::json!({ "ok": true, "installed": ["whisper", "webchat"], "paths": [w, c] })
+                        serde_json::json!({ "ok": true, "installed": ["whisper", "webchat", "chim"], "paths": [w, c, ch] })
                     );
                 } else {
-                    println!("Installed all addons: whisper, webchat");
+                    println!("Installed all addons: whisper, webchat, chim");
                 }
                 return Ok(());
             }
             if cli.start {
                 let ws = addons::start_whisper_addon(&cfg).await;
                 let wc = addons::start_webchat_addon(&cfg).await;
+                let ch = chim::start_chim_addon(&cfg).await;
                 if cli.json {
                     println!(
                         "{}",
                         serde_json::json!({
                             "whisper": ws.as_ref().ok(),
                             "webchat": wc.as_ref().ok(),
-                            "errors": [ws.as_ref().err().map(ToString::to_string), wc.as_ref().err().map(ToString::to_string)]
+                            "chim": ch.as_ref().ok(),
+                            "errors": [
+                                ws.as_ref().err().map(ToString::to_string),
+                                wc.as_ref().err().map(ToString::to_string),
+                                ch.as_ref().err().map(ToString::to_string)
+                            ]
                         })
                     );
                 } else {
@@ -501,16 +510,25 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                         ),
                         Err(e) => println!("Webchat addon failed to start: {e}"),
                     }
+                    match ch {
+                        Ok(st) => println!(
+                            "CHIM addon is Live (PID {}, endpoint={})",
+                            st.pid.unwrap_or(0),
+                            st.endpoint_url
+                        ),
+                        Err(e) => println!("CHIM addon failed to start: {e}"),
+                    }
                 }
                 return Ok(());
             }
             let ws = addons::whisper_addon_status(&cfg);
             let wc = addons::webchat_addon_status(&cfg);
+            let ch = chim::chim_addon_status(&cfg);
             if cli.json {
                 println!(
                     "{}",
                     serde_json::to_string_pretty(
-                        &serde_json::json!({ "whisper": ws, "webchat": wc })
+                        &serde_json::json!({ "whisper": ws, "webchat": wc, "chim": ch })
                     )?
                 );
             } else {
@@ -524,6 +542,11 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                     "  webchat: {} (endpoint={})",
                     if wc.running { "RUNNING" } else { "STOPPED" },
                     wc.endpoint_url
+                );
+                println!(
+                    "  chim:    {} (endpoint={})",
+                    if ch.running { "RUNNING" } else { "STOPPED" },
+                    ch.endpoint_url
                 );
             }
             return Ok(());
@@ -660,9 +683,66 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 }
                 return Ok(());
             }
+            "chim" => {
+                if cli.stop {
+                    let stopped = chim::stop_chim_addon().await;
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::json!({ "addon": "chim", "stopped": stopped })
+                        );
+                    } else if stopped {
+                        println!("CHIM addon stopped.");
+                    } else {
+                        println!("CHIM addon is not running.");
+                    }
+                    return Ok(());
+                }
+                if cli.start {
+                    let st = chim::start_chim_addon(&cfg).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        println!(
+                            "CHIM addon is Live (PID {}, model={}, endpoint={})",
+                            st.pid.unwrap_or(0),
+                            st.tts_model,
+                            st.endpoint_url
+                        );
+                    }
+                    return Ok(());
+                }
+                let st = chim::chim_addon_status(&cfg);
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else {
+                    println!("Cobalt 0.1 Addon: chim");
+                    println!(
+                        "  Status:    {}",
+                        if st.running { "RUNNING" } else { "STOPPED" }
+                    );
+                    if let Some(pid) = st.pid {
+                        println!("  PID:       {pid}");
+                    }
+                    println!(
+                        "  Model:     {} ({})",
+                        st.tts_model,
+                        if st.model_found { "found" } else { "missing" }
+                    );
+                    println!(
+                        "  Voice:     {} ({} voices in {})",
+                        st.tts_voice, st.voice_count, st.voices_dir
+                    );
+                    println!("  Endpoint:  {}", st.endpoint_url);
+                    if let Some(err) = st.last_error {
+                        println!("  Error:     {err}");
+                    }
+                }
+                return Ok(());
+            }
             other => {
                 bail!(
-                    "Unknown addon '{other}'. Available addons: whisper, webchat (or '*' / 'all' to manage all)."
+                    "Unknown addon '{other}'. Available addons: whisper, webchat, chim (or '*' / 'all' to manage all)."
                 );
             }
         }

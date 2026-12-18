@@ -1,0 +1,36 @@
+{
+  "schema": "cobalt-addon/v1",
+  "id": "chim",
+  "name": "CHIM (HerikaServer) TTS Gateway",
+  "version": "0.1.0",
+  "category": "tts",
+  "engine": "audiocpp",
+  "dependencies": [],
+  "assets": ["install-chim.sh"],
+  "description": "Always-on CHIM/HerikaServer-compatible audio.cpp TTS gateway on port 8086 for LAN clients, with cross-host voice_ref path rewriting, PocketTTS/audio.cpp model alias support, and Skyrim voice-pack sync.",
+  "cli": {
+    "start": "cobalt-server -a chim -start",
+    "stop": "cobalt-server -a chim -stop",
+    "status": "cobalt-server -a chim -status",
+    "install": "cobalt-server -a chim -install"
+  },
+  "defaults": {
+    "host": "0.0.0.0",
+    "port": 8086,
+    "tts_model": "PocketTTS-English",
+    "tts_voice": "en_man",
+    "language": "en",
+    "threads": 4,
+    "gpu_device": -1
+  },
+  "endpoints": [
+    "POST /v1/audio/speech",
+    "POST /tts",
+    "GET /v1/models",
+    "GET /v1/audio/voices",
+    "GET /health",
+    "GET /chim/voices.txt",
+    "GET /chim/voices/{name}.wav",
+    "GET /chim/install-chim.sh"
+  ]
+}

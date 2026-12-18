@@ -12,7 +12,7 @@ use futures_util::StreamExt;
 use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
@@ -508,7 +508,7 @@ fn wipe_session_kv_snapshots(session_id: &str) -> usize {
         let p = e.path();
         let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if fname.starts_with(&prefix)
-            && std::path::Path::new(fname)
+            && Path::new(fname)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("kvbin"))
             && crate::webchat::secure_wipe_file(&p).is_ok()
@@ -533,7 +533,7 @@ fn wipe_prefix_kv_snapshots(prefix_raw: &str) -> usize {
         let p = e.path();
         let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
         if fname.starts_with(&clean_prefix)
-            && std::path::Path::new(fname)
+            && Path::new(fname)
                 .extension()
                 .is_some_and(|ext| ext.eq_ignore_ascii_case("kvbin"))
             && crate::webchat::secure_wipe_file(&p).is_ok()
@@ -2010,6 +2010,272 @@ async fn handle_audio_transcriptions(
     }
 }
 
+const AUDIO_CPP_QWEN3_SPEAKERS: &[&str] = &[
+    "ryan", "vivian", "serena", "aiden", "dylan", "eric", "ono_anna", "sohee", "uncle_fu",
+];
+
+/// List `*.wav` stems (sorted) from Cobalt's voice-emulation folder.
+pub(crate) fn list_voice_wav_stems(voices_dir: &Path) -> Vec<String> {
+    let mut out = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(voices_dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
+            {
+                if let Some(stem) = p.file_stem().and_then(|x| x.to_str()) {
+                    out.push(stem.to_string());
+                }
+            }
+        }
+    }
+    out.sort();
+    out
+}
+
+/// Resolve a client-supplied `voice_ref` (which may be a CHIM path from another host)
+/// to a readable local WAV in Cobalt's voice library.
+pub(crate) fn resolve_local_voice_wav(voices_dir: &Path, raw: &str) -> Option<PathBuf> {
+    let trimmed = raw.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let direct = Path::new(trimmed);
+    if direct.is_file() {
+        return Some(direct.to_path_buf());
+    }
+    let fname = direct
+        .file_name()
+        .and_then(|s| s.to_str())
+        .unwrap_or(trimmed);
+    let lower = fname.trim().to_ascii_lowercase();
+    let stem = lower.strip_suffix(".wav").unwrap_or(&lower).trim();
+    if stem.is_empty() {
+        return None;
+    }
+    let Ok(rd) = std::fs::read_dir(voices_dir) else {
+        return None;
+    };
+    let mut files: Vec<(String, PathBuf)> = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension()
+            .and_then(|x| x.to_str())
+            .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
+        {
+            if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                files.push((name.to_ascii_lowercase(), p));
+            }
+        }
+    }
+    let find_stem = |want: &str| -> Option<PathBuf> {
+        let want_file = format!("{want}.wav");
+        files.iter().find_map(|(fname_lc, p)| {
+            if fname_lc == &want_file {
+                Some(p.clone())
+            } else {
+                let s = fname_lc.strip_suffix(".wav").unwrap_or(fname_lc);
+                (s == want).then(|| p.clone())
+            }
+        })
+    };
+    if let Some(p) = find_stem(stem) {
+        return Some(p);
+    }
+    // CHIM's narrator voice is not part of the Skyrim voicetype pack; map it to Cobalt's
+    // built-in male narrator clip when available.
+    if matches!(stem, "thenarrator" | "the_narrator" | "narrator") {
+        for cand in ["en_man", "malenord", "thenarrator"] {
+            if let Some(p) = find_stem(cand) {
+                return Some(p);
+            }
+        }
+    }
+    None
+}
+
+fn preferred_default_voice_stem(wavs: &[String]) -> Option<String> {
+    for cand in ["en_man", "malenord", "belinda"] {
+        if let Some(found) = wavs.iter().find(|w| w.eq_ignore_ascii_case(cand)) {
+            return Some(found.clone());
+        }
+    }
+    if wavs.is_empty() {
+        None
+    } else {
+        Some(wavs[0].clone())
+    }
+}
+
+/// Normalize an OpenAI `/v1/audio/speech` payload for an `audio.cpp` backend:
+/// force the active model id (so CHIM's `pocket-tts` alias works), normalize Qwen3
+/// language names, rewrite cross-host `voice_ref` paths into the local voice folder,
+/// fall back cleanly when a referenced voice is absent, and resolve placeholders.
+pub(crate) fn normalize_audio_cpp_speech_body(
+    body: &mut Value,
+    active_model_id: &str,
+    voices_dir: &Path,
+) -> Option<String> {
+    let obj = body.as_object_mut()?;
+    let model_id_str = active_model_id.to_string();
+    if !model_id_str.trim().is_empty() {
+        // Cobalt is the single terminal for this backend: accept any client model alias.
+        obj.insert("model".to_string(), json!(model_id_str));
+    }
+    // Strip Higgs-only parameters that audio.cpp does not use.
+    obj.remove("ras_win_len");
+    obj.remove("scene_description");
+
+    let mid_lower = model_id_str.to_ascii_lowercase();
+    let is_qwen3 = mid_lower.contains("qwen3");
+    let is_qwen3_custom = is_qwen3
+        && (mid_lower.contains("customvoice")
+            || mid_lower.contains("custom_voice")
+            || mid_lower.contains("custom-voice"));
+    let is_pocket = mid_lower.contains("pocket");
+
+    if is_qwen3 {
+        if let Some(lang) = obj
+            .get("language")
+            .and_then(|v| v.as_str())
+            .map(str::to_ascii_lowercase)
+        {
+            let mapped = match lang.as_str() {
+                "auto" => "Auto",
+                "en" | "en-us" | "en-gb" => "english",
+                "zh" | "zh-cn" | "zh-tw" => "chinese",
+                "de" => "german",
+                "ko" => "korean",
+                "es" => "spanish",
+                "fr" => "french",
+                "ja" => "japanese",
+                "it" => "italian",
+                "pt" => "portuguese",
+                "ru" => "russian",
+                other => other,
+            };
+            obj.insert("language".to_string(), json!(mapped));
+        }
+    }
+
+    let mut warnings: Vec<String> = Vec::new();
+    let mut keep_voice_ref = false;
+    if let Some(vr) = obj.get("voice_ref").cloned() {
+        match vr {
+            Value::String(raw) => {
+                if let Some(local) = resolve_local_voice_wav(voices_dir, &raw) {
+                    let path_str = local.display().to_string();
+                    obj.insert("voice_ref".to_string(), json!(path_str));
+                    // audio.cpp treats explicit voice_ref as the sole voice source; PocketTTS
+                    // rejects a combined preset/clone selection.
+                    obj.remove("voice");
+                    keep_voice_ref = true;
+                } else {
+                    obj.remove("voice_ref");
+                    warnings.push(format!(
+                        "voice_ref '{raw}' not found on Cobalt; using fallback voice"
+                    ));
+                }
+            }
+            Value::Object(mut map) => {
+                if map.get("type").and_then(Value::as_str) == Some("path") {
+                    if let Some(raw) = map.get("path").and_then(Value::as_str).map(str::to_string) {
+                        if let Some(local) = resolve_local_voice_wav(voices_dir, &raw) {
+                            map.insert("path".to_string(), json!(local.display().to_string()));
+                            obj.insert("voice_ref".to_string(), Value::Object(map));
+                            obj.remove("voice");
+                            keep_voice_ref = true;
+                        } else {
+                            obj.remove("voice_ref");
+                            warnings.push(format!(
+                                "voice_ref '{raw}' not found on Cobalt; using fallback voice"
+                            ));
+                        }
+                    }
+                } else {
+                    // base64 or malformed object: leave for audio.cpp to validate.
+                    keep_voice_ref = true;
+                    obj.remove("voice");
+                }
+            }
+            other => {
+                if !other.is_null() {
+                    keep_voice_ref = true;
+                    obj.remove("voice");
+                }
+            }
+        }
+    }
+
+    if !keep_voice_ref {
+        let raw_voice = obj
+            .get("voice")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .trim()
+            .to_string();
+        let raw_lower = raw_voice.to_ascii_lowercase();
+        let is_placeholder = raw_lower.is_empty() || raw_lower == "none" || raw_lower == "random";
+        let nanos = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.subsec_nanos() as usize);
+
+        let resolved_voice: Option<String> = if is_qwen3_custom {
+            if is_placeholder || !AUDIO_CPP_QWEN3_SPEAKERS.iter().any(|s| *s == raw_lower) {
+                let pick = if raw_lower == "random" {
+                    AUDIO_CPP_QWEN3_SPEAKERS[nanos % AUDIO_CPP_QWEN3_SPEAKERS.len()]
+                } else {
+                    "ryan"
+                };
+                Some(pick.to_string())
+            } else {
+                Some(raw_lower)
+            }
+        } else if is_placeholder {
+            let wavs = list_voice_wav_stems(voices_dir);
+            if !wavs.is_empty() {
+                if raw_lower == "random" {
+                    Some(wavs[nanos % wavs.len()].clone())
+                } else {
+                    preferred_default_voice_stem(&wavs)
+                }
+            } else if is_pocket {
+                Some("alba".to_string())
+            } else {
+                None
+            }
+        } else {
+            Some(raw_voice)
+        };
+
+        if let Some(v) = resolved_voice {
+            obj.insert("voice".to_string(), json!(v));
+            // Auto-attach matching `<voice>.txt` as `reference_text` when cloning from voices_dir
+            // (required by Qwen3-TTS Base ICL voice cloning).
+            let has_ref_text = obj
+                .get("reference_text")
+                .and_then(|x| x.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+            if !has_ref_text && !is_qwen3_custom {
+                let txt_path = voices_dir.join(format!("{v}.txt"));
+                if let Ok(txt) = std::fs::read_to_string(&txt_path) {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() {
+                        obj.insert("reference_text".to_string(), json!(trimmed));
+                    }
+                }
+            }
+        }
+    }
+
+    if warnings.is_empty() {
+        None
+    } else {
+        Some(warnings.join("; "))
+    }
+}
+
 /// OpenAI-compatible `/v1/audio/speech` -> audio.cpp, Higgs Audio v2 (full flags), or XTTS (`/tts_to_audio/`).
 #[expect(
     clippy::too_many_lines,
@@ -2020,9 +2286,6 @@ async fn handle_audio_speech(
     headers: HeaderMap,
     Json(mut body): Json<Value>,
 ) -> Response {
-    const QWEN3_SPEAKERS: &[&str] = &[
-        "ryan", "vivian", "serena", "aiden", "dylan", "eric", "ono_anna", "sohee", "uncle_fu",
-    ];
     if !state.check_auth(&headers) {
         return (
             StatusCode::UNAUTHORIZED,
@@ -2044,137 +2307,20 @@ async fn handle_audio_speech(
 
     if active_engine == EngineKind::Higgs || active_engine == EngineKind::AudioCpp {
         if active_engine == EngineKind::AudioCpp {
-            if let Some(obj) = body.as_object_mut() {
-                let model_id_str = active_model_id.clone().unwrap_or_default();
-                if !model_id_str.is_empty() {
-                    let missing_model = obj
-                        .get("model")
-                        .and_then(|v| v.as_str())
-                        .is_none_or(|s| s.trim().is_empty());
-                    if missing_model {
-                        obj.insert("model".to_string(), json!(model_id_str));
-                    }
-                }
-                // Strip Higgs-only parameters that audio.cpp does not use.
-                obj.remove("ras_win_len");
-                obj.remove("scene_description");
-
-                let mid_lower = model_id_str.to_ascii_lowercase();
-                let is_qwen3 = mid_lower.contains("qwen3");
-                let is_qwen3_custom = is_qwen3
-                    && (mid_lower.contains("customvoice")
-                        || mid_lower.contains("custom_voice")
-                        || mid_lower.contains("custom-voice"));
-                let is_pocket = mid_lower.contains("pocket");
-
-                // Normalize ISO language codes for Qwen3-TTS (expects full language names or Auto).
-                if is_qwen3 {
-                    if let Some(lang) = obj
-                        .get("language")
-                        .and_then(|v| v.as_str())
-                        .map(str::to_ascii_lowercase)
-                    {
-                        let mapped = match lang.as_str() {
-                            "auto" => "Auto",
-                            "en" | "en-us" | "en-gb" => "english",
-                            "zh" | "zh-cn" | "zh-tw" => "chinese",
-                            "de" => "german",
-                            "ko" => "korean",
-                            "es" => "spanish",
-                            "fr" => "french",
-                            "ja" => "japanese",
-                            "it" => "italian",
-                            "pt" => "portuguese",
-                            "ru" => "russian",
-                            other => other,
-                        };
-                        let mapped_owned = mapped.to_string();
-                        obj.insert("language".to_string(), json!(mapped_owned));
-                    }
-                }
-
-                // Resolve voice for audio.cpp (handle "random"/"none"/missing, CustomVoice built-ins, and sidecar .txt reference_text).
-                let raw_voice = obj
-                    .get("voice")
-                    .and_then(|v| v.as_str())
-                    .unwrap_or("")
-                    .trim()
-                    .to_string();
-                let raw_lower = raw_voice.to_ascii_lowercase();
-                let is_placeholder =
-                    raw_lower.is_empty() || raw_lower == "none" || raw_lower == "random";
-                let nanos = std::time::SystemTime::now()
-                    .duration_since(std::time::UNIX_EPOCH)
-                    .map_or(0, |d| d.subsec_nanos() as usize);
-
-                let voices_dir = crate::config::home_dir().join("cobalt-server/voices");
-                let list_dir_wavs = || -> Vec<String> {
-                    let mut out = Vec::new();
-                    if let Ok(rd) = std::fs::read_dir(&voices_dir) {
-                        for e in rd.flatten() {
-                            let p = e.path();
-                            if p.extension()
-                                .and_then(|x| x.to_str())
-                                .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
-                            {
-                                if let Some(stem) = p.file_stem().and_then(|x| x.to_str()) {
-                                    out.push(stem.to_string());
-                                }
-                            }
-                        }
-                    }
-                    out.sort();
-                    out
-                };
-
-                let resolved_voice: Option<String> = if is_qwen3_custom {
-                    if is_placeholder || !QWEN3_SPEAKERS.iter().any(|s| *s == raw_lower) {
-                        let pick = if raw_lower == "random" {
-                            QWEN3_SPEAKERS[nanos % QWEN3_SPEAKERS.len()]
-                        } else {
-                            "ryan"
-                        };
-                        Some(pick.to_string())
-                    } else {
-                        Some(raw_lower)
-                    }
-                } else if is_placeholder {
-                    let wavs = list_dir_wavs();
-                    if !wavs.is_empty() {
-                        if raw_lower == "random" {
-                            Some(wavs[nanos % wavs.len()].clone())
-                        } else if wavs.iter().any(|w| w == "belinda") {
-                            Some("belinda".to_string())
-                        } else {
-                            Some(wavs[0].clone())
-                        }
-                    } else if is_pocket {
-                        Some("alba".to_string())
-                    } else {
-                        None
-                    }
-                } else {
-                    Some(raw_voice)
-                };
-
-                if let Some(v) = resolved_voice {
-                    obj.insert("voice".to_string(), json!(v));
-                    // Auto-attach matching `<voice>.txt` as `reference_text` when cloning from voices_dir
-                    // (required by Qwen3-TTS Base ICL voice cloning).
-                    let has_ref_text = obj
-                        .get("reference_text")
-                        .and_then(|x| x.as_str())
-                        .is_some_and(|s| !s.trim().is_empty());
-                    if !has_ref_text && !is_qwen3_custom {
-                        let txt_path = voices_dir.join(format!("{v}.txt"));
-                        if let Ok(txt) = std::fs::read_to_string(&txt_path) {
-                            let trimmed = txt.trim();
-                            if !trimmed.is_empty() {
-                                obj.insert("reference_text".to_string(), json!(trimmed));
-                            }
-                        }
-                    }
-                }
+            let voices_dir = crate::config::home_dir().join("cobalt-server/voices");
+            let model_id_str = active_model_id.clone().unwrap_or_default();
+            if let Some(warn) =
+                normalize_audio_cpp_speech_body(&mut body, &model_id_str, &voices_dir)
+            {
+                crate::logger::record_error(
+                    "proxy/audio_speech",
+                    "WARN",
+                    Some(active_engine.as_str()),
+                    active_model_id.as_deref(),
+                    None,
+                    &warn,
+                    None,
+                );
             }
         }
         let engine_label = if active_engine == EngineKind::AudioCpp {
@@ -2754,7 +2900,7 @@ async fn handle_images_generations(
             let ckpt_name = st
                 .model_file
                 .as_deref()
-                .and_then(|p| std::path::Path::new(p).file_name())
+                .and_then(|p| Path::new(p).file_name())
                 .map(|s| s.to_string_lossy().to_string())
                 .or_else(|| st.model_id.clone())
                 .unwrap_or_default();
@@ -2773,9 +2919,9 @@ async fn handle_images_generations(
                                 if p.is_file() {
                                     if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
                                         let lo = n.to_ascii_lowercase();
-                                        if lo.ends_with(".safetensors") || std::path::Path::new(&lo)
+                                        if lo.ends_with(".safetensors") || Path::new(&lo)
                                             .extension()
-                                            .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")) || std::path::Path::new(&lo)
+                                            .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")) || Path::new(&lo)
                                             .extension()
                                             .is_some_and(|ext| ext.eq_ignore_ascii_case("pt")) {
                                             out.push(n.to_string());
