@@ -2043,7 +2043,7 @@ async fn handle_images_generations(
             }
         }
         EngineKind::ComfyUi => {
-            // Resolve checkpoint filename as known by ComfyUI's CheckpointLoaderSimple.
+            // Resolve checkpoint/UNet filename as known by ComfyUI.
             let ckpt_name = st
                 .model_file
                 .as_deref()
@@ -2052,49 +2052,182 @@ async fn handle_images_generations(
                 .or_else(|| st.model_id.clone())
                 .unwrap_or_default();
 
-            let workflow = json!({
-                "prompt": {
-                    "3": {
-                        "class_type": "KSampler",
-                        "inputs": {
-                            "seed": seed,
-                            "steps": steps,
-                            "cfg": cfg_scale,
-                            "sampler_name": "euler",
-                            "scheduler": "normal",
-                            "denoise": 1.0,
-                            "model": ["4", 0],
-                            "positive": ["6", 0],
-                            "negative": ["7", 0],
-                            "latent_image": ["5", 0]
+            let is_gguf_model = ckpt_name.to_ascii_lowercase().ends_with(".gguf");
+
+            let workflow = if is_gguf_model {
+                // Scan ~/cobalt-server/models/image (+ clip/ & vae/ subfolders) for companion CLIP & VAE files.
+                let img_root = crate::config::home_dir().join("cobalt-server/models/image");
+                let scan_files = |sub: &str| -> Vec<String> {
+                    let mut out = Vec::new();
+                    for dir in [img_root.join(sub), img_root.clone()] {
+                        if let Ok(rd) = std::fs::read_dir(&dir) {
+                            for e in rd.flatten() {
+                                let p = e.path();
+                                if p.is_file() {
+                                    if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
+                                        let lo = n.to_ascii_lowercase();
+                                        if lo.ends_with(".safetensors") || lo.ends_with(".gguf") || lo.ends_with(".pt") {
+                                            out.push(n.to_string());
+                                        }
+                                    }
+                                }
+                            }
                         }
-                    },
-                    "4": {
-                        "class_type": "CheckpointLoaderSimple",
-                        "inputs": { "ckpt_name": ckpt_name }
-                    },
-                    "5": {
-                        "class_type": "EmptyLatentImage",
-                        "inputs": { "width": width, "height": height, "batch_size": 1 }
-                    },
-                    "6": {
-                        "class_type": "CLIPTextEncode",
-                        "inputs": { "text": prompt, "clip": ["4", 1] }
-                    },
-                    "7": {
-                        "class_type": "CLIPTextEncode",
-                        "inputs": { "text": neg_prompt, "clip": ["4", 1] }
-                    },
-                    "8": {
-                        "class_type": "VAEDecode",
-                        "inputs": { "samples": ["3", 0], "vae": ["4", 2] }
-                    },
-                    "9": {
-                        "class_type": "SaveImage",
-                        "inputs": { "filename_prefix": "cobalt", "images": ["8", 0] }
                     }
-                }
-            });
+                    out
+                };
+                let clip_files = scan_files("clip");
+                let vae_files = scan_files("vae");
+                let find_like = |list: &[String], needles: &[&str]| -> Option<String> {
+                    list.iter()
+                        .find(|n| {
+                            let lo = n.to_ascii_lowercase();
+                            lo != ckpt_name.to_ascii_lowercase()
+                                && needles.iter().any(|k| lo.contains(k))
+                        })
+                        .cloned()
+                };
+                let vae_name = find_like(&vae_files, &["ae.safetensors", "vae"]);
+                let t5_name = find_like(&clip_files, &["t5xxl", "t5_"]);
+                let clip_l_name = find_like(&clip_files, &["clip_l", "clip-l", "clip_g", "qwen", "umt5"]);
+
+                let Some(vae_name) = vae_name else {
+                    return (
+                        StatusCode::BAD_REQUEST,
+                        Json(json!({
+                            "error": format!(
+                                "GGUF model '{}' requires a companion VAE (e.g. ae.safetensors) and CLIP/T5 encoder in ~/cobalt-server/models/image/ (or clip/ & vae/ subfolders).",
+                                ckpt_name
+                            )
+                        })),
+                    )
+                        .into_response();
+                };
+
+                let is_flux = ckpt_name.to_ascii_lowercase().contains("flux");
+                let clip_node = match (clip_l_name, t5_name) {
+                    (Some(c1), Some(c2)) => json!({
+                        "class_type": "DualCLIPLoaderGGUF",
+                        "inputs": {
+                            "clip_name1": c1,
+                            "clip_name2": c2,
+                            "type": if is_flux { "flux" } else { "sdxl" }
+                        }
+                    }),
+                    (Some(c1), None) | (None, Some(c1)) => json!({
+                        "class_type": "CLIPLoaderGGUF",
+                        "inputs": {
+                            "clip_name": c1,
+                            "type": if is_flux { "flux" } else { "stable_diffusion" }
+                        }
+                    }),
+                    (None, None) => {
+                        return (
+                            StatusCode::BAD_REQUEST,
+                            Json(json!({
+                                "error": format!(
+                                    "GGUF model '{}' requires a CLIP/T5 text encoder (e.g. clip_l.safetensors + t5xxl_fp8_e4m3fn.safetensors or t5xxl-Q4_K_M.gguf) in ~/cobalt-server/models/image/clip/.",
+                                    ckpt_name
+                                )
+                            })),
+                        )
+                            .into_response();
+                    }
+                };
+
+                json!({
+                    "prompt": {
+                        "3": {
+                            "class_type": "KSampler",
+                            "inputs": {
+                                "seed": seed,
+                                "steps": steps,
+                                "cfg": if is_flux { 1.0 } else { cfg_scale },
+                                "sampler_name": "euler",
+                                "scheduler": if is_flux { "simple" } else { "normal" },
+                                "denoise": 1.0,
+                                "model": ["4", 0],
+                                "positive": ["6", 0],
+                                "negative": ["7", 0],
+                                "latent_image": ["5", 0]
+                            }
+                        },
+                        "4": {
+                            "class_type": "UnetLoaderGGUF",
+                            "inputs": { "unet_name": ckpt_name }
+                        },
+                        "10": clip_node,
+                        "11": {
+                            "class_type": "VAELoader",
+                            "inputs": { "vae_name": vae_name }
+                        },
+                        "5": {
+                            "class_type": "EmptyLatentImage",
+                            "inputs": { "width": width, "height": height, "batch_size": 1 }
+                        },
+                        "6": {
+                            "class_type": "CLIPTextEncode",
+                            "inputs": { "text": prompt, "clip": ["10", 0] }
+                        },
+                        "7": {
+                            "class_type": "CLIPTextEncode",
+                            "inputs": { "text": if is_flux { String::new() } else { neg_prompt }, "clip": ["10", 0] }
+                        },
+                        "8": {
+                            "class_type": "VAEDecode",
+                            "inputs": { "samples": ["3", 0], "vae": ["11", 0] }
+                        },
+                        "9": {
+                            "class_type": "SaveImage",
+                            "inputs": { "filename_prefix": "cobalt", "images": ["8", 0] }
+                        }
+                    }
+                })
+            } else {
+                json!({
+                    "prompt": {
+                        "3": {
+                            "class_type": "KSampler",
+                            "inputs": {
+                                "seed": seed,
+                                "steps": steps,
+                                "cfg": cfg_scale,
+                                "sampler_name": "euler",
+                                "scheduler": "normal",
+                                "denoise": 1.0,
+                                "model": ["4", 0],
+                                "positive": ["6", 0],
+                                "negative": ["7", 0],
+                                "latent_image": ["5", 0]
+                            }
+                        },
+                        "4": {
+                            "class_type": "CheckpointLoaderSimple",
+                            "inputs": { "ckpt_name": ckpt_name }
+                        },
+                        "5": {
+                            "class_type": "EmptyLatentImage",
+                            "inputs": { "width": width, "height": height, "batch_size": 1 }
+                        },
+                        "6": {
+                            "class_type": "CLIPTextEncode",
+                            "inputs": { "text": prompt, "clip": ["4", 1] }
+                        },
+                        "7": {
+                            "class_type": "CLIPTextEncode",
+                            "inputs": { "text": neg_prompt, "clip": ["4", 1] }
+                        },
+                        "8": {
+                            "class_type": "VAEDecode",
+                            "inputs": { "samples": ["3", 0], "vae": ["4", 2] }
+                        },
+                        "9": {
+                            "class_type": "SaveImage",
+                            "inputs": { "filename_prefix": "cobalt", "images": ["8", 0] }
+                        }
+                    }
+                })
+            };
 
             let prompt_url = format!("{}/prompt", base);
             let resp = match img_client.post(&prompt_url).json(&workflow).send().await {

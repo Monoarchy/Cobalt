@@ -437,6 +437,8 @@ pub fn install_engine_script(engine: EngineKind) -> String {
                uv pip install --python venv/bin/python torch torchvision torchaudio 2>/dev/null || venv/bin/pip install torch torchvision torchaudio; \
              fi && \
              (uv pip install --python venv/bin/python -r requirements.txt 2>/dev/null || venv/bin/pip install -r requirements.txt) && \
+             if [ ! -d custom_nodes/ComfyUI-GGUF ]; then git clone --depth 1 https://github.com/city96/ComfyUI-GGUF.git custom_nodes/ComfyUI-GGUF; fi && \
+             (uv pip install --python venv/bin/python -r custom_nodes/ComfyUI-GGUF/requirements.txt 2>/dev/null || venv/bin/pip install -r custom_nodes/ComfyUI-GGUF/requirements.txt) && \
              mkdir -p ~/.local/bin && \
              printf '#!/usr/bin/env bash\\nexec \"$HOME/ComfyUI/venv/bin/python\" \"$HOME/ComfyUI/main.py\" \"$@\"\\n' > ~/.local/bin/comfyui-server && \
              chmod +x ~/.local/bin/comfyui-server".into()
@@ -1675,13 +1677,18 @@ impl EngineSupervisor {
                 ckpt_dirs.push(mp_str);
             }
             let yaml_path = std::env::temp_dir().join("cobalt-comfyui-paths.yaml");
+            let dirs_yaml = ckpt_dirs
+                .iter()
+                .map(|d| format!("        {}", d))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let clip_dir = shared_img_dir.join("clip");
+            let vae_dir = shared_img_dir.join("vae");
             let yaml_body = format!(
-                "cobalt:\n    base_path: /\n    checkpoints: |\n{}\n",
-                ckpt_dirs
-                    .iter()
-                    .map(|d| format!("        {}", d))
-                    .collect::<Vec<_>>()
-                    .join("\n")
+                "cobalt:\n    base_path: /\n    checkpoints: |\n{0}\n    unet: |\n{0}\n    diffusion_models: |\n{0}\n    clip: |\n{0}\n        {1}\n    text_encoders: |\n{0}\n        {1}\n    vae: |\n{0}\n        {2}\n",
+                dirs_yaml,
+                clip_dir.display(),
+                vae_dir.display()
             );
             let _ = std::fs::write(&yaml_path, yaml_body);
 
