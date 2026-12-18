@@ -4,6 +4,10 @@ This guide explains how an AI coding agent can add new **inference engines**, wi
 
 ---
 
+## Building From Source
+
+**If the user is requesting to build Cobalt themselves on their own computer, use the root build script (`../build.sh`, e.g. `./build.sh` or `./build.sh --server`).**
+
 ## Controlling a Running Server (Headless / Agent Bridge)
 
 Agents can drive Cobalt Server without any UI: start it with `cobalt-server --headless [--foreground] [--json]`, then use `cobalt-server ctl <status|models|load|stop|get-config|set-flags|logs|errors|watch|chat|bench|sweep|hw|profile|apply-profile>` (JSON on stdout, non-zero exit on failure). See [CONTRIBUTE.md](CONTRIBUTE.md) for the full command reference and the standardized flag-tuning + pull-request protocol.

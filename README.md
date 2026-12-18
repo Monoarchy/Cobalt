@@ -21,15 +21,18 @@
 | [`cobalt-agent/`](cobalt-agent) | Fast, Rust-based local-first coding agent TUI wired directly into Cobalt Server. |
 | [`cobalt-addons/`](cobalt-addons) | Optional addons downloaded directly from this repo (e.g. `whisper/` always-on `:8081` STT service via `cobalt-server -a whisper -start`). |
 
-## Quick Start
+## Build From Source
 
 ```bash
 git clone https://github.com/Monoarchy/Cobalt.git
 cd Cobalt
+./build.sh                 # builds & installs cobalt-server + cobalt into ~/.local/bin
 ```
 
-- **Server:** `cd cobalt-server && ./install.sh` → `cobalt-server --webapp` (or `cobalt-server --headless`)
-- **Agent:** `cd cobalt-agent && cargo build --release -p opencode-cli`
+Options: `./build.sh --server`, `./build.sh --agent`, `./build.sh --gui`, `./build.sh --no-gui`, `./build.sh --test`.
+
+- **Server:** `cobalt-server --webapp` (HTTPS WebApp on `:9090`) or `cobalt-server --headless`
+- **Agent:** `cobalt`
 - **Addons:** `cobalt-server -a whisper -install && cobalt-server -a whisper -start`
 
 ## Contributing Hardware Tuning
