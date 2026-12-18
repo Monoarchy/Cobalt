@@ -1,0 +1,48 @@
+name: PR Check
+
+on:
+  pull_request:
+    branches: [main]
+
+jobs:
+  validate-tuning-profiles:
+    name: Validate Tuning Profiles & JSON
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Validate cobalt-tuning-profile/v1 JSON files
+        run: |
+          python3 - <<'PY'
+          import glob, json, sys
+          bad = 0
+          for p in glob.glob("cobalt-server/tuning/profiles/**/*.json", recursive=True):
+              try:
+                  d = json.load(open(p))
+                  assert d.get("schema") == "cobalt-tuning-profile/v1", f"bad schema in {p}"
+                  assert d.get("hardware_slug"), f"missing hardware_slug in {p}"
+                  assert d.get("engine"), f"missing engine in {p}"
+                  assert d.get("flags"), f"missing flags in {p}"
+                  assert d.get("results"), f"missing results in {p}"
+                  print(f"OK: {p}")
+              except Exception as e:
+                  print(f"FAIL: {p}: {e}", file=sys.stderr)
+                  bad += 1
+          for p in glob.glob("cobalt-addons/**/addon.json", recursive=True) + ["cobalt-addons/index.json"]:
+              try:
+                  json.load(open(p))
+                  print(f"OK: {p}")
+              except Exception as e:
+                  print(f"FAIL: {p}: {e}", file=sys.stderr)
+                  bad += 1
+          sys.exit(1 if bad else 0)
+          PY
+
+  rust-tests:
+    name: Cobalt Server Unit Tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - name: Run cargo test (cobalt-server)
+        working-directory: cobalt-server
+        run: cargo test
