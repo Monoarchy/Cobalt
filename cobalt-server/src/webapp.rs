@@ -1062,7 +1062,7 @@ impl WebContext {
     }
 }
 
-fn ensure_self_signed_tls(hostname: &str) -> Result<(PathBuf, PathBuf)> {
+pub(crate) fn ensure_self_signed_tls(hostname: &str) -> Result<(PathBuf, PathBuf)> {
     let dir = tls_dir();
     std::fs::create_dir_all(&dir)?;
     let cert_path = dir.join("cert.pem");
@@ -1144,6 +1144,7 @@ fn build_webapp_router(
         .route("/api/web/addons/whisper/config", post(handle_whisper_addon_save))
         .route("/api/web/addons/whisper/start", post(handle_whisper_addon_start))
         .route("/api/web/addons/whisper/stop", post(handle_whisper_addon_stop))
+        .route("/api/web/image/generate", post(handle_image_generate))
         .route("/api/web/save-logs", post(handle_save_logs))
         .route("/api/web/clear-logs", post(handle_clear_logs))
         .route("/api/web/handoff", post(handle_handoff))
@@ -1251,6 +1252,7 @@ fn build_state_json(ctx: &WebContext) -> Value {
     let llm_slot = ctx.app.supervisor.state_for(EngineCategory::Llm);
     let stt_slot = ctx.app.supervisor.state_for(EngineCategory::Stt);
     let tts_slot = ctx.app.supervisor.state_for(EngineCategory::Tts);
+    let img_slot = ctx.app.supervisor.state_for(EngineCategory::Image);
     let any_running = ctx.app.supervisor.any_running();
     let running_count = ctx.app.supervisor.running_count();
     let logs = ctx.app.supervisor.recent_logs(200);
@@ -1261,6 +1263,7 @@ fn build_state_json(ctx: &WebContext) -> Value {
         (EngineCategory::Llm, "LLM (:8080)"),
         (EngineCategory::Stt, "STT (:8081)"),
         (EngineCategory::Tts, "TTS (:8082)"),
+        (EngineCategory::Image, "Image Generation (:8083)"),
     ];
     let cur_cat = cats.get(ui.setup_cat_idx).map(|(c, _)| *c).unwrap_or(EngineCategory::Llm);
     let mut recs: Vec<Value> = ui
@@ -1421,6 +1424,7 @@ fn build_state_json(ctx: &WebContext) -> Value {
         "llm": fmt_slot(EngineCategory::Llm, &llm_slot),
         "stt": fmt_slot(EngineCategory::Stt, &stt_slot),
         "tts": fmt_slot(EngineCategory::Tts, &tts_slot),
+        "image": fmt_slot(EngineCategory::Image, &img_slot),
     });
 
     let hw_json = json!({
@@ -1564,6 +1568,7 @@ fn build_state_json(ctx: &WebContext) -> Value {
         "status_banner": ui.status_banner,
         "active_port": active_port,
         "is_tts_mode": is_tts_mode,
+        "is_image_mode": cfg.engine.category() == EngineCategory::Image,
         "config": config_json,
         "backend": backend_json,
         "backends": backends_json,
@@ -2359,7 +2364,7 @@ async fn handle_action(
         "select_setup_category" => {
             if let Some(idx) = body.get("index").and_then(|v| v.as_u64()) {
                 let mut ui = ctx.ui.write();
-                ui.setup_cat_idx = (idx as usize).min(2);
+                ui.setup_cat_idx = (idx as usize).min(3);
                 ui.setup_rec_idx = 0;
                 ui.install_status.clear();
             }
@@ -3431,6 +3436,44 @@ async fn handle_whisper_addon_stop(State(ctx): State<Arc<WebContext>>) -> Json<V
         "Whisper addon was not running.".to_string()
     };
     Json(json!({ "ok": true, "stopped": stopped, "status": st }))
+}
+
+async fn handle_image_generate(Json(body): Json<Value>) -> Json<Value> {
+    let client = match reqwest::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+    {
+        Ok(c) => c,
+        Err(e) => return Json(json!({ "ok": false, "error": e.to_string() })),
+    };
+    let t0 = std::time::Instant::now();
+    match client
+        .post("http://127.0.0.1:8083/v1/images/generations")
+        .json(&body)
+        .send()
+        .await
+    {
+        Ok(resp) => {
+            let status = resp.status();
+            let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+            if status.is_success() {
+                Json(json!({
+                    "ok": true,
+                    "elapsed_s": (t0.elapsed().as_secs_f64() * 100.0).round() / 100.0,
+                    "b64_json": v.pointer("/data/0/b64_json"),
+                    "engine": v.get("engine"),
+                    "model": v.get("model"),
+                }))
+            } else {
+                Json(json!({
+                    "ok": false,
+                    "error": v.get("error").and_then(|e| e.as_str()).unwrap_or("Image generation failed"),
+                    "raw": v,
+                }))
+            }
+        }
+        Err(e) => Json(json!({ "ok": false, "error": format!("Failed to reach :8083 — {}", e) })),
+    }
 }
 
 async fn handle_get_catalog(State(ctx): State<Arc<WebContext>>) -> Json<Value> {

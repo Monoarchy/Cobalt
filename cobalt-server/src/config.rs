@@ -9,11 +9,17 @@ pub enum EngineCategory {
     Llm,
     Stt,
     Tts,
+    Image,
 }
 
 impl EngineCategory {
-    pub const fn all() -> [EngineCategory; 3] {
-        [EngineCategory::Llm, EngineCategory::Stt, EngineCategory::Tts]
+    pub const fn all() -> [EngineCategory; 4] {
+        [
+            EngineCategory::Llm,
+            EngineCategory::Stt,
+            EngineCategory::Tts,
+            EngineCategory::Image,
+        ]
     }
 
     pub const fn index(self) -> usize {
@@ -21,6 +27,7 @@ impl EngineCategory {
             EngineCategory::Llm => 0,
             EngineCategory::Stt => 1,
             EngineCategory::Tts => 2,
+            EngineCategory::Image => 3,
         }
     }
 
@@ -29,6 +36,7 @@ impl EngineCategory {
             EngineCategory::Llm => "LLM",
             EngineCategory::Stt => "STT",
             EngineCategory::Tts => "TTS",
+            EngineCategory::Image => "Image Generation",
         }
     }
 
@@ -37,6 +45,7 @@ impl EngineCategory {
             EngineCategory::Llm => "llm",
             EngineCategory::Stt => "stt",
             EngineCategory::Tts => "tts",
+            EngineCategory::Image => "image",
         }
     }
 
@@ -45,6 +54,9 @@ impl EngineCategory {
             "llm" | "chat" | "text" | "8080" => Some(EngineCategory::Llm),
             "stt" | "sst" | "asr" | "whisper" | "transcription" | "8081" => Some(EngineCategory::Stt),
             "tts" | "speech" | "audio" | "voice" | "8082" => Some(EngineCategory::Tts),
+            "image" | "img" | "images" | "image-gen" | "diffusion" | "sd" | "8083" => {
+                Some(EngineCategory::Image)
+            }
             _ => None,
         }
     }
@@ -54,24 +66,27 @@ impl EngineCategory {
             EngineCategory::Llm => "[LLM]",
             EngineCategory::Stt => "[STT]",
             EngineCategory::Tts => "[TTS]",
+            EngineCategory::Image => "[IMG]",
         }
     }
 
-    /// Public serving port by engine category: LLM=8080, STT=8081, TTS=8082.
+    /// Public serving port by engine category: LLM=8080, STT=8081, TTS=8082, Image=8083.
     pub fn default_port(&self) -> u16 {
         match self {
             EngineCategory::Llm => 8080,
             EngineCategory::Stt => 8081,
             EngineCategory::Tts => 8082,
+            EngineCategory::Image => 8083,
         }
     }
 
-    /// Internal loopback backend port by category so LLM, STT, and TTS never collide.
+    /// Internal loopback backend port by category so LLM, STT, TTS, and Image never collide.
     pub fn internal_backend_port(&self) -> u16 {
         match self {
             EngineCategory::Llm => 18080,
             EngineCategory::Stt => 18081,
             EngineCategory::Tts => 18082,
+            EngineCategory::Image => 18083,
         }
     }
 }
@@ -90,6 +105,9 @@ pub enum EngineKind {
     Higgs,
     Xtts,
     AudioCpp,
+    ComfyUi,
+    Forge,
+    SdCpp,
 }
 
 impl EngineKind {
@@ -106,6 +124,9 @@ impl EngineKind {
             EngineKind::Higgs => "higgs",
             EngineKind::Xtts => "xtts",
             EngineKind::AudioCpp => "audiocpp",
+            EngineKind::ComfyUi => "comfyui",
+            EngineKind::Forge => "forge",
+            EngineKind::SdCpp => "sdcpp",
         }
     }
 
@@ -122,6 +143,7 @@ impl EngineKind {
             }
             EngineKind::Whisper => EngineCategory::Stt,
             EngineKind::Higgs | EngineKind::Xtts | EngineKind::AudioCpp => EngineCategory::Tts,
+            EngineKind::ComfyUi | EngineKind::Forge | EngineKind::SdCpp => EngineCategory::Image,
         }
     }
 
@@ -146,6 +168,9 @@ impl EngineKind {
             EngineKind::Higgs => "Higgs Audio v2 (Boson AI 3B TTS)",
             EngineKind::Xtts => "XTTS (xtts-api-server / Coqui XTTS-v2)",
             EngineKind::AudioCpp => "audio.cpp (audiocpp_server · GGML TTS/STT/Audio)",
+            EngineKind::ComfyUi => "ComfyUI (Node-based Diffusion Server)",
+            EngineKind::Forge => "Forge (Stable Diffusion WebUI Forge)",
+            EngineKind::SdCpp => "stable-diffusion.cpp (Native C++/GGML)",
         }
     }
 
@@ -162,6 +187,9 @@ impl EngineKind {
             EngineKind::Higgs => "higgs",
             EngineKind::Xtts => "xtts",
             EngineKind::AudioCpp => "audiocpp",
+            EngineKind::ComfyUi => "comfyui",
+            EngineKind::Forge => "forge",
+            EngineKind::SdCpp => "sdcpp",
         }
     }
 
@@ -178,6 +206,9 @@ impl EngineKind {
             EngineKind::Higgs,
             EngineKind::Xtts,
             EngineKind::AudioCpp,
+            EngineKind::ComfyUi,
+            EngineKind::Forge,
+            EngineKind::SdCpp,
         ]
     }
 
@@ -200,6 +231,11 @@ impl EngineKind {
             "xtts" | "xtts-v2" | "xtts-api-server" | "coqui-xtts" => Some(EngineKind::Xtts),
             "audiocpp" | "audio.cpp" | "audio_cpp" | "audio-cpp" | "audiocpp_server"
             | "audiocpp-server" => Some(EngineKind::AudioCpp),
+            "comfyui" | "comfy" | "comfy-ui" | "comfyui-server" => Some(EngineKind::ComfyUi),
+            "forge" | "sd-forge" | "webui-forge" | "forge-server" => Some(EngineKind::Forge),
+            "sdcpp" | "sd.cpp" | "sd-cpp" | "stable-diffusion.cpp" | "sd-server" => {
+                Some(EngineKind::SdCpp)
+            }
             _ => None,
         }
     }
@@ -573,6 +609,12 @@ pub struct CobaltServerConfig {
     pub xtts_bin: Option<PathBuf>,
     #[serde(default)]
     pub audiocpp_bin: Option<PathBuf>,
+    #[serde(default)]
+    pub comfyui_bin: Option<PathBuf>,
+    #[serde(default)]
+    pub forge_bin: Option<PathBuf>,
+    #[serde(default)]
+    pub sdcpp_bin: Option<PathBuf>,
     /// Default ngram storage mode (NVMe/SSD by default, NOT RAM).
     #[serde(default)]
     pub default_ngram_storage: NgramStorageMode,
@@ -610,6 +652,9 @@ impl Default for CobaltServerConfig {
             higgs_bin: None,
             xtts_bin: None,
             audiocpp_bin: None,
+            comfyui_bin: None,
+            forge_bin: None,
+            sdcpp_bin: None,
             default_ngram_storage: NgramStorageMode::Nvme,
             models: BTreeMap::new(),
         }
@@ -633,12 +678,14 @@ pub fn state_dir() -> PathBuf {
         .join("cobalt-server")
 }
 
-/// Default models directory starts at home: `~/cobalt-server/models/<engine>`
+/// Default models directory starts at home: `~/cobalt-server/models/<engine>` (shared `image/` for Image Generation engines)
 pub fn default_models_dir_for_engine(engine: EngineKind) -> PathBuf {
-    home_dir()
-        .join("cobalt-server")
-        .join("models")
-        .join(engine.short_name())
+    let sub = if engine.category() == EngineCategory::Image {
+        "image"
+    } else {
+        engine.short_name()
+    };
+    home_dir().join("cobalt-server").join("models").join(sub)
 }
 
 pub fn expand_tilde(raw: &str) -> PathBuf {
@@ -723,6 +770,22 @@ impl CobaltServerConfig {
                     let candidate = legacy.join(sub);
                     if candidate.is_dir() && !dirs.contains(&candidate) {
                         dirs.push(candidate);
+                    }
+                }
+            }
+            EngineCategory::Image => {
+                let shared = home_dir().join("cobalt-server/models/image");
+                if shared.is_dir() && !dirs.contains(&shared) {
+                    dirs.push(shared);
+                }
+                for extra in [
+                    home_dir().join("ComfyUI/models/checkpoints"),
+                    home_dir().join("stable-diffusion-webui-forge/models/Stable-diffusion"),
+                    legacy.join("IMAGE"),
+                    legacy.join("image"),
+                ] {
+                    if extra.is_dir() && !dirs.contains(&extra) {
+                        dirs.push(extra);
                     }
                 }
             }

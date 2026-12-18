@@ -55,6 +55,9 @@ fn default_catalog_meta(kind: EngineKind) -> (&'static str, f32) {
         EngineKind::AudioCpp => ("audio.cpp — native C++/GGML TTS/STT/audio (no Python)", 0.4),
         EngineKind::Higgs => ("Boson AI Higgs Audio v2 (3B + 16 voices)", 14.5),
         EngineKind::Xtts => ("Coqui XTTS-v2 multilingual voice cloning", 5.5),
+        EngineKind::ComfyUi => ("ComfyUI — node-based image generation (SD1.5 / SDXL / Flux)", 3.5),
+        EngineKind::Forge => ("Stable Diffusion WebUI Forge — Gradio + /sdapi/v1 image gen", 4.5),
+        EngineKind::SdCpp => ("stable-diffusion.cpp — native C++/GGML image gen (no Python)", 0.3),
     }
 }
 
@@ -261,6 +264,42 @@ impl HardwareTier {
                 ),
                 (EngineKind::Xtts, "Coqui XTTS-v2 multilingual voice cloning", 5.5),
             ],
+            EngineCategory::Image => match self {
+                HardwareTier::CpuRamBound => vec![
+                    (
+                        EngineKind::SdCpp,
+                        "Recommended — stable-diffusion.cpp (native C++/GGML, CPU/Vulkan, no Python)",
+                        0.3,
+                    ),
+                    (
+                        EngineKind::ComfyUi,
+                        "ComfyUI — node-based diffusion server (SD1.5 / SDXL / Flux)",
+                        3.5,
+                    ),
+                    (
+                        EngineKind::Forge,
+                        "Stable Diffusion WebUI Forge — /sdapi/v1 image generation",
+                        4.5,
+                    ),
+                ],
+                _ => vec![
+                    (
+                        EngineKind::ComfyUi,
+                        "Recommended — ComfyUI (flexible node-based diffusion, SD1.5 / SDXL / Flux)",
+                        3.5,
+                    ),
+                    (
+                        EngineKind::SdCpp,
+                        "Recommended — stable-diffusion.cpp (native C++/GGML, fast & lightweight, no Python)",
+                        0.3,
+                    ),
+                    (
+                        EngineKind::Forge,
+                        "Stable Diffusion WebUI Forge — /sdapi/v1 & Gradio WebUI",
+                        4.5,
+                    ),
+                ],
+            },
         }
     }
 
@@ -2146,6 +2185,18 @@ mod tests {
             .map(|(e, _, _)| e)
             .collect();
         assert_eq!(tts_i.first(), Some(&EngineKind::AudioCpp));
+    }
+
+    #[test]
+    fn image_generation_engines_listed_and_comfyui_recommended() {
+        let p100_img: Vec<EngineKind> = HardwareTier::PascalP100
+            .recommended_engines(EngineCategory::Image)
+            .into_iter()
+            .map(|(e, _, _)| e)
+            .collect();
+        assert_eq!(p100_img.first(), Some(&EngineKind::ComfyUi));
+        assert!(p100_img.contains(&EngineKind::Forge));
+        assert!(p100_img.contains(&EngineKind::SdCpp));
     }
 
     #[test]

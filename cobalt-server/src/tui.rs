@@ -832,7 +832,12 @@ async fn run_event_loop(
                         _ => {}
                     },
                     Screen::SetupEngineCategory => {
-                        let cats = [EngineCategory::Llm, EngineCategory::Stt, EngineCategory::Tts];
+                        let cats = [
+                            EngineCategory::Llm,
+                            EngineCategory::Stt,
+                            EngineCategory::Tts,
+                            EngineCategory::Image,
+                        ];
                         let cur_cat = cats[app.setup_cat_idx];
                         let cfg = app.state.config.read().clone();
                         let detected = detect_engines(&cfg);
@@ -2061,6 +2066,7 @@ fn render_setup_engine(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
             EngineCategory::Llm => COLOR_PRIMARY,
             EngineCategory::Stt => COLOR_WARNING,
             EngineCategory::Tts => Color::Magenta,
+            EngineCategory::Image => Color::Yellow,
         };
         if last_cat != Some(cat) {
             if last_cat.is_some() {
@@ -2070,6 +2076,7 @@ fn render_setup_engine(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
                 EngineCategory::Llm => "── LLM — Large Language Models (:8080) ──",
                 EngineCategory::Tts => "── TTS — Text-to-Speech & Audio (:8082) ──",
                 EngineCategory::Stt => "── STT — Speech-to-Text (:8081) ──",
+                EngineCategory::Image => "── IMG — Image Generation (:8083) ──",
             };
             items.push(ListItem::new(Line::from(Span::styled(
                 title,
@@ -2268,6 +2275,7 @@ fn render_setup_engine_category(frame: &mut Frame, area: Rect, app: &TuiApp) {
         (EngineCategory::Llm, "LLM (:8080)"),
         (EngineCategory::Stt, "STT (:8081)"),
         (EngineCategory::Tts, "TTS (:8082)"),
+        (EngineCategory::Image, "Image Generation (:8083)"),
     ];
     let mut tab_spans = vec![Span::styled("Category:  ", Style::default().fg(COLOR_TEXT_MUTED))];
     for (idx, (_c, lbl)) in cats.iter().enumerate() {

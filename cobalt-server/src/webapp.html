@@ -586,6 +586,7 @@
   .tag-llm { color: var(--primary); border-color: rgba(96, 165, 250, 0.45); }
   .tag-stt { color: var(--warning); border-color: rgba(245, 167, 66, 0.45); }
   .tag-tts { color: var(--magenta); border-color: rgba(214, 112, 214, 0.45); }
+  .tag-img { color: #fcd34d; border-color: rgba(251, 191, 36, 0.45); }
 
   .muted { color: var(--muted); }
   .text-success { color: var(--success); }
@@ -2558,6 +2559,33 @@ function renderDashboard(mainEl, rebuildShell) {
             <div id="tts-studio-body" class="panel-body"></div>
           </section>` : ''}
 
+          ${S.is_image_mode ? `
+          <section class="panel primary-border">
+            <div class="panel-header">
+              <span class="panel-title" style="color:#fcd34d;">${ico('sparkles', 14)} Image Studio <span class="stat-chip">:8083</span></span>
+              <span class="muted" style="font-size:11px;">POST /v1/images/generations</span>
+            </div>
+            <div class="panel-body" style="display:flex;flex-direction:column;gap:8px;">
+              <div class="tts-speak-row">
+                <input id="img-prompt" type="text" placeholder="Describe the image to generate..." onkeydown="if(event.key==='Enter') generateImage()" />
+                <button id="img-gen-btn" class="btn btn-primary" onclick="generateImage()">🎨 Generate</button>
+              </div>
+              <input id="img-neg" type="text" placeholder="Negative prompt (optional, e.g. blurry, low quality)" style="width:100%;font-size:12px;" />
+              <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;">
+                <label class="muted">Size:
+                  <select id="img-size">
+                    <option value="512x512" selected>512×512</option>
+                    <option value="768x768">768×768</option>
+                    <option value="1024x1024">1024×1024</option>
+                  </select>
+                </label>
+                <label class="muted">Steps: <input id="img-steps" type="number" min="1" max="100" value="20" style="width:62px;" /></label>
+                <label class="muted">CFG: <input id="img-cfg" type="number" step="0.5" min="1" max="20" value="7.0" style="width:62px;" /></label>
+              </div>
+              <div id="img-studio-out"></div>
+            </div>
+          </section>` : ''}
+
           <section class="panel logs-panel">
             <div class="panel-header">
               <span class="panel-title">${ico('terminal', 14)} Logs</span>
@@ -2893,6 +2921,61 @@ function configSelectedModel() {
   const id = S.selected_model_id || (S.models[0] && S.models[0].id);
   if (id) openModelConfig(id);
 }
+let imgGenBusy = false;
+let imgGenErr = '';
+let imgGenLastB64 = '';
+let imgGenMeta = '';
+async function generateImage() {
+  const prompt = (document.getElementById('img-prompt')?.value || '').trim();
+  if (!prompt) { imgGenErr = 'Enter a prompt first.'; renderImgStudioResult(); return; }
+  const negative_prompt = (document.getElementById('img-neg')?.value || '').trim();
+  const size = document.getElementById('img-size')?.value || '512x512';
+  const steps = Number(document.getElementById('img-steps')?.value || 20);
+  const cfg_scale = Number(document.getElementById('img-cfg')?.value || 7.0);
+  imgGenBusy = true; imgGenErr = ''; imgGenMeta = 'Generating...';
+  renderImgStudioResult();
+  try {
+    const r = await fetch('/api/web/image/generate', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ prompt, negative_prompt, size, steps, cfg_scale }),
+    });
+    const d = await r.json();
+    imgGenBusy = false;
+    if (!d.ok || !d.b64_json) {
+      imgGenErr = d.error || 'Image generation failed.';
+      imgGenMeta = '';
+    } else {
+      imgGenLastB64 = d.b64_json;
+      imgGenMeta = `✓ Generated in ${d.elapsed_s}s (${size}, ${steps} steps)`;
+    }
+    renderImgStudioResult();
+  } catch (e) {
+    imgGenBusy = false; imgGenErr = 'Error: ' + e; imgGenMeta = '';
+    renderImgStudioResult();
+  }
+}
+function renderImgStudioResult() {
+  const btn = document.getElementById('img-gen-btn');
+  if (btn) { btn.disabled = imgGenBusy; btn.textContent = imgGenBusy ? '⏳ Generating...' : '🎨 Generate'; }
+  const box = document.getElementById('img-studio-out');
+  if (!box) return;
+  if (imgGenErr) {
+    box.innerHTML = `<div class="tts-voice-error">${esc(imgGenErr)}</div>`;
+  } else if (imgGenLastB64) {
+    box.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;margin-bottom:6px;font-size:12px;">
+        <span style="color:#4ADE80;font-weight:600;">${esc(imgGenMeta)}</span>
+        <a class="btn btn-sm" href="data:image/png;base64,${imgGenLastB64}" download="cobalt-image.png">⬇ Download PNG</a>
+      </div>
+      <img src="data:image/png;base64,${imgGenLastB64}" style="max-width:100%;max-height:360px;border-radius:8px;border:1px solid var(--border);display:block;margin:0 auto;" />
+    `;
+  } else if (imgGenMeta) {
+    box.innerHTML = `<div class="muted" style="font-size:12px;">${esc(imgGenMeta)}</div>`;
+  } else {
+    box.innerHTML = '';
+  }
+}
+
 function speakTts() {
   const inp = document.getElementById('tts-text-input');
   sendAction({ action: 'tts_speak', input: inp ? inp.value : '' });
@@ -2916,6 +2999,7 @@ function renderSetupEngine(mainEl) {
               { key: 'llm', title: 'LLM', port: ':8080', tag: 'tag-llm', icon: 'sparkles' },
               { key: 'tts', title: 'TTS', port: ':8082', tag: 'tag-tts', icon: 'volume' },
               { key: 'stt', title: 'STT', port: ':8081', tag: 'tag-stt', icon: 'mic' },
+              { key: 'image', title: 'IMG', port: ':8083', tag: 'tag-img', icon: 'sparkles' },
             ].map(grp => {
               const list = S.engines.filter(e => e.category_key === grp.key);
               if (!list.length) return '';
@@ -3087,7 +3171,7 @@ function renderFirstTimeHw(mainEl) {
 /* SETUP INFERENCE ENGINES — CATEGORY & INSTALL */
 function renderSetupEngineCategory(mainEl) {
   mainEl.dataset.shell = 'setup_engine_category';
-  const cats = ['LLM (:8080)', 'STT (:8081)', 'TTS (:8082)'];
+  const cats = ['LLM (:8080)', 'STT (:8081)', 'TTS (:8082)', 'Image Generation (:8083)'];
   const installedRecs = (S.setup_recommendations || []).filter(r => r.installed);
   const notInstalledRecs = (S.setup_recommendations || []).filter(r => !r.installed);
   const renderRow = rec => `
@@ -3463,7 +3547,7 @@ function renderModal(force = false) {
               uninstallEngines.map(e => {
                 const gb = Number(e.size_gb || 0).toFixed(2);
                 const confirming = uninstallConfirmKind === e.kind;
-                const catClass = e.category_key === 'llm' ? 'tag-llm' : e.category_key === 'stt' ? 'tag-stt' : 'tag-tts';
+                const catClass = e.category_key === 'llm' ? 'tag-llm' : e.category_key === 'stt' ? 'tag-stt' : e.category_key === 'image' ? 'tag-img' : 'tag-tts';
                 const hasPaths = (e.paths || []).length > 0;
                 return `
                   <div class="list-row" style="align-items:center;justify-content:space-between;gap:10px;${confirming ? 'border-color:var(--danger);background:rgba(224,92,92,0.08);' : ''}">
@@ -3731,7 +3815,7 @@ window.addEventListener('keydown', (e) => {
               uninstallEngines.map(e => {
                 const gb = Number(e.size_gb || 0).toFixed(2);
                 const confirming = uninstallConfirmKind === e.kind;
-                const catClass = e.category_key === 'llm' ? 'tag-llm' : e.category_key === 'stt' ? 'tag-stt' : 'tag-tts';
+                const catClass = e.category_key === 'llm' ? 'tag-llm' : e.category_key === 'stt' ? 'tag-stt' : e.category_key === 'image' ? 'tag-img' : 'tag-tts';
                 const hasPaths = (e.paths || []).length > 0;
                 return `
                   <div class="list-row" style="align-items:center;justify-content:space-between;gap:10px;${confirming ? 'border-color:var(--danger);background:rgba(224,92,92,0.08);' : ''}">

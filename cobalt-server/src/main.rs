@@ -14,6 +14,7 @@ mod proxy;
 mod session;
 mod tui;
 mod webapp;
+mod webchat;
 
 use anyhow::{bail, Result};
 use clap::{Parser, Subcommand};
@@ -52,7 +53,7 @@ struct Cli {
     #[arg(long)]
     webapp: bool,
 
-    /// Launch Cobalt Server headlessly (HTTP APIs on :8080/:8081/:8082, no WebApp/TUI/GUI)
+    /// Launch Cobalt Server headlessly (HTTP APIs on :8080/:8081/:8082/:8083, no WebApp/TUI/GUI)
     #[arg(long)]
     headless: bool,
 
@@ -429,13 +430,71 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
     if let Some(ref addon_name) = cli.addon_daemon {
         return match addon_name.to_ascii_lowercase().as_str() {
             "whisper" => addons::run_whisper_addon_daemon(cfg).await,
+            "webchat" => addons::run_webchat_addon_daemon(cfg).await,
             other => bail!("Unknown addon daemon '{}'", other),
         };
     }
 
-    // `cobalt-server -a <addon> [-start | -stop | -status | -install]`
+    // `cobalt-server -a <addon|*|all> [-start | -stop | -status | -install]`
     if let Some(ref addon_name) = cli.addon {
         let id = addon_name.trim().to_ascii_lowercase();
+        if id == "*" || id == "all" {
+            if cli.stop {
+                let stopped = addons::stop_all_addons().await;
+                if cli.json {
+                    println!("{}", serde_json::json!({ "addon": "*", "stopped": stopped }));
+                } else if stopped.is_empty() {
+                    println!("No addons were running.");
+                } else {
+                    println!("Stopped addons: {}", stopped.join(", "));
+                }
+                return Ok(());
+            }
+            if cli.install {
+                let w = addons::install_addon_from_github("whisper").await?;
+                let c = addons::install_addon_from_github("webchat").await?;
+                if cli.json {
+                    println!("{}", serde_json::json!({ "ok": true, "installed": ["whisper", "webchat"], "paths": [w, c] }));
+                } else {
+                    println!("Installed all addons: whisper, webchat");
+                }
+                return Ok(());
+            }
+            if cli.start {
+                let ws = addons::start_whisper_addon(&cfg).await;
+                let wc = addons::start_webchat_addon(&cfg).await;
+                if cli.json {
+                    println!(
+                        "{}",
+                        serde_json::json!({
+                            "whisper": ws.as_ref().ok(),
+                            "webchat": wc.as_ref().ok(),
+                            "errors": [ws.as_ref().err().map(|e| e.to_string()), wc.as_ref().err().map(|e| e.to_string())]
+                        })
+                    );
+                } else {
+                    match ws {
+                        Ok(st) => println!("Whisper addon is Live (PID {}, endpoint={})", st.pid.unwrap_or(0), st.endpoint_url),
+                        Err(e) => println!("Whisper addon failed to start: {}", e),
+                    }
+                    match wc {
+                        Ok(st) => println!("Webchat addon is Live (PID {}, endpoint={})", st.pid.unwrap_or(0), st.endpoint_url),
+                        Err(e) => println!("Webchat addon failed to start: {}", e),
+                    }
+                }
+                return Ok(());
+            }
+            let ws = addons::whisper_addon_status(&cfg);
+            let wc = addons::webchat_addon_status(&cfg);
+            if cli.json {
+                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "whisper": ws, "webchat": wc }))?);
+            } else {
+                println!("Cobalt 0.1 Addons:");
+                println!("  whisper: {} (endpoint={})", if ws.running { "RUNNING" } else { "STOPPED" }, ws.endpoint_url);
+                println!("  webchat: {} (endpoint={})", if wc.running { "RUNNING" } else { "STOPPED" }, wc.endpoint_url);
+            }
+            return Ok(());
+        }
         if cli.install {
             let dest = addons::install_addon_from_github(&id).await?;
             if cli.json {
@@ -493,9 +552,57 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 }
                 return Ok(());
             }
+            "webchat" => {
+                if cli.stop {
+                    let stopped = addons::stop_webchat_addon().await;
+                    if cli.json {
+                        println!("{}", serde_json::json!({ "addon": "webchat", "stopped": stopped }));
+                    } else if stopped {
+                        println!("Webchat addon stopped.");
+                    } else {
+                        println!("Webchat addon is not running.");
+                    }
+                    return Ok(());
+                }
+                if cli.start {
+                    let st = addons::start_webchat_addon(&cfg).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        println!(
+                            "Webchat addon is Live (PID {}, url={}, whisper={})",
+                            st.pid.unwrap_or(0),
+                            st.endpoint_url,
+                            if st.whisper_running { "RUNNING" } else { "OFF" }
+                        );
+                    }
+                    return Ok(());
+                }
+                let st = addons::webchat_addon_status(&cfg);
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else {
+                    println!("Cobalt 0.1 Addon: webchat");
+                    println!("  Status:       {}", if st.running { "RUNNING" } else { "STOPPED" });
+                    if let Some(pid) = st.pid {
+                        println!("  PID:          {}", pid);
+                    }
+                    println!("  URL:          {}", st.endpoint_url);
+                    println!("  LLM Endpoint: {}", st.llm_url);
+                    println!("  TTS Model:    {} (voice={})", st.tts_model, st.tts_voice);
+                    println!(
+                        "  Dependencies: whisper ({})",
+                        if st.whisper_running { "RUNNING" } else if st.whisper_installed { "installed, stopped" } else { "not installed" }
+                    );
+                    if let Some(err) = st.last_error {
+                        println!("  Error:        {}", err);
+                    }
+                }
+                return Ok(());
+            }
             other => {
                 bail!(
-                    "Unknown addon '{}'. Available addons: whisper (run `cobalt-server -a whisper -install` or `-start`).",
+                    "Unknown addon '{}'. Available addons: whisper, webchat (or '*' / 'all' to manage all).",
                     other
                 );
             }
@@ -967,11 +1074,12 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
             }
 
             let primary_cat = cfg.engine.category();
-            // Also expose the other category ports so LLM (:8080), STT (:8081), and TTS (:8082) can run concurrently.
+            // Also expose the other category ports so LLM (:8080), STT (:8081), TTS (:8082), and Image (:8083) can run concurrently.
             for (p, cat) in [
                 (cfg.port, EngineCategory::Llm),
                 (8081u16, EngineCategory::Stt),
                 (8082u16, EngineCategory::Tts),
+                (8083u16, EngineCategory::Image),
             ] {
                 if p != port {
                     let s = state.clone();
@@ -1035,12 +1143,13 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
     }
 }
 
-/// Bind LLM (8080), STT (8081), and TTS (8082) listeners concurrently, each pinned to its category slot.
+/// Bind LLM (8080), STT (8081), TTS (8082), and Image Generation (8083) listeners concurrently, each pinned to its category slot.
 fn spawn_category_http_servers(state: Arc<AppState>, host: String, llm_port: u16) {
     let mut bindings = vec![
         (llm_port, EngineCategory::Llm),
         (8081, EngineCategory::Stt),
         (8082, EngineCategory::Tts),
+        (8083, EngineCategory::Image),
     ];
     let mut seen_ports = Vec::new();
     for (port, cat) in bindings.drain(..) {

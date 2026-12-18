@@ -1087,6 +1087,7 @@ pub fn download_root_for(
             EngineCategory::Llm => default_models_dir_for_engine(EngineKind::Pxa),
             EngineCategory::Stt => default_models_dir_for_engine(EngineKind::Whisper),
             EngineCategory::Tts => default_models_dir_for_engine(EngineKind::AudioCpp),
+            EngineCategory::Image => default_models_dir_for_engine(EngineKind::ComfyUi),
         }
     }
 }

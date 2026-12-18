@@ -33,6 +33,9 @@ pub fn detect_engines(cfg: &CobaltServerConfig) -> Vec<DetectedEngine> {
     let higgs_bin = resolve_higgs_bin(cfg);
     let xtts_bin = resolve_xtts_bin(cfg);
     let audiocpp_bin = resolve_audiocpp_bin(cfg);
+    let comfyui_bin = resolve_comfyui_bin(cfg);
+    let forge_bin = resolve_forge_bin(cfg);
+    let sdcpp_bin = resolve_sdcpp_bin(cfg);
 
     vec![
         DetectedEngine {
@@ -133,6 +136,33 @@ pub fn detect_engines(cfg: &CobaltServerConfig) -> Vec<DetectedEngine> {
                 .map(|p| p.display().to_string())
                 .unwrap_or_else(|| "Not found (install audiocpp_server on PATH or ~/audio.cpp)".to_string()),
             binary_path: audiocpp_bin,
+        },
+        DetectedEngine {
+            kind: EngineKind::ComfyUi,
+            installed: comfyui_bin.is_some(),
+            detail: comfyui_bin
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "Not found (install ComfyUI in ~/ComfyUI)".to_string()),
+            binary_path: comfyui_bin,
+        },
+        DetectedEngine {
+            kind: EngineKind::Forge,
+            installed: forge_bin.is_some(),
+            detail: forge_bin
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "Not found (install Forge in ~/stable-diffusion-webui-forge)".to_string()),
+            binary_path: forge_bin,
+        },
+        DetectedEngine {
+            kind: EngineKind::SdCpp,
+            installed: sdcpp_bin.is_some(),
+            detail: sdcpp_bin
+                .as_ref()
+                .map(|p| p.display().to_string())
+                .unwrap_or_else(|| "Not found (install sd-server on PATH or ~/stable-diffusion.cpp)".to_string()),
+            binary_path: sdcpp_bin,
         },
     ]
 }
@@ -392,6 +422,50 @@ pub fn install_engine_script(engine: EngineKind) -> String {
                ln -sf \"$HOME/audio.cpp/build/linux-${BACKEND}-release/bin/audiocpp_cli\" ~/.local/bin/audiocpp_cli; \
              fi".into()
         }
+        EngineKind::ComfyUi => {
+            "if [ ! -d ~/ComfyUI ]; then git clone --depth 1 https://github.com/comfyanonymous/ComfyUI.git ~/ComfyUI; fi && \
+             cd ~/ComfyUI && \
+             if command -v uv >/dev/null 2>&1; then uv venv --python 3.11 venv; else python3 -m venv venv; fi && \
+             if command -v nvidia-smi >/dev/null 2>&1; then \
+               CC=$(nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n1 | tr -d ' '); \
+               if [ \"$CC\" = \"6.0\" ] || [ \"$CC\" = \"6.1\" ]; then \
+                 uv pip install --python venv/bin/python torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124 2>/dev/null || venv/bin/pip install torch==2.6.0 torchvision==0.21.0 torchaudio==2.6.0 --index-url https://download.pytorch.org/whl/cu124; \
+               else \
+                 uv pip install --python venv/bin/python torch torchvision torchaudio 2>/dev/null || venv/bin/pip install torch torchvision torchaudio; \
+               fi; \
+             else \
+               uv pip install --python venv/bin/python torch torchvision torchaudio 2>/dev/null || venv/bin/pip install torch torchvision torchaudio; \
+             fi && \
+             (uv pip install --python venv/bin/python -r requirements.txt 2>/dev/null || venv/bin/pip install -r requirements.txt) && \
+             mkdir -p ~/.local/bin && \
+             printf '#!/usr/bin/env bash\\nexec \"$HOME/ComfyUI/venv/bin/python\" \"$HOME/ComfyUI/main.py\" \"$@\"\\n' > ~/.local/bin/comfyui-server && \
+             chmod +x ~/.local/bin/comfyui-server".into()
+        }
+        EngineKind::Forge => {
+            "if [ ! -d ~/stable-diffusion-webui-forge ]; then git clone --depth 1 https://github.com/lllyasviel/stable-diffusion-webui-forge.git ~/stable-diffusion-webui-forge; fi && \
+             cd ~/stable-diffusion-webui-forge && \
+             if command -v uv >/dev/null 2>&1; then uv venv --python 3.11 venv; else python3 -m venv venv; fi && \
+             mkdir -p ~/.local/bin && \
+             printf '#!/usr/bin/env bash\\ncd \"$HOME/stable-diffusion-webui-forge\" && exec \"$HOME/stable-diffusion-webui-forge/venv/bin/python\" launch.py \"$@\"\\n' > ~/.local/bin/forge-server && \
+             chmod +x ~/.local/bin/forge-server".into()
+        }
+        EngineKind::SdCpp => {
+            "if [ ! -d ~/stable-diffusion.cpp ]; then git clone --recursive --depth 1 https://github.com/leejet/stable-diffusion.cpp.git ~/stable-diffusion.cpp; fi && \
+             cd ~/stable-diffusion.cpp && \
+             if [ \"$(uname -s)\" = \"Darwin\" ] && [ \"$(uname -m)\" = \"arm64\" ]; then \
+               cmake -B build -DSD_METAL=ON -DCMAKE_BUILD_TYPE=Release; \
+             elif command -v nvcc >/dev/null 2>&1 || [ -x /usr/local/cuda/bin/nvcc ]; then \
+               cmake -B build -DSD_CUDA=ON -DCMAKE_BUILD_TYPE=Release; \
+             elif command -v vulkaninfo >/dev/null 2>&1; then \
+               cmake -B build -DSD_VULKAN=ON -DCMAKE_BUILD_TYPE=Release; \
+             else \
+               cmake -B build -DCMAKE_BUILD_TYPE=Release; \
+             fi && \
+             cmake --build build --config Release -j\"$(nproc 2>/dev/null || sysctl -n hw.logicalcpu)\" && \
+             mkdir -p ~/.local/bin && \
+             [ -x build/bin/sd-server ] && ln -sf \"$HOME/stable-diffusion.cpp/build/bin/sd-server\" ~/.local/bin/sd-server; \
+             [ -x build/bin/sd-cli ] && ln -sf \"$HOME/stable-diffusion.cpp/build/bin/sd-cli\" ~/.local/bin/sd-cli".into()
+        }
     }
 }
 
@@ -470,6 +544,16 @@ pub fn engine_install_paths(engine: EngineKind, _cfg: &CobaltServerConfig) -> Ve
             bin.join("audiocpp_server"),
             bin.join("audiocpp_cli"),
         ],
+        EngineKind::ComfyUi => vec![home.join("ComfyUI"), bin.join("comfyui-server")],
+        EngineKind::Forge => vec![
+            home.join("stable-diffusion-webui-forge"),
+            bin.join("forge-server"),
+        ],
+        EngineKind::SdCpp => vec![
+            home.join("stable-diffusion.cpp"),
+            bin.join("sd-server"),
+            bin.join("sd-cli"),
+        ],
     };
     let mut out = Vec::new();
     for p in candidates {
@@ -494,6 +578,7 @@ pub fn list_uninstallable_engines(cfg: &CobaltServerConfig) -> Vec<InstalledEngi
             crate::config::EngineCategory::Llm => "llm",
             crate::config::EngineCategory::Stt => "stt",
             crate::config::EngineCategory::Tts => "tts",
+            crate::config::EngineCategory::Image => "image",
         };
         out.push(InstalledEngineInfo {
             kind: det.kind,
@@ -690,6 +775,90 @@ pub fn resolve_audiocpp_cli_bin() -> Option<PathBuf> {
         home.join("audio.cpp/build/macos-cpu-release/bin/audiocpp_cli"),
         home.join("audio.cpp/build/debug/bin/audiocpp_cli"),
         home.join("audio.cpp/audiocpp_cli"),
+    ] {
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn resolve_comfyui_bin(cfg: &CobaltServerConfig) -> Option<PathBuf> {
+    if let Some(p) = &cfg.comfyui_bin {
+        if is_executable_file(p) {
+            return Some(p.clone());
+        }
+    }
+    if let Ok(env_p) = std::env::var("COMFYUI_BIN") {
+        let p = PathBuf::from(env_p);
+        if is_executable_file(&p) {
+            return Some(p);
+        }
+    }
+    if let Some(p) = which("comfyui-server") {
+        return Some(p);
+    }
+    let home = home_dir();
+    for candidate in [
+        home.join(".local/bin/comfyui-server"),
+        home.join("ComfyUI/main.py"),
+    ] {
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn resolve_forge_bin(cfg: &CobaltServerConfig) -> Option<PathBuf> {
+    if let Some(p) = &cfg.forge_bin {
+        if is_executable_file(p) {
+            return Some(p.clone());
+        }
+    }
+    if let Ok(env_p) = std::env::var("FORGE_BIN") {
+        let p = PathBuf::from(env_p);
+        if is_executable_file(&p) {
+            return Some(p);
+        }
+    }
+    if let Some(p) = which("forge-server") {
+        return Some(p);
+    }
+    let home = home_dir();
+    for candidate in [
+        home.join(".local/bin/forge-server"),
+        home.join("stable-diffusion-webui-forge/launch.py"),
+    ] {
+        if is_executable_file(&candidate) {
+            return Some(candidate);
+        }
+    }
+    None
+}
+
+pub fn resolve_sdcpp_bin(cfg: &CobaltServerConfig) -> Option<PathBuf> {
+    if let Some(p) = &cfg.sdcpp_bin {
+        if is_executable_file(p) {
+            return Some(p.clone());
+        }
+    }
+    if let Ok(env_p) = std::env::var("SDCPP_BIN") {
+        let p = PathBuf::from(env_p);
+        if is_executable_file(&p) {
+            return Some(p);
+        }
+    }
+    for name in ["sd-server", "sd_server"] {
+        if let Some(p) = which(name) {
+            return Some(p);
+        }
+    }
+    let home = home_dir();
+    for candidate in [
+        home.join(".local/bin/sd-server"),
+        home.join("stable-diffusion.cpp/build/bin/sd-server"),
+        home.join("stable-diffusion.cpp/build/sd-server"),
     ] {
         if is_executable_file(&candidate) {
             return Some(candidate);
@@ -905,7 +1074,7 @@ impl EngineSlot {
 }
 
 pub struct EngineSupervisor {
-    slots: [EngineSlot; 3],
+    slots: [EngineSlot; 4],
     pub active_category: RwLock<EngineCategory>,
     pub logs: Arc<RwLock<VecDeque<String>>>,
 }
@@ -927,11 +1096,17 @@ impl EngineSupervisor {
         } else {
             EngineKind::AudioCpp
         };
+        let img_eng = if engine.category() == EngineCategory::Image {
+            engine
+        } else {
+            EngineKind::ComfyUi
+        };
         Self {
             slots: [
                 EngineSlot::new(EngineCategory::Llm, llm_eng),
                 EngineSlot::new(EngineCategory::Stt, stt_eng),
                 EngineSlot::new(EngineCategory::Tts, tts_eng),
+                EngineSlot::new(EngineCategory::Image, img_eng),
             ],
             active_category: RwLock::new(engine.category()),
             logs: Arc::new(RwLock::new(VecDeque::with_capacity(500))),
@@ -1193,6 +1368,12 @@ impl EngineSupervisor {
                 .context("xtts-api-server binary not found (install xtts-api-server on PATH or ~/xtts)")?,
             EngineKind::AudioCpp => resolve_audiocpp_bin(cfg)
                 .context("audiocpp_server binary not found (install audio.cpp on PATH or ~/audio.cpp)")?,
+            EngineKind::ComfyUi => resolve_comfyui_bin(cfg)
+                .context("ComfyUI not found (install ComfyUI in ~/ComfyUI or comfyui-server on PATH)")?,
+            EngineKind::Forge => resolve_forge_bin(cfg)
+                .context("Forge not found (install stable-diffusion-webui-forge in ~/stable-diffusion-webui-forge)")?,
+            EngineKind::SdCpp => resolve_sdcpp_bin(cfg)
+                .context("sd-server binary not found (install stable-diffusion.cpp in ~/stable-diffusion.cpp)")?,
         };
 
         if !model.model_file.exists() {
@@ -1474,6 +1655,109 @@ impl EngineSupervisor {
                 }
             }
 
+            c.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
+            for extra in &model.extra_args {
+                c.arg(extra);
+            }
+            c
+        } else if engine == EngineKind::ComfyUi {
+            // Write an extra_model_paths.yaml so ComfyUI always sees ~/cobalt-server/models/image
+            // (and the parent folder of the selected checkpoint).
+            let shared_img_dir = home_dir().join("cobalt-server/models/image");
+            let model_parent = model
+                .model_file
+                .parent()
+                .map(Path::to_path_buf)
+                .unwrap_or_else(|| shared_img_dir.clone());
+            let mut ckpt_dirs = vec![shared_img_dir.display().to_string()];
+            let mp_str = model_parent.display().to_string();
+            if !ckpt_dirs.contains(&mp_str) {
+                ckpt_dirs.push(mp_str);
+            }
+            let yaml_path = std::env::temp_dir().join("cobalt-comfyui-paths.yaml");
+            let yaml_body = format!(
+                "cobalt:\n    base_path: /\n    checkpoints: |\n{}\n",
+                ckpt_dirs
+                    .iter()
+                    .map(|d| format!("        {}", d))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            );
+            let _ = std::fs::write(&yaml_path, yaml_body);
+
+            let hw = crate::hwdb::load_or_scan_hardware();
+            let mut c = if bin.extension().and_then(|e| e.to_str()) == Some("py") {
+                let venv_py = home_dir().join("ComfyUI/venv/bin/python");
+                let mut p = Command::new(if venv_py.is_file() {
+                    venv_py
+                } else {
+                    PathBuf::from("python3")
+                });
+                p.arg(&bin);
+                p
+            } else {
+                Command::new(&bin)
+            };
+            c.arg("--listen")
+                .arg("127.0.0.1")
+                .arg("--port")
+                .arg(backend_port.to_string())
+                .arg("--extra-model-paths-config")
+                .arg(&yaml_path);
+            if hw.tier == crate::hwdb::HardwareTier::PascalP100
+                || hw.tier == crate::hwdb::HardwareTier::PascalSm61
+            {
+                // Pascal sm_60/sm_61 avoids NaN black images in VAE decode with FP32 VAE.
+                c.arg("--fp32-vae");
+            }
+            c.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
+            for extra in &model.extra_args {
+                c.arg(extra);
+            }
+            c
+        } else if engine == EngineKind::Forge {
+            let shared_img_dir = home_dir().join("cobalt-server/models/image");
+            let hw = crate::hwdb::load_or_scan_hardware();
+            let mut c = if bin.extension().and_then(|e| e.to_str()) == Some("py") {
+                let venv_py = home_dir().join("stable-diffusion-webui-forge/venv/bin/python");
+                let mut p = Command::new(if venv_py.is_file() {
+                    venv_py
+                } else {
+                    PathBuf::from("python3")
+                });
+                p.current_dir(home_dir().join("stable-diffusion-webui-forge"));
+                p.arg(&bin);
+                p
+            } else {
+                Command::new(&bin)
+            };
+            c.arg("--port")
+                .arg(backend_port.to_string())
+                .arg("--api")
+                .arg("--nowebui")
+                .arg("--skip-torch-cuda-test")
+                .arg("--ckpt")
+                .arg(&model.model_file)
+                .arg("--ckpt-dir")
+                .arg(&shared_img_dir);
+            if hw.tier == crate::hwdb::HardwareTier::PascalP100
+                || hw.tier == crate::hwdb::HardwareTier::PascalSm61
+            {
+                c.arg("--no-half-vae");
+            }
+            c.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
+            for extra in &model.extra_args {
+                c.arg(extra);
+            }
+            c
+        } else if engine == EngineKind::SdCpp {
+            let mut c = Command::new(&bin);
+            c.arg("-m")
+                .arg(&model.model_file)
+                .arg("--listen-ip")
+                .arg("127.0.0.1")
+                .arg("--listen-port")
+                .arg(backend_port.to_string());
             c.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
             for extra in &model.extra_args {
                 c.arg(extra);
@@ -1836,6 +2120,13 @@ impl EngineSupervisor {
                 format!("{}/docs", base_url),
                 format!("{}/speakers_list", base_url),
                 format!("{}/health", base_url),
+            ],
+            EngineKind::ComfyUi => vec![format!("{}/system_stats", base_url)],
+            EngineKind::Forge => vec![format!("{}/sdapi/v1/sd-models", base_url)],
+            EngineKind::SdCpp => vec![
+                format!("{}/v1/models", base_url),
+                format!("{}/health", base_url),
+                format!("{}/", base_url),
             ],
             _ => vec![format!("{}/health", base_url)],
         };

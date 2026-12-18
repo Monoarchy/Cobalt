@@ -60,6 +60,9 @@ fn should_traverse_engine_subfolder(upper: &str, engine: EngineKind) -> bool {
         EngineKind::Higgs => upper == "HIGGS",
         EngineKind::Xtts => upper == "XTTS",
         EngineKind::AudioCpp => matches!(upper, "AUDIOCPP" | "AUDIO.CPP" | "AUDIO_CPP" | "AUDIO"),
+        EngineKind::ComfyUi | EngineKind::Forge | EngineKind::SdCpp => {
+            matches!(upper, "IMAGE" | "IMAGES" | "CHECKPOINTS" | "STABLE-DIFFUSION" | "SD" | "DIFFUSION")
+        }
     }
 }
 
@@ -274,6 +277,7 @@ fn scan_dir(
                     EngineCategory::Llm => is_gguf(&path),
                     EngineCategory::Stt => is_whisper_bin(&path, cfg),
                     EngineCategory::Tts => false,
+                    EngineCategory::Image => is_image_checkpoint(&path),
                 },
             };
             if !include_file {
@@ -287,6 +291,8 @@ fn scan_dir(
             let mut saved = cfg.get_or_create_model_config(&id, &path, false);
             if active_cat == EngineCategory::Stt {
                 saved.engine = Some(EngineKind::Whisper);
+            } else if active_cat == EngineCategory::Image {
+                saved.engine = Some(cfg.engine);
             } else if cfg.engine == EngineKind::AudioCpp {
                 saved.engine = Some(EngineKind::AudioCpp);
             }
@@ -364,7 +370,16 @@ fn pick_default_model_file(files: &[ModelFileEntry]) -> PathBuf {
         .unwrap_or_default()
 }
 
-pub fn is_gguf(path: &Path) -> bool {
+pub fn is_image_checkpoint(path: &Path) -> bool {
+    let ext = path
+        .extension()
+        .and_then(|e| e.to_str())
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    matches!(ext.as_str(), "safetensors" | "ckpt" | "gguf")
+}
+
+fn is_gguf(path: &Path) -> bool {
     path.extension()
         .and_then(|e| e.to_str())
         .map(|e| e.eq_ignore_ascii_case("gguf"))

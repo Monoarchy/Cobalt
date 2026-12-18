@@ -89,6 +89,7 @@ fn default_engine_for_category(cfg: &CobaltServerConfig, cat: EngineCategory) ->
         EngineCategory::Llm => EngineKind::Pxa,
         EngineCategory::Stt => EngineKind::Whisper,
         EngineCategory::Tts => EngineKind::AudioCpp,
+        EngineCategory::Image => EngineKind::ComfyUi,
     }
 }
 
@@ -121,6 +122,7 @@ pub fn build_router_for(state: Arc<AppState>, category: EngineCategory) -> Route
         .route("/v1/audio/settings", get(handle_audio_settings))
         .route("/tts_to_audio", post(handle_xtts_passthrough))
         .route("/tts_to_audio/", post(handle_xtts_passthrough))
+        .route("/v1/images/generations", post(handle_images_generations))
         // Cobalt <-> Cobalt Server remote management API
         .route("/api/v1/cobalt/status", get(handle_cobalt_status))
         .route("/api/v1/cobalt/models", get(handle_cobalt_models))
@@ -181,6 +183,13 @@ async fn handle_health(
         let probes: Vec<String> = match st.engine {
             EngineKind::Whisper => vec![format!("{}/health", base), format!("{}/", base)],
             EngineKind::Xtts => vec![format!("{}/health", base), format!("{}/speakers_list", base)],
+            EngineKind::ComfyUi => vec![format!("{}/system_stats", base)],
+            EngineKind::Forge => vec![format!("{}/sdapi/v1/sd-models", base)],
+            EngineKind::SdCpp => vec![
+                format!("{}/v1/models", base),
+                format!("{}/health", base),
+                format!("{}/", base),
+            ],
             _ => vec![format!("{}/health", base)],
         };
         for backend_url in probes {
@@ -848,6 +857,7 @@ async fn handle_cobalt_status(
             "llm": slot_json(EngineCategory::Llm),
             "stt": slot_json(EngineCategory::Stt),
             "tts": slot_json(EngineCategory::Tts),
+            "image": slot_json(EngineCategory::Image),
         },
         "running_count": state.supervisor.running_count(),
         "engines": engines,
@@ -890,6 +900,7 @@ async fn handle_cobalt_models(
             "llm": running_id(EngineCategory::Llm),
             "stt": running_id(EngineCategory::Stt),
             "tts": running_id(EngineCategory::Tts),
+            "image": running_id(EngineCategory::Image),
         },
         "models_dir": disc_cfg.models_dir,
         "models": models,
@@ -1844,6 +1855,365 @@ async fn handle_xtts_passthrough(
         Err(e) => (
             StatusCode::BAD_GATEWAY,
             Json(json!({"error": format!("XTTS proxy error: {}", e)})),
+        )
+            .into_response(),
+    }
+}
+
+fn encode_base64(input: &[u8]) -> String {
+    const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    for chunk in input.chunks(3) {
+        let b0 = chunk[0] as u32;
+        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
+        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let n = (b0 << 16) | (b1 << 8) | b2;
+        out.push(TABLE[((n >> 18) & 63) as usize] as char);
+        out.push(TABLE[((n >> 12) & 63) as usize] as char);
+        out.push(if chunk.len() > 1 {
+            TABLE[((n >> 6) & 63) as usize] as char
+        } else {
+            '='
+        });
+        out.push(if chunk.len() > 2 {
+            TABLE[(n & 63) as usize] as char
+        } else {
+            '='
+        });
+    }
+    out
+}
+
+/// OpenAI-compatible `POST /v1/images/generations` endpoint on `:8083` supporting
+/// ComfyUI, Stable Diffusion WebUI Forge, and stable-diffusion.cpp (`sd-server`).
+async fn handle_images_generations(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(body): Json<Value>,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    let st = state.supervisor.state_for(EngineCategory::Image);
+    if !st.running {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "No Image Generation engine is currently running on Cobalt Server (:8083)"})),
+        )
+            .into_response();
+    }
+
+    let prompt = body
+        .get("prompt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if prompt.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": "Missing non-empty 'prompt' field"})),
+        )
+            .into_response();
+    }
+    let neg_prompt = body
+        .get("negative_prompt")
+        .and_then(|v| v.as_str())
+        .unwrap_or("blurry, low quality, distorted")
+        .to_string();
+
+    let (mut width, mut height) = (512u32, 512u32);
+    if let Some(sz) = body.get("size").and_then(|v| v.as_str()) {
+        if let Some((w_s, h_s)) = sz.split_once('x').or_else(|| sz.split_once('X')) {
+            if let (Ok(w), Ok(h)) = (w_s.trim().parse::<u32>(), h_s.trim().parse::<u32>()) {
+                width = w.clamp(64, 2048);
+                height = h.clamp(64, 2048);
+            }
+        }
+    }
+    if let Some(w) = body.get("width").and_then(|v| v.as_u64()) {
+        width = (w as u32).clamp(64, 2048);
+    }
+    if let Some(h) = body.get("height").and_then(|v| v.as_u64()) {
+        height = (h as u32).clamp(64, 2048);
+    }
+    let steps = body
+        .get("steps")
+        .and_then(|v| v.as_u64())
+        .unwrap_or(20)
+        .clamp(1, 100) as u32;
+    let cfg_scale = body
+        .get("cfg_scale")
+        .and_then(|v| v.as_f64())
+        .unwrap_or(7.0)
+        .clamp(1.0, 20.0);
+    let seed: u64 = body
+        .get("seed")
+        .and_then(|v| v.as_i64())
+        .filter(|&s| s >= 0)
+        .map(|s| s as u64)
+        .unwrap_or_else(|| {
+            (std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .map(|d| d.subsec_nanos() as u64)
+                .unwrap_or(42))
+                % 2_147_483_647
+        });
+
+    let base = state.supervisor.backend_base_url_for(EngineCategory::Image);
+    let created = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    let img_client = reqwest::Client::builder()
+        .timeout(std::time::Duration::from_secs(300))
+        .build()
+        .unwrap_or_else(|_| state.http_client.clone());
+
+    match st.engine {
+        EngineKind::SdCpp => {
+            let mut payload = body.clone();
+            if let Some(obj) = payload.as_object_mut() {
+                obj.entry("size".to_string())
+                    .or_insert_with(|| json!(format!("{}x{}", width, height)));
+                obj.entry("response_format".to_string())
+                    .or_insert_with(|| json!("b64_json"));
+            }
+            let url = format!("{}/v1/images/generations", base);
+            match img_client.post(&url).json(&payload).send().await {
+                Ok(resp) => {
+                    let status =
+                        StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+                    let bytes = resp.bytes().await.unwrap_or_default();
+                    (status, [("content-type", "application/json")], bytes).into_response()
+                }
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": format!("stable-diffusion.cpp proxy error: {}", e)})),
+                )
+                    .into_response(),
+            }
+        }
+        EngineKind::Forge => {
+            let payload = json!({
+                "prompt": prompt,
+                "negative_prompt": neg_prompt,
+                "width": width,
+                "height": height,
+                "steps": steps,
+                "cfg_scale": cfg_scale,
+                "seed": seed,
+            });
+            let url = format!("{}/sdapi/v1/txt2img", base);
+            match img_client.post(&url).json(&payload).send().await {
+                Ok(resp) if resp.status().is_success() => {
+                    let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+                    if let Some(b64) = v
+                        .pointer("/images/0")
+                        .and_then(|x| x.as_str())
+                        .map(|s| s.split(',').last().unwrap_or(s).to_string())
+                    {
+                        Json(json!({
+                            "created": created,
+                            "engine": "forge",
+                            "model": st.model_id,
+                            "data": [{ "b64_json": b64 }]
+                        }))
+                        .into_response()
+                    } else {
+                        (
+                            StatusCode::BAD_GATEWAY,
+                            Json(json!({"error": "Forge returned no image data", "raw": v})),
+                        )
+                            .into_response()
+                    }
+                }
+                Ok(resp) => {
+                    let code = StatusCode::from_u16(resp.status().as_u16())
+                        .unwrap_or(StatusCode::BAD_GATEWAY);
+                    let txt = resp.text().await.unwrap_or_default();
+                    (code, Json(json!({"error": format!("Forge error: {}", txt)}))).into_response()
+                }
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": format!("Forge proxy error: {}", e)})),
+                )
+                    .into_response(),
+            }
+        }
+        EngineKind::ComfyUi => {
+            // Resolve checkpoint filename as known by ComfyUI's CheckpointLoaderSimple.
+            let ckpt_name = st
+                .model_file
+                .as_deref()
+                .and_then(|p| std::path::Path::new(p).file_name())
+                .map(|s| s.to_string_lossy().to_string())
+                .or_else(|| st.model_id.clone())
+                .unwrap_or_default();
+
+            let workflow = json!({
+                "prompt": {
+                    "3": {
+                        "class_type": "KSampler",
+                        "inputs": {
+                            "seed": seed,
+                            "steps": steps,
+                            "cfg": cfg_scale,
+                            "sampler_name": "euler",
+                            "scheduler": "normal",
+                            "denoise": 1.0,
+                            "model": ["4", 0],
+                            "positive": ["6", 0],
+                            "negative": ["7", 0],
+                            "latent_image": ["5", 0]
+                        }
+                    },
+                    "4": {
+                        "class_type": "CheckpointLoaderSimple",
+                        "inputs": { "ckpt_name": ckpt_name }
+                    },
+                    "5": {
+                        "class_type": "EmptyLatentImage",
+                        "inputs": { "width": width, "height": height, "batch_size": 1 }
+                    },
+                    "6": {
+                        "class_type": "CLIPTextEncode",
+                        "inputs": { "text": prompt, "clip": ["4", 1] }
+                    },
+                    "7": {
+                        "class_type": "CLIPTextEncode",
+                        "inputs": { "text": neg_prompt, "clip": ["4", 1] }
+                    },
+                    "8": {
+                        "class_type": "VAEDecode",
+                        "inputs": { "samples": ["3", 0], "vae": ["4", 2] }
+                    },
+                    "9": {
+                        "class_type": "SaveImage",
+                        "inputs": { "filename_prefix": "cobalt", "images": ["8", 0] }
+                    }
+                }
+            });
+
+            let prompt_url = format!("{}/prompt", base);
+            let resp = match img_client.post(&prompt_url).json(&workflow).send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    return (
+                        StatusCode::BAD_GATEWAY,
+                        Json(json!({"error": format!("ComfyUI /prompt error: {}", e)})),
+                    )
+                        .into_response();
+                }
+            };
+            if !resp.status().is_success() {
+                let txt = resp.text().await.unwrap_or_default();
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": format!("ComfyUI rejected workflow: {}", txt)})),
+                )
+                    .into_response();
+            }
+            let queued: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+            let Some(prompt_id) = queued.get("prompt_id").and_then(|v| v.as_str()) else {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": "ComfyUI returned no prompt_id", "raw": queued})),
+                )
+                    .into_response();
+            };
+
+            // Poll /history/<prompt_id> until image output appears (up to 240s).
+            let hist_url = format!("{}/history/{}", base, prompt_id);
+            let deadline = std::time::Instant::now() + std::time::Duration::from_secs(240);
+            let mut img_ref: Option<(String, String, String)> = None;
+            while std::time::Instant::now() < deadline {
+                if let Ok(r) = img_client.get(&hist_url).send().await {
+                    if let Ok(hv) = r.json::<Value>().await {
+                        if let Some(entry) = hv.get(prompt_id) {
+                            if let Some(status_str) =
+                                entry.pointer("/status/status_str").and_then(|s| s.as_str())
+                            {
+                                if status_str == "error" {
+                                    return (
+                                        StatusCode::INTERNAL_SERVER_ERROR,
+                                        Json(json!({"error": "ComfyUI execution error", "details": entry.get("status")})),
+                                    )
+                                        .into_response();
+                                }
+                            }
+                            if let Some(imgs) =
+                                entry.pointer("/outputs/9/images").and_then(|a| a.as_array())
+                            {
+                                if let Some(first) = imgs.first() {
+                                    let fname = first
+                                        .get("filename")
+                                        .and_then(|s| s.as_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let sub = first
+                                        .get("subfolder")
+                                        .and_then(|s| s.as_str())
+                                        .unwrap_or("")
+                                        .to_string();
+                                    let kind = first
+                                        .get("type")
+                                        .and_then(|s| s.as_str())
+                                        .unwrap_or("output")
+                                        .to_string();
+                                    if !fname.is_empty() {
+                                        img_ref = Some((fname, sub, kind));
+                                        break;
+                                    }
+                                }
+                            }
+                        }
+                    }
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+            }
+
+            let Some((fname, sub, kind)) = img_ref else {
+                return (
+                    StatusCode::GATEWAY_TIMEOUT,
+                    Json(json!({"error": "ComfyUI timed out waiting for generated image"})),
+                )
+                    .into_response();
+            };
+
+            let view_url = format!(
+                "{}/view?filename={}&subfolder={}&type={}",
+                base, fname, sub, kind
+            );
+            match img_client.get(&view_url).send().await {
+                Ok(r) if r.status().is_success() => {
+                    let png_bytes = r.bytes().await.unwrap_or_default();
+                    let _ = tokio::fs::write("/tmp/cobalt-last-image.png", &png_bytes).await;
+                    let b64 = encode_base64(&png_bytes);
+                    Json(json!({
+                        "created": created,
+                        "engine": "comfyui",
+                        "model": st.model_id,
+                        "data": [{ "b64_json": b64 }]
+                    }))
+                    .into_response()
+                }
+                Ok(r) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": format!("ComfyUI /view HTTP {}", r.status().as_u16())})),
+                )
+                    .into_response(),
+                Err(e) => (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": format!("ComfyUI /view error: {}", e)})),
+                )
+                    .into_response(),
+            }
+        }
+        other => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({"error": format!("Engine '{}' does not support /v1/images/generations", other.as_str())})),
         )
             .into_response(),
     }
