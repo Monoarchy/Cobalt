@@ -1,0 +1,46 @@
+{
+  "schema": "cobalt-tuning-profile/v1",
+  "created": "2026-12-18T18:22:00Z",
+  "cobalt_server_version": "0.1.0",
+  "contributor": "AlbertMerle",
+  "agent": "antigravity",
+  "hardware_slug": "2x-tesla-p100-pcie-16gb",
+  "hardware": {
+    "os": "linux",
+    "arch": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz",
+    "gpu_count": 2,
+    "gpu_names": ["Tesla P100-PCIE-16GB", "Tesla P100-PCIE-16GB"],
+    "max_compute_cap": "6.0",
+    "tier": "pascal_p100"
+  },
+  "engine": "comfyui",
+  "runtime": {
+    "python": "3.11",
+    "torch": "2.7.1+cu126",
+    "torchvision": "0.22.1+cu126",
+    "torchaudio": "2.7.1+cu126",
+    "cudnn": "9.5.1.17",
+    "triton": "3.3.1",
+    "index_url": "https://download.pytorch.org/whl/cu126"
+  },
+  "model": {
+    "id": "v1-5-pruned-emaonly-fp16",
+    "file_name": "v1-5-pruned-emaonly-fp16.safetensors"
+  },
+  "flags": {
+    "extra_args": [
+      "--force-fp16",
+      "--fp32-vae",
+      "--use-pytorch-cross-attention"
+    ]
+  },
+  "results": {
+    "resolution": "512x512",
+    "steps": 20,
+    "warmup_s": 7.91,
+    "median_gen_s": 6.11,
+    "end_to_end_it_s": 3.27
+  },
+  "notes": "torch==2.7.1+cu126 is the newest official PyTorch with native sm_60 kernels and full comfy-kitchen compatibility (no patching). --force-fp16 uses P100 2:1 native FP16; --fp32-vae prevents NaN black images; --use-pytorch-cross-attention beats --use-quad-cross-attention (-13%) and --use-split-cross-attention (-19%). Leave --fast off (+12s warmup for ~1% gain)."
+}

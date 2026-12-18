@@ -756,6 +756,16 @@ fn seed_hw_rules(conn: &Connection) -> Result<()> {
             "Benchmarked PXA 2×P100: 2.5× prefill vs auto -ub 256 (582 tok/s pp2k, 87.5 decode with q8_0 KV + FA on)",
         ),
         (
+            "*",
+            "pascal_p100",
+            "comfyui",
+            1,
+            0,
+            "999",
+            "--force-fp16 --fp32-vae --use-pytorch-cross-attention",
+            "Benchmarked P100 ComfyUI + torch 2.7.1+cu126 (sm_60): 6.11s / 3.27 it/s on 20-step 512x512 SD1.5 (avoids -19% split & -13% quad attention penalty)",
+        ),
+        (
             "qwen-4",
             "pascal_p100",
             "pxa",

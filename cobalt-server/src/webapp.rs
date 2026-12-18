@@ -1144,6 +1144,9 @@ fn build_webapp_router(
         .route("/api/web/addons/whisper/config", post(handle_whisper_addon_save))
         .route("/api/web/addons/whisper/start", post(handle_whisper_addon_start))
         .route("/api/web/addons/whisper/stop", post(handle_whisper_addon_stop))
+        .route("/api/web/addons/webchat/config", post(handle_webchat_addon_save))
+        .route("/api/web/addons/webchat/start", post(handle_webchat_addon_start))
+        .route("/api/web/addons/webchat/stop", post(handle_webchat_addon_stop))
         .route("/api/web/image/generate", post(handle_image_generate))
         .route("/api/web/save-logs", post(handle_save_logs))
         .route("/api/web/clear-logs", post(handle_clear_logs))
@@ -1557,6 +1560,19 @@ fn build_state_json(ctx: &WebContext) -> Value {
             "port": whisper_addon.port,
             "model_id": whisper_addon.model_id,
             "endpoint_url": whisper_addon.endpoint_url,
+        }));
+    }
+    let webchat_addon = crate::addons::webchat_addon_status(&cfg);
+    if webchat_addon.running {
+        running_addons.push(json!({
+            "id": "webchat",
+            "name": "Webchat UI",
+            "category": "CHAT",
+            "running": true,
+            "pid": webchat_addon.pid,
+            "port": webchat_addon.port,
+            "model_id": webchat_addon.tts_model,
+            "endpoint_url": webchat_addon.endpoint_url,
         }));
     }
 
@@ -3356,6 +3372,14 @@ async fn handle_addons_get(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
         })
         .collect();
 
+    let webchat_status = crate::addons::webchat_addon_status(&cfg);
+    let webchat_cfg = crate::webchat::WebchatAddonConfig::load();
+    let audiocpp_models = crate::webchat::list_installed_audiocpp_models();
+    let mut voices_by_model = std::collections::HashMap::new();
+    for m in &audiocpp_models {
+        voices_by_model.insert(m.id.clone(), crate::webchat::list_voices_for_model(m));
+    }
+
     Json(json!({
         "repo": crate::addons::ADDONS_REPO,
         "online": online,
@@ -3366,6 +3390,14 @@ async fn handle_addons_get(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
             "config_path": crate::addons::whisper_config_path().display().to_string(),
             "installed_models": installed_models,
             "catalog_families": whisper_families,
+        },
+        "webchat": {
+            "status": webchat_status,
+            "config": webchat_cfg,
+            "config_path": crate::webchat::webchat_config_path().display().to_string(),
+            "chats_dir": crate::webchat::webchat_chats_dir().display().to_string(),
+            "tts_models": audiocpp_models,
+            "voices_by_model": voices_by_model,
         }
     }))
 }
@@ -3434,6 +3466,52 @@ async fn handle_whisper_addon_stop(State(ctx): State<Arc<WebContext>>) -> Json<V
         "Whisper addon stopped.".to_string()
     } else {
         "Whisper addon was not running.".to_string()
+    };
+    Json(json!({ "ok": true, "stopped": stopped, "status": st }))
+}
+
+async fn handle_webchat_addon_save(
+    State(ctx): State<Arc<WebContext>>,
+    Json(wcfg): Json<crate::webchat::WebchatAddonConfig>,
+) -> Json<Value> {
+    match wcfg.save() {
+        Ok(()) => {
+            let cfg = ctx.app.config.read().clone();
+            let status = crate::addons::webchat_addon_status(&cfg);
+            ctx.ui.write().status_banner =
+                format!("Saved Webchat addon config (port={}, tts={})", wcfg.port, wcfg.tts_model);
+            Json(json!({ "ok": true, "config": wcfg, "status": status }))
+        }
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+async fn handle_webchat_addon_start(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
+    let cfg = ctx.app.config.read().clone();
+    if crate::addons::is_webchat_addon_running() {
+        let _ = crate::addons::stop_webchat_addon().await;
+    }
+    match crate::addons::start_webchat_addon(&cfg).await {
+        Ok(st) => {
+            ctx.ui.write().status_banner = format!(
+                "Webchat addon live at {} (PID {})",
+                st.endpoint_url,
+                st.pid.unwrap_or(0)
+            );
+            Json(json!({ "ok": true, "status": st }))
+        }
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+async fn handle_webchat_addon_stop(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
+    let stopped = crate::addons::stop_webchat_addon().await;
+    let cfg = ctx.app.config.read().clone();
+    let st = crate::addons::webchat_addon_status(&cfg);
+    ctx.ui.write().status_banner = if stopped {
+        "Webchat addon stopped.".to_string()
+    } else {
+        "Webchat addon was not running.".to_string()
     };
     Json(json!({ "ok": true, "stopped": stopped, "status": st }))
 }

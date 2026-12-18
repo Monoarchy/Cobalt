@@ -1891,8 +1891,8 @@ function backToAddonsList() {
   renderAddonsBody();
 }
 async function stopBgAddon(id) {
-  if (id === 'whisper') {
-    await fetch('/api/web/addons/whisper/stop', { method: 'POST' });
+  if (id === 'whisper' || id === 'webchat') {
+    await fetch(`/api/web/addons/${id}/stop`, { method: 'POST' });
     await pollState();
     if (addonsModalOpen) await refreshAddons();
   }
@@ -2000,6 +2000,73 @@ async function stopWhisperAddon() {
     addonsBusy = false; addonsErr = 'Stop error: ' + e; renderAddonsBody();
   }
 }
+function readWebchatAddonForm() {
+  const g = (id) => document.getElementById(id);
+  const wc = (addonsData && addonsData.webchat && addonsData.webchat.config) || {};
+  return {
+    host: (g('addon-wc-host')?.value || wc.host || '0.0.0.0').trim(),
+    port: Number(g('addon-wc-port')?.value || wc.port || 8084),
+    https: !!g('addon-wc-https')?.checked,
+    llm_url: (g('addon-wc-llm')?.value || wc.llm_url || 'http://127.0.0.1:8080/v1').trim(),
+    model_id: (g('addon-wc-model')?.value ?? wc.model_id ?? '').trim(),
+    api_key: (g('addon-wc-key')?.value ?? wc.api_key ?? '').trim(),
+    system_prompt: (g('addon-wc-sys')?.value ?? wc.system_prompt ?? 'You are a helpful, concise AI assistant.'),
+    tts_model: (g('addon-wc-tts-model')?.value || wc.tts_model || 'Qwen3-TTS-12Hz-0.6B-Base').trim(),
+    tts_voice: (g('addon-wc-tts-voice')?.value || wc.tts_voice || 'en_woman').trim(),
+    tts_language: (g('addon-wc-tts-lang')?.value || wc.tts_language || 'en').trim(),
+    whisper_url: (g('addon-wc-whisper')?.value ?? wc.whisper_url ?? '').trim(),
+  };
+}
+async function saveWebchatAddonConfig() {
+  addonsBusy = true; addonsErr = ''; addonsMsg = '';
+  renderAddonsBody();
+  try {
+    const payload = readWebchatAddonForm();
+    const r = await fetch('/api/web/addons/webchat/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    addonsBusy = false;
+    if (!d.ok) addonsErr = d.error || 'Failed to save Webchat config.';
+    else addonsMsg = `✓ Saved Webchat settings (port=${payload.port}, tts=${payload.tts_model}).`;
+    await refreshAddons();
+  } catch (e) {
+    addonsBusy = false; addonsErr = 'Save error: ' + e; renderAddonsBody();
+  }
+}
+async function startWebchatAddon() {
+  addonsBusy = true; addonsErr = ''; addonsMsg = '';
+  renderAddonsBody();
+  try {
+    const payload = readWebchatAddonForm();
+    await fetch('/api/web/addons/webchat/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const r = await fetch('/api/web/addons/webchat/start', { method: 'POST' });
+    const d = await r.json();
+    addonsBusy = false;
+    if (!d.ok) addonsErr = d.error || 'Failed to start Webchat addon.';
+    else addonsMsg = `✓ Webchat addon is LIVE at ${d.status.endpoint_url} (PID ${d.status.pid})`;
+    await refreshAddons();
+  } catch (e) {
+    addonsBusy = false; addonsErr = 'Start error: ' + e; renderAddonsBody();
+  }
+}
+async function stopWebchatAddon() {
+  addonsBusy = true; addonsErr = ''; addonsMsg = '';
+  renderAddonsBody();
+  try {
+    const r = await fetch('/api/web/addons/webchat/stop', { method: 'POST' });
+    const d = await r.json();
+    addonsBusy = false;
+    addonsMsg = d.stopped ? '✓ Webchat addon stopped.' : 'Webchat addon was already stopped.';
+    await refreshAddons();
+  } catch (e) {
+    addonsBusy = false; addonsErr = 'Stop error: ' + e; renderAddonsBody();
+  }
+}
 function onAddonCatalogFamilyChange(idx) {
   addonWhisperFamIdx = Number(idx) || 0;
   renderAddonsBody();
@@ -2040,6 +2107,9 @@ function renderAddonsBody() {
   const w = d.whisper || {};
   const st = w.status || {};
   const cfg = w.config || {};
+  const wc = d.webchat || {};
+  const wcSt = wc.status || {};
+  const wcCfg = wc.config || {};
   const instModels = w.installed_models || [];
   const fams = w.catalog_families || [];
   const fam = fams[addonWhisperFamIdx] || fams[0] || null;
@@ -2056,6 +2126,16 @@ function renderAddonsBody() {
         port: st.port,
         model_id: st.model_id,
         endpoint_url: st.endpoint_url,
+      });
+    }
+    if (wcSt.running) {
+      runningList.push({
+        id: 'webchat',
+        name: 'Webchat UI',
+        pid: wcSt.pid,
+        port: wcSt.port,
+        model_id: wcSt.tts_model || 'Qwen3-TTS-12Hz-0.6B-Base',
+        endpoint_url: wcSt.endpoint_url,
       });
     }
     el.innerHTML = `
@@ -2086,8 +2166,9 @@ function renderAddonsBody() {
                 <span class="stat-chip" style="color:var(--success);">${esc(r.model_id)}</span>
               </div>
               <div class="btn-row">
+                ${r.id === 'webchat' ? `<a class="btn btn-primary btn-sm" href="${esc(r.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                 <button class="btn btn-sm" onclick="selectAddon('${esc(r.id)}')">Settings</button>
-                <button class="btn btn-danger btn-sm" onclick="stopWhisperAddon()" ${addonsBusy ? 'disabled' : ''}>■ Stop</button>
+                <button class="btn btn-danger btn-sm" onclick="stopBgAddon('${esc(r.id)}')" ${addonsBusy ? 'disabled' : ''}>■ Stop</button>
               </div>
             </div>
           `).join('')}
@@ -2096,7 +2177,8 @@ function renderAddonsBody() {
 
       <div style="display:flex;flex-direction:column;gap:10px;">
         ${addons.map(a => {
-          const isRunning = a.id === 'whisper' && !!st.running;
+          const isRunning = (a.id === 'whisper' && !!st.running) || (a.id === 'webchat' && !!wcSt.running);
+          const deps = a.dependencies || [];
           return `
             <div class="engine-group" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:12px 14px;">
               <div style="min-width:0;flex:1;">
@@ -2105,12 +2187,14 @@ function renderAddonsBody() {
                   <strong style="font-size:14px;">${esc(a.name)}</strong>
                   <span class="stat-chip">v${esc(a.version)}</span>
                   <span class="stat-chip">:${a.default_port}</span>
+                  ${deps.length ? `<span class="stat-chip" style="color:#F0B429;">Requires: ${esc(deps.join(', '))}</span>` : ''}
                   ${isRunning ? `<span class="stat-chip" style="border-color:rgba(74,222,128,0.45);color:#4ADE80;">RUNNING</span>` : ''}
                   ${a.installed ? `<span class="stat-chip" style="color:#93C5FD;">Installed</span>` : ''}
                 </div>
                 <div class="muted" style="font-size:12px;margin-top:4px;">${esc(a.description)}</div>
               </div>
               <div class="btn-row">
+                ${a.id === 'webchat' && wcSt.running ? `<a class="btn btn-sm" href="${esc(wcSt.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                 <button class="btn btn-sm" onclick="installAddonFromGh('${esc(a.id)}')" ${addonsBusy ? 'disabled' : ''}>
                   ${a.installed ? '↻ Update' : '⬇ Download'}
                 </button>
@@ -2126,7 +2210,73 @@ function renderAddonsBody() {
     return;
   }
 
-  // ---- VIEW 2: SELECTED ADDON GUI (Whisper Always-On STT) ----
+  // ---- VIEW 2A: SELECTED ADDON GUI (Webchat UI) ----
+  if (addonsSelectedId === 'webchat') {
+    const wcModels = wc.tts_models || [];
+    const wcVoicesMap = wc.voices_by_model || {};
+    const curVoices = wcVoicesMap[wcCfg.tts_model] || Object.values(wcVoicesMap).flat() || ['en_woman', 'en_man'];
+    const uniqueVoices = [...new Set(curVoices.length ? curVoices : ['en_woman', 'en_man'])];
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm" onclick="backToAddonsList()" ${addonsBusy ? 'disabled' : ''}>← Addons</button>
+          <strong style="font-size:14.5px;">Webchat UI</strong>
+          <span class="stat-chip" style="${wcSt.running ? 'border-color:rgba(74,222,128,0.5);color:#4ADE80;' : ''}">
+            ${wcSt.running ? `● RUNNING (PID ${wcSt.pid})` : '○ STOPPED'}
+          </span>
+        </div>
+        <div class="btn-row">
+          ${wcSt.running ? `<a class="btn btn-accent btn-sm" href="${esc(wcSt.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Webchat ↗</a>` : ''}
+          <button class="btn btn-sm" onclick="saveWebchatAddonConfig()" ${addonsBusy ? 'disabled' : ''}>💾 Save</button>
+          <button class="btn btn-primary btn-sm" onclick="startWebchatAddon()" ${addonsBusy ? 'disabled' : ''}>${wcSt.running ? '↻ Restart' : '▶ Start'}</button>
+          ${wcSt.running ? `<button class="btn btn-danger btn-sm" onclick="stopWebchatAddon()" ${addonsBusy ? 'disabled' : ''}>■ Stop</button>` : ''}
+        </div>
+      </div>
+
+      ${addonsErr ? `<div class="tts-voice-error">${esc(addonsErr)}</div>` : ''}
+      ${addonsMsg ? `<div style="font-size:12px;color:#4ADE80;font-weight:600;">${esc(addonsMsg)}</div>` : ''}
+
+      <div class="engine-group" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;">
+        <div style="font-size:12px;">
+          <strong>Dependency:</strong> <code>whisper</code> (live mic STT)
+          <span class="stat-chip" style="margin-left:6px;${wcSt.whisper_running ? 'color:#4ADE80;border-color:rgba(74,222,128,0.45);' : 'color:#F0B429;'}">
+            ${wcSt.whisper_running ? '● RUNNING' : (wcSt.whisper_installed ? '○ Installed (auto-starts with Webchat)' : '○ Auto-installs on Start')}
+          </span>
+        </div>
+        <button class="btn btn-sm" onclick="selectAddon('whisper')">Configure Whisper →</button>
+      </div>
+
+      <div class="engine-group" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;padding:12px;">
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Host</label><input id="addon-wc-host" class="input" value="${esc(wcCfg.host || '0.0.0.0')}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Port</label><input id="addon-wc-port" type="number" class="input" value="${wcCfg.port || 8084}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">LLM Endpoint</label><input id="addon-wc-llm" class="input" value="${esc(wcCfg.llm_url || 'http://127.0.0.1:8080/v1')}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">audio.cpp TTS Model</label>
+          <select id="addon-wc-tts-model" class="input" style="width:100%;">
+            ${(wcModels.length ? wcModels : [{ id: wcCfg.tts_model || 'Qwen3-TTS-12Hz-0.6B-Base' }]).map(m =>
+              `<option value="${esc(m.id)}" ${m.id === wcCfg.tts_model ? 'selected' : ''}>${esc(m.id)}</option>`
+            ).join('')}
+          </select>
+        </div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Default Voice</label>
+          <select id="addon-wc-tts-voice" class="input" style="width:100%;">
+            ${uniqueVoices.map(v => `<option value="${esc(v)}" ${v === wcCfg.tts_voice ? 'selected' : ''}>${esc(v)}</option>`).join('')}
+          </select>
+        </div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">TTS Language</label><input id="addon-wc-tts-lang" class="input" value="${esc(wcCfg.tts_language || 'en')}" style="width:100%;" /></div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px;">
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input id="addon-wc-https" type="checkbox" ${wcCfg.https ? 'checked' : ''} />
+          <span>Enable HTTPS (recommended for LAN microphone access)</span>
+        </label>
+        <span class="muted">CLI: <code>cobalt-server -a webchat -start</code> · <code>-a '*' -stop</code></span>
+      </div>
+    `;
+    return;
+  }
+
+  // ---- VIEW 2B: SELECTED ADDON GUI (Whisper Always-On STT) ----
   const modelOptions = instModels.map(m =>
     `<option value="${esc(m.id)}" ${m.id === cfg.model_id ? 'selected' : ''}>${esc(m.id)} (${(m.size_bytes / 1048576).toFixed(0)} MB)</option>`
   ).join('');
@@ -3066,6 +3216,7 @@ function renderSetupEngine(mainEl) {
                       <code class="muted" style="font-size:11px;word-break:break-all;">${esc(a.endpoint_url)}</code>
                     </div>
                     <div class="btn-row" style="justify-content:flex-end;margin-top:2px;">
+                      ${a.id === 'webchat' ? `<a class="btn btn-primary btn-sm" href="${esc(a.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                       <button class="btn btn-sm" onclick="openAddonsModal('${esc(a.id)}')">Settings</button>
                       <button class="btn btn-danger btn-sm" onclick="stopBgAddon('${esc(a.id)}')">■ Stop</button>
                     </div>
