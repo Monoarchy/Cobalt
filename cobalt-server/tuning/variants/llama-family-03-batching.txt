@@ -1,0 +1,9 @@
+# Group 3 — Batch / micro-batch (biggest prompt-processing lever; MoE models like large -ub).
+# Prepend your current winner (e.g. "-fa on") to every line.
+-fa on -b 512 -ub 512
+-fa on -b 2048 -ub 512
+-fa on -b 2048 -ub 1024
+-fa on -b 2048 -ub 2048
+-fa on -b 4096 -ub 1024
+-fa on -b 4096 -ub 2048
+-fa on -b 4096 -ub 4096

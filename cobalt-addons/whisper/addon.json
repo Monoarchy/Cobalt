@@ -1,0 +1,38 @@
+{
+  "schema": "cobalt-addon/v1",
+  "id": "whisper",
+  "name": "Whisper Always-On STT",
+  "version": "0.1.0",
+  "category": "stt",
+  "engine": "whisper",
+  "description": "Runs whisper.cpp as a detached always-on background service on port 8081 so local apps and LAN devices can transcribe audio anytime.",
+  "cli": {
+    "start": "cobalt-server -a whisper -start",
+    "stop": "cobalt-server -a whisper -stop",
+    "status": "cobalt-server -a whisper -status",
+    "install": "cobalt-server -a whisper -install"
+  },
+  "defaults": {
+    "host": "0.0.0.0",
+    "port": 8081,
+    "model_id": "ggml-base.en",
+    "language": "en",
+    "threads": 4,
+    "processors": 1,
+    "beam_size": 5,
+    "best_of": 2,
+    "no_speech_thold": 0.6,
+    "translate": false,
+    "no_timestamps": true,
+    "use_gpu": true,
+    "gpu_device": 0,
+    "flash_attn": true,
+    "suppress_nst": false,
+    "initial_prompt": ""
+  },
+  "endpoints": [
+    "POST /v1/audio/transcriptions",
+    "POST /inference",
+    "GET /health"
+  ]
+}

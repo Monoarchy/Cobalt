@@ -1,0 +1,771 @@
+use anyhow::{bail, Context, Result};
+use axum::{
+    body::Bytes,
+    extract::{DefaultBodyLimit, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{get, post},
+    Json, Router,
+};
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::os::unix::process::CommandExt;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::sync::Arc;
+use std::time::Duration;
+use tower_http::cors::CorsLayer;
+
+use crate::config::{home_dir, CobaltServerConfig};
+use crate::engines::resolve_whisper_bin;
+use crate::session::{ensure_runtime_dir, is_pid_alive, kill_pid_graceful, runtime_dir};
+
+pub const ADDONS_REPO: &str = "Monoarchy/Cobalt";
+pub const ADDONS_RAW_BASE: &str =
+    "https://raw.githubusercontent.com/Monoarchy/Cobalt/main/cobalt-addons";
+pub const WHISPER_ADDON_INTERNAL_PORT: u16 = 18181;
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct AddonCatalogEntry {
+    pub id: String,
+    pub name: String,
+    pub version: String,
+    pub category: String,
+    pub default_port: u16,
+    pub manifest_path: String,
+    pub description: String,
+    #[serde(default)]
+    pub installed: bool,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub struct WhisperAddonConfig {
+    pub host: String,
+    pub port: u16,
+    pub model_id: String,
+    pub language: String,
+    pub threads: u32,
+    pub processors: u32,
+    pub beam_size: i32,
+    pub best_of: u32,
+    pub no_speech_thold: f32,
+    pub translate: bool,
+    pub no_timestamps: bool,
+    pub use_gpu: bool,
+    pub gpu_device: u32,
+    pub flash_attn: bool,
+    pub suppress_nst: bool,
+    pub initial_prompt: String,
+}
+
+impl Default for WhisperAddonConfig {
+    fn default() -> Self {
+        Self {
+            host: "0.0.0.0".to_string(),
+            port: 8081,
+            model_id: "ggml-base.en".to_string(),
+            language: "en".to_string(),
+            threads: 4,
+            processors: 1,
+            beam_size: 5,
+            best_of: 2,
+            no_speech_thold: 0.6,
+            translate: false,
+            no_timestamps: true,
+            use_gpu: true,
+            gpu_device: 0,
+            flash_attn: true,
+            suppress_nst: false,
+            initial_prompt: String::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WhisperAddonStatus {
+    pub id: String,
+    pub installed: bool,
+    pub running: bool,
+    pub pid: Option<u32>,
+    pub child_pid: Option<u32>,
+    pub host: String,
+    pub port: u16,
+    pub internal_port: u16,
+    pub model_id: String,
+    pub model_found: bool,
+    pub model_path: Option<String>,
+    pub whisper_bin_found: bool,
+    pub endpoint_url: String,
+    pub last_error: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct InstalledWhisperModel {
+    pub id: String,
+    pub filename: String,
+    pub path: String,
+    pub size_bytes: u64,
+}
+
+pub fn addons_data_dir() -> PathBuf {
+    dirs::data_local_dir()
+        .unwrap_or_else(|| home_dir().join(".local/share"))
+        .join("cobalt-server")
+        .join("addons")
+}
+
+pub fn addons_config_dir() -> PathBuf {
+    dirs::config_dir()
+        .unwrap_or_else(|| home_dir().join(".config"))
+        .join("cobalt-server")
+        .join("addons")
+}
+
+pub fn whisper_config_path() -> PathBuf {
+    addons_config_dir().join("whisper.toml")
+}
+
+pub fn whisper_pid_path() -> PathBuf {
+    runtime_dir().join("addon-whisper.pid")
+}
+
+pub fn whisper_child_pid_path() -> PathBuf {
+    runtime_dir().join("addon-whisper-child.pid")
+}
+
+pub fn whisper_error_path() -> PathBuf {
+    runtime_dir().join("addon-whisper.err")
+}
+
+pub fn is_addon_installed(id: &str) -> bool {
+    addons_data_dir().join(id).join("addon.json").is_file()
+}
+
+pub fn builtin_addon_catalog() -> Vec<AddonCatalogEntry> {
+    vec![AddonCatalogEntry {
+        id: "whisper".to_string(),
+        name: "Whisper Always-On STT".to_string(),
+        version: "0.1.0".to_string(),
+        category: "stt".to_string(),
+        default_port: 8081,
+        manifest_path: "whisper/addon.json".to_string(),
+        description: "Always-on whisper.cpp background service on port 8081 for local and LAN devices (/v1/audio/transcriptions & /inference).".to_string(),
+        installed: is_addon_installed("whisper"),
+    }]
+}
+
+/// Fetch the addon catalog from `Monoarchy/cobalt-addons` on GitHub (falls back to built-in list if offline).
+pub async fn fetch_addon_catalog() -> (Vec<AddonCatalogEntry>, bool) {
+    let url = format!("{}/index.json", ADDONS_RAW_BASE);
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(6))
+        .user_agent("cobalt-server/0.1")
+        .build()
+        .ok();
+    if let Some(c) = client {
+        if let Ok(resp) = c.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if let Some(arr) = v.get("addons").and_then(|a| a.as_array()) {
+                        let mut out = Vec::new();
+                        for item in arr {
+                            if let Ok(mut entry) =
+                                serde_json::from_value::<AddonCatalogEntry>(item.clone())
+                            {
+                                entry.installed = is_addon_installed(&entry.id);
+                                out.push(entry);
+                            }
+                        }
+                        if !out.is_empty() {
+                            return (out, true);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    (builtin_addon_catalog(), false)
+}
+
+/// Download & install an addon folder from `Monoarchy/cobalt-addons` on GitHub.
+pub async fn install_addon_from_github(id: &str) -> Result<PathBuf> {
+    let clean: String = id
+        .trim()
+        .to_ascii_lowercase()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .collect();
+    if clean.is_empty() {
+        bail!("Invalid addon id '{}'", id);
+    }
+
+    let dest = addons_data_dir().join(&clean);
+    std::fs::create_dir_all(&dest)?;
+
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(12))
+        .user_agent("cobalt-server/0.1")
+        .build()?;
+
+    let manifest_url = format!("{}/{}/addon.json", ADDONS_RAW_BASE, clean);
+    let resp = client
+        .get(&manifest_url)
+        .send()
+        .await
+        .with_context(|| format!("Failed to reach GitHub ({})", manifest_url))?;
+    if !resp.status().is_success() {
+        bail!(
+            "Addon '{}' not found in {} (HTTP {})",
+            clean,
+            ADDONS_REPO,
+            resp.status().as_u16()
+        );
+    }
+    let manifest_bytes = resp.bytes().await?;
+    let _: Value = serde_json::from_slice(&manifest_bytes)
+        .context("Downloaded addon.json is not valid JSON")?;
+    std::fs::write(dest.join("addon.json"), &manifest_bytes)?;
+
+    // Also grab README.md if present (best-effort)
+    let readme_url = format!("{}/{}/README.md", ADDONS_RAW_BASE, clean);
+    if let Ok(r) = client.get(&readme_url).send().await {
+        if r.status().is_success() {
+            if let Ok(b) = r.bytes().await {
+                let _ = std::fs::write(dest.join("README.md"), &b);
+            }
+        }
+    }
+
+    if clean == "whisper" && !whisper_config_path().is_file() {
+        let mut cfg = WhisperAddonConfig::default();
+        if let Some(first) = list_installed_whisper_models().first() {
+            cfg.model_id = first.id.clone();
+        }
+        let _ = cfg.save();
+    }
+
+    Ok(dest)
+}
+
+impl WhisperAddonConfig {
+    pub fn load() -> Self {
+        let p = whisper_config_path();
+        if let Ok(s) = std::fs::read_to_string(&p) {
+            if let Ok(cfg) = toml::from_str::<Self>(&s) {
+                return cfg;
+            }
+        }
+        let mut def = Self::default();
+        if let Some(first) = list_installed_whisper_models().first() {
+            def.model_id = first.id.clone();
+        }
+        def
+    }
+
+    pub fn save(&self) -> Result<()> {
+        let dir = addons_config_dir();
+        std::fs::create_dir_all(&dir)?;
+        let text = toml::to_string_pretty(self)?;
+        std::fs::write(whisper_config_path(), text)?;
+        Ok(())
+    }
+
+    /// Resolve the configured `model_id` to an actual `.bin` model file on disk.
+    pub fn resolve_model_path(&self) -> Option<PathBuf> {
+        let want = self.model_id.trim();
+        let installed = list_installed_whisper_models();
+        if !want.is_empty() {
+            let direct = PathBuf::from(want);
+            if direct.is_file() {
+                return Some(direct);
+            }
+            if let Some(m) = installed.iter().find(|m| {
+                m.id.eq_ignore_ascii_case(want) || m.filename.eq_ignore_ascii_case(want)
+            }) {
+                return Some(PathBuf::from(&m.path));
+            }
+            let want_lo = want.to_ascii_lowercase();
+            if let Some(m) = installed
+                .iter()
+                .find(|m| m.id.to_ascii_lowercase().contains(&want_lo))
+            {
+                return Some(PathBuf::from(&m.path));
+            }
+        }
+        installed.first().map(|m| PathBuf::from(&m.path))
+    }
+
+    /// Build CLI arguments for `whisper-server` bound to `127.0.0.1:<internal_port>`.
+    pub fn build_whisper_server_args(&self, model_path: &std::path::Path, internal_port: u16) -> Vec<String> {
+        let mut args = vec![
+            "-m".to_string(),
+            model_path.display().to_string(),
+            "--host".to_string(),
+            "127.0.0.1".to_string(),
+            "--port".to_string(),
+            internal_port.to_string(),
+            "-t".to_string(),
+            self.threads.max(1).to_string(),
+            "-p".to_string(),
+            self.processors.max(1).to_string(),
+            "-bo".to_string(),
+            self.best_of.max(1).to_string(),
+            "-nth".to_string(),
+            format!("{:.2}", self.no_speech_thold.clamp(0.0, 1.0)),
+        ];
+        if self.beam_size > 0 {
+            args.push("-bs".to_string());
+            args.push(self.beam_size.to_string());
+        }
+        let lang = self.language.trim();
+        if !lang.is_empty() {
+            args.push("-l".to_string());
+            args.push(lang.to_string());
+        }
+        if self.translate {
+            args.push("-tr".to_string());
+        }
+        if self.no_timestamps {
+            args.push("-nt".to_string());
+        }
+        if !self.use_gpu {
+            args.push("-ng".to_string());
+        } else {
+            args.push("-dev".to_string());
+            args.push(self.gpu_device.to_string());
+            if self.flash_attn {
+                args.push("-fa".to_string());
+            } else {
+                args.push("-nfa".to_string());
+            }
+        }
+        if self.suppress_nst {
+            args.push("-sns".to_string());
+        }
+        if !self.initial_prompt.trim().is_empty() {
+            args.push("--prompt".to_string());
+            args.push(self.initial_prompt.trim().to_string());
+        }
+        args
+    }
+}
+
+pub fn list_installed_whisper_models() -> Vec<InstalledWhisperModel> {
+    let home = home_dir();
+    let dirs = [
+        home.join("cobalt-server/models/whisper"),
+        home.join("whisper.cpp/models"),
+    ];
+    let mut out = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    for dir in dirs {
+        if let Ok(rd) = std::fs::read_dir(&dir) {
+            for entry in rd.flatten() {
+                let p = entry.path();
+                if !p.is_file() {
+                    continue;
+                }
+                let ext = p
+                    .extension()
+                    .and_then(|e| e.to_str())
+                    .unwrap_or("")
+                    .to_ascii_lowercase();
+                if ext != "bin" && ext != "gguf" {
+                    continue;
+                }
+                let fname = p
+                    .file_name()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_default();
+                if fname.starts_with("for-tests-") {
+                    continue;
+                }
+                let stem = p
+                    .file_stem()
+                    .map(|s| s.to_string_lossy().to_string())
+                    .unwrap_or_else(|| fname.clone());
+                if seen.insert(stem.to_ascii_lowercase()) {
+                    let size_bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                    out.push(InstalledWhisperModel {
+                        id: stem,
+                        filename: fname,
+                        path: p.display().to_string(),
+                        size_bytes,
+                    });
+                }
+            }
+        }
+    }
+    out.sort_by_key(|m| m.id.to_ascii_lowercase());
+    out
+}
+
+fn read_live_pid(path: &PathBuf) -> Option<u32> {
+    let raw = std::fs::read_to_string(path).ok()?;
+    let pid: u32 = raw.trim().parse().ok()?;
+    if is_pid_alive(pid) {
+        Some(pid)
+    } else {
+        let _ = std::fs::remove_file(path);
+        None
+    }
+}
+
+pub fn active_whisper_addon_pid() -> Option<u32> {
+    read_live_pid(&whisper_pid_path())
+}
+
+pub fn is_whisper_addon_running() -> bool {
+    active_whisper_addon_pid().is_some()
+}
+
+fn local_hostname() -> Option<String> {
+    if let Ok(h) = std::fs::read_to_string("/etc/hostname") {
+        let t = h.trim();
+        if !t.is_empty() {
+            return Some(t.to_string());
+        }
+    }
+    std::env::var("HOSTNAME").ok().filter(|s| !s.trim().is_empty())
+}
+
+pub fn whisper_addon_status(cfg: &CobaltServerConfig) -> WhisperAddonStatus {
+    let wcfg = WhisperAddonConfig::load();
+    let pid = active_whisper_addon_pid();
+    let child_pid = read_live_pid(&whisper_child_pid_path());
+    let model_path = wcfg.resolve_model_path();
+    let whisper_bin_found = resolve_whisper_bin(cfg).is_some();
+    let last_error = std::fs::read_to_string(whisper_error_path())
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let host_disp = if wcfg.host == "0.0.0.0" {
+        local_hostname()
+            .map(|h| format!("{}.local", h))
+            .unwrap_or_else(|| "127.0.0.1".to_string())
+    } else {
+        wcfg.host.clone()
+    };
+    WhisperAddonStatus {
+        id: "whisper".to_string(),
+        installed: is_addon_installed("whisper"),
+        running: pid.is_some(),
+        pid,
+        child_pid,
+        host: wcfg.host.clone(),
+        port: wcfg.port,
+        internal_port: WHISPER_ADDON_INTERNAL_PORT,
+        model_id: wcfg.model_id.clone(),
+        model_found: model_path.is_some(),
+        model_path: model_path.map(|p| p.display().to_string()),
+        whisper_bin_found,
+        endpoint_url: format!("http://{}:{}/v1/audio/transcriptions", host_disp, wcfg.port),
+        last_error,
+    }
+}
+
+/// Start the detached always-on Whisper addon daemon (same path used by CLI `-a whisper -start` and WebApp).
+pub async fn start_whisper_addon(server_cfg: &CobaltServerConfig) -> Result<WhisperAddonStatus> {
+    if active_whisper_addon_pid().is_some() {
+        return Ok(whisper_addon_status(server_cfg));
+    }
+    let wcfg = WhisperAddonConfig::load();
+    if resolve_whisper_bin(server_cfg).is_none() {
+        bail!("whisper-server not found. Install whisper.cpp in Hardware & Install Engines first.");
+    }
+    if wcfg.resolve_model_path().is_none() {
+        bail!(
+            "Whisper model '{}' not found in ~/cobalt-server/models/whisper/. Download a Whisper model first.",
+            wcfg.model_id
+        );
+    }
+
+    ensure_runtime_dir()?;
+    let _ = std::fs::remove_file(whisper_error_path());
+
+    let exe = std::env::current_exe()?;
+    let mut cmd = std::process::Command::new(exe);
+    cmd.arg("--addon-daemon")
+        .arg("whisper")
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .process_group(0);
+
+    let child = cmd.spawn().context("Failed to spawn whisper addon daemon")?;
+    let daemon_pid = child.id();
+
+    // Wait up to 20s for internal whisper-server port 18181 to accept connections.
+    let mut ready = false;
+    for _ in 0..100 {
+        if tokio::net::TcpStream::connect(("127.0.0.1", WHISPER_ADDON_INTERNAL_PORT))
+            .await
+            .is_ok()
+        {
+            ready = true;
+            break;
+        }
+        if !is_pid_alive(daemon_pid) {
+            let err = std::fs::read_to_string(whisper_error_path())
+                .unwrap_or_else(|_| "Whisper addon daemon exited before becoming ready.".to_string());
+            bail!("{}", err.trim());
+        }
+        tokio::time::sleep(Duration::from_millis(200)).await;
+    }
+    if !ready {
+        bail!(
+            "Whisper addon daemon (PID {}) did not open port {} within 20s",
+            daemon_pid,
+            WHISPER_ADDON_INTERNAL_PORT
+        );
+    }
+
+    Ok(whisper_addon_status(server_cfg))
+}
+
+/// Stop the running Whisper addon daemon and its `whisper-server` child process cleanly.
+pub async fn stop_whisper_addon() -> bool {
+    let mut stopped_any = false;
+    if let Some(pid) = active_whisper_addon_pid() {
+        kill_pid_graceful(pid);
+        for _ in 0..30 {
+            if !is_pid_alive(pid) {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+        stopped_any = true;
+    }
+    if let Some(cpid) = read_live_pid(&whisper_child_pid_path()) {
+        kill_pid_graceful(cpid);
+        stopped_any = true;
+    }
+    let _ = std::fs::remove_file(whisper_pid_path());
+    let _ = std::fs::remove_file(whisper_child_pid_path());
+    stopped_any
+}
+
+#[derive(Clone)]
+struct AddonProxyState {
+    client: reqwest::Client,
+    internal_port: u16,
+    port: u16,
+    model_id: String,
+}
+
+async fn addon_health(State(st): State<Arc<AddonProxyState>>) -> Response {
+    let alive = tokio::net::TcpStream::connect(("127.0.0.1", st.internal_port))
+        .await
+        .is_ok();
+    let code = if alive {
+        StatusCode::OK
+    } else {
+        StatusCode::SERVICE_UNAVAILABLE
+    };
+    (
+        code,
+        Json(json!({
+            "status": if alive { "ok" } else { "starting" },
+            "server": "cobalt-server",
+            "addon": "whisper",
+            "category": "STT",
+            "engine": "whisper",
+            "model": st.model_id,
+            "port": st.port,
+        })),
+    )
+        .into_response()
+}
+
+async fn addon_transcribe(
+    State(st): State<Arc<AddonProxyState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    let url = format!("http://127.0.0.1:{}/inference", st.internal_port);
+    let mut req = st.client.post(&url).body(body);
+    if let Some(ct) = headers.get("content-type").and_then(|v| v.to_str().ok()) {
+        req = req.header("content-type", ct);
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let ct = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/json")
+                .to_string();
+            let bytes = resp.bytes().await.unwrap_or_default();
+            (status, [("content-type", ct)], bytes).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("Whisper addon proxy error: {}", e) })),
+        )
+            .into_response(),
+    }
+}
+
+/// Foreground daemon loop invoked by `cobalt-server --addon-daemon whisper`.
+pub async fn run_whisper_addon_daemon(server_cfg: CobaltServerConfig) -> Result<()> {
+    ensure_runtime_dir()?;
+    std::fs::write(whisper_pid_path(), format!("{}\n", std::process::id()))?;
+
+    let wcfg = WhisperAddonConfig::load();
+    let bin = match resolve_whisper_bin(&server_cfg) {
+        Some(b) => b,
+        None => {
+            let msg = "whisper-server binary not found";
+            let _ = std::fs::write(whisper_error_path(), msg);
+            let _ = std::fs::remove_file(whisper_pid_path());
+            bail!("{}", msg);
+        }
+    };
+    let model_path = match wcfg.resolve_model_path() {
+        Some(p) => p,
+        None => {
+            let msg = format!("Whisper model '{}' not found", wcfg.model_id);
+            let _ = std::fs::write(whisper_error_path(), &msg);
+            let _ = std::fs::remove_file(whisper_pid_path());
+            bail!("{}", msg);
+        }
+    };
+
+    let args = wcfg.build_whisper_server_args(&model_path, WHISPER_ADDON_INTERNAL_PORT);
+    let mut cmd = tokio::process::Command::new(&bin);
+    cmd.args(&args)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null())
+        .kill_on_drop(true);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let msg = format!("Failed to launch whisper-server: {}", e);
+            let _ = std::fs::write(whisper_error_path(), &msg);
+            let _ = std::fs::remove_file(whisper_pid_path());
+            bail!("{}", msg);
+        }
+    };
+    if let Some(cpid) = child.id() {
+        let _ = std::fs::write(whisper_child_pid_path(), format!("{}\n", cpid));
+    }
+
+    // Spawn the public HTTP listener on <host>:<port> (default 0.0.0.0:8081).
+    // If cobalt-server --webapp is currently holding :8081, WebApp's proxy forwards to 127.0.0.1:18181,
+    // and this task claims :8081 automatically as soon as --webapp stops.
+    let bind_addr = format!("{}:{}", wcfg.host, wcfg.port);
+    let proxy_state = Arc::new(AddonProxyState {
+        client: reqwest::Client::builder()
+            .timeout(Duration::from_secs(300))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new()),
+        internal_port: WHISPER_ADDON_INTERNAL_PORT,
+        port: wcfg.port,
+        model_id: wcfg.model_id.clone(),
+    });
+    let proxy_task = tokio::spawn(async move {
+        loop {
+            match tokio::net::TcpListener::bind(&bind_addr).await {
+                Ok(listener) => {
+                    let app = Router::new()
+                        .route("/health", get(addon_health))
+                        .route("/v1/audio/transcriptions", post(addon_transcribe))
+                        .route("/inference", post(addon_transcribe))
+                        .layer(DefaultBodyLimit::max(150 * 1024 * 1024))
+                        .layer(CorsLayer::permissive())
+                        .with_state(proxy_state.clone());
+                    let _ = axum::serve(listener, app).await;
+                    break;
+                }
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                }
+            }
+        }
+    });
+
+    // Wait for shutdown signal or unexpected whisper-server exit.
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let term = async {
+        if let Ok(mut sig) =
+            tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate())
+        {
+            sig.recv().await;
+        } else {
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(not(unix))]
+    let term = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = ctrl_c => {},
+        _ = term => {},
+        status = child.wait() => {
+            if let Ok(st) = status {
+                if !st.success() {
+                    let _ = std::fs::write(whisper_error_path(), format!("whisper-server exited with {}", st));
+                }
+            }
+        }
+    }
+
+    proxy_task.abort();
+    let _ = child.kill().await;
+    let _ = std::fs::remove_file(whisper_pid_path());
+    let _ = std::fs::remove_file(whisper_child_pid_path());
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn whisper_addon_args_reflect_settings() {
+        let cfg = WhisperAddonConfig {
+            host: "0.0.0.0".into(),
+            port: 8081,
+            model_id: "ggml-base.en".into(),
+            language: "en".into(),
+            threads: 8,
+            processors: 2,
+            beam_size: 4,
+            best_of: 3,
+            no_speech_thold: 0.55,
+            translate: true,
+            no_timestamps: true,
+            use_gpu: true,
+            gpu_device: 1,
+            flash_attn: false,
+            suppress_nst: true,
+            initial_prompt: "Cobalt".into(),
+        };
+        let args = cfg.build_whisper_server_args(std::path::Path::new("/tmp/m.bin"), 18181);
+        assert!(args.windows(2).any(|w| w == ["-m", "/tmp/m.bin"]));
+        assert!(args.windows(2).any(|w| w == ["--port", "18181"]));
+        assert!(args.windows(2).any(|w| w == ["-t", "8"]));
+        assert!(args.windows(2).any(|w| w == ["-bs", "4"]));
+        assert!(args.windows(2).any(|w| w == ["-dev", "1"]));
+        assert!(args.contains(&"-tr".to_string()));
+        assert!(args.contains(&"-nt".to_string()));
+        assert!(args.contains(&"-nfa".to_string()));
+        assert!(args.contains(&"-sns".to_string()));
+        assert!(args.windows(2).any(|w| w == ["--prompt", "Cobalt"]));
+    }
+
+    #[test]
+    fn whisper_addon_cpu_mode_passes_no_gpu() {
+        let mut cfg = WhisperAddonConfig::default();
+        cfg.use_gpu = false;
+        let args = cfg.build_whisper_server_args(std::path::Path::new("/tmp/m.bin"), 18181);
+        assert!(args.contains(&"-ng".to_string()));
+        assert!(!args.contains(&"-fa".to_string()));
+    }
+}

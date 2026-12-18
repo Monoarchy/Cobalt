@@ -1,0 +1,225 @@
+name: Build Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach assets to"
+        required: true
+        default: "v0.1.2"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  ensure-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure GitHub Release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            gh release create "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Cobalt Server ${TAG}" \
+              --generate-notes
+          fi
+
+  build-linux:
+    needs: ensure-release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install GTK3 and WebKit2GTK dev dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            file
+
+      - name: Build cobalt-server (headless)
+        run: |
+          cargo build --release
+          mkdir -p dist
+          install -m 755 target/release/cobalt-server dist/cobalt-server-headless
+
+      - name: Build cobalt-server (GUI)
+        run: |
+          cargo build --release --features gui
+          install -m 755 target/release/cobalt-server dist/cobalt-server-gui
+
+      - name: Package Linux tar.gz, .deb, and AppImage
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+
+          # 1. GUI tarball
+          PKG="cobalt-server-${TAG}-linux-x86_64"
+          mkdir -p "dist/${PKG}"
+          install -m 755 dist/cobalt-server-gui "dist/${PKG}/cobalt-server"
+          cp packaging/linux/cobalt-server.desktop "dist/${PKG}/"
+          cp assets/cobalt-icon.svg assets/cobalt-icon-256.png README.md LICENSE "dist/${PKG}/"
+          tar -czf "dist/${PKG}.tar.gz" -C dist "${PKG}"
+
+          # 2. Headless tarball (no GTK/WebKit2GTK dependency)
+          HPKG="cobalt-server-${TAG}-linux-x86_64-headless"
+          mkdir -p "dist/${HPKG}"
+          install -m 755 dist/cobalt-server-headless "dist/${HPKG}/cobalt-server"
+          cp README.md LICENSE "dist/${HPKG}/"
+          tar -czf "dist/${HPKG}.tar.gz" -C dist "${HPKG}"
+
+          # 3. Debian/Ubuntu .deb package
+          DEB_DIR="dist/deb-root"
+          mkdir -p \
+            "${DEB_DIR}/DEBIAN" \
+            "${DEB_DIR}/usr/bin" \
+            "${DEB_DIR}/usr/share/applications" \
+            "${DEB_DIR}/usr/share/icons/hicolor/scalable/apps" \
+            "${DEB_DIR}/usr/share/icons/hicolor/256x256/apps"
+          install -m 755 dist/cobalt-server-gui "${DEB_DIR}/usr/bin/cobalt-server"
+          install -m 644 packaging/linux/cobalt-server.desktop "${DEB_DIR}/usr/share/applications/cobalt-server.desktop"
+          install -m 644 assets/cobalt-icon.svg "${DEB_DIR}/usr/share/icons/hicolor/scalable/apps/cobalt-server.svg"
+          install -m 644 assets/cobalt-icon-256.png "${DEB_DIR}/usr/share/icons/hicolor/256x256/apps/cobalt-server.png"
+          cat > "${DEB_DIR}/DEBIAN/control" <<EOF
+          Package: cobalt-server
+          Version: ${VER}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Depends: libc6 (>= 2.34), libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0
+          Maintainer: Monoarchy <noreply@github.com>
+          Description: Cobalt Server — Local AI inference orchestrator, OpenAI proxy, TUI, WebApp, and GUI
+          EOF
+          dpkg-deb --build --root-owner-group "${DEB_DIR}" "dist/cobalt-server_${VER}_amd64.deb"
+
+          # 4. Linux AppImage
+          APPDIR="dist/AppDir"
+          mkdir -p "${APPDIR}/usr/bin" "${APPDIR}/usr/share/applications"
+          install -m 755 dist/cobalt-server-gui "${APPDIR}/usr/bin/cobalt-server"
+          install -m 644 packaging/linux/cobalt-server.desktop "${APPDIR}/cobalt-server.desktop"
+          install -m 644 packaging/linux/cobalt-server.desktop "${APPDIR}/usr/share/applications/cobalt-server.desktop"
+          install -m 644 assets/cobalt-icon-256.png "${APPDIR}/cobalt-server.png"
+          cat > "${APPDIR}/AppRun" <<'EOF'
+          #!/usr/bin/env sh
+          set -eu
+          HERE="$(dirname "$(readlink -f "$0")")"
+          if [ "$#" -eq 0 ]; then
+            exec "$HERE/usr/bin/cobalt-server" --gui
+          fi
+          exec "$HERE/usr/bin/cobalt-server" "$@"
+          EOF
+          chmod +x "${APPDIR}/AppRun"
+
+          curl -fsSL -o dist/appimagetool-x86_64.AppImage \
+            https://github.com/AppImage/appimagetool/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x dist/appimagetool-x86_64.AppImage
+          ARCH=x86_64 dist/appimagetool-x86_64.AppImage --appimage-extract-and-run \
+            "${APPDIR}" "dist/Cobalt-Server-${TAG}-x86_64.AppImage"
+
+          (
+            cd dist
+            sha256sum \
+              "${PKG}.tar.gz" \
+              "${HPKG}.tar.gz" \
+              "cobalt-server_${VER}_amd64.deb" \
+              "Cobalt-Server-${TAG}-x86_64.AppImage" \
+              > SHA256SUMS-linux.txt
+          )
+
+      - name: Upload Linux assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          VER="${TAG#v}"
+          gh release upload "${TAG}" \
+            "dist/cobalt-server-${TAG}-linux-x86_64.tar.gz" \
+            "dist/cobalt-server-${TAG}-linux-x86_64-headless.tar.gz" \
+            "dist/cobalt-server_${VER}_amd64.deb" \
+            "dist/Cobalt-Server-${TAG}-x86_64.AppImage" \
+            "dist/SHA256SUMS-linux.txt" \
+            --clobber
+
+  build-macos:
+    needs: ensure-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build cobalt-server (release + GUI)
+        run: cargo build --release --features gui --target ${{ matrix.target }}
+
+      - name: Package macOS .dmg app bundle
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          BIN="target/${{ matrix.target }}/release/cobalt-server"
+
+          # Cobalt Server.app inside DMG
+          DMG_ROOT="dist/dmg-root"
+          APP="${DMG_ROOT}/Cobalt Server.app"
+          mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
+          install -m 755 "${BIN}" "${APP}/Contents/MacOS/cobalt-server"
+          cat > "${APP}/Contents/MacOS/cobalt-server-gui" <<'EOF'
+          #!/bin/sh
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          exec "$DIR/cobalt-server" --gui "$@"
+          EOF
+          chmod +x "${APP}/Contents/MacOS/cobalt-server-gui"
+
+          sed "s/@VERSION@/${VER}/g" packaging/macos/Info.plist.in > "${APP}/Contents/Info.plist"
+          python3 packaging/gen_icons.py iconset dist/AppIcon.iconset
+          iconutil -c icns dist/AppIcon.iconset -o "${APP}/Contents/Resources/AppIcon.icns"
+
+          codesign --force --deep --sign - "${APP}"
+          ln -s /Applications "${DMG_ROOT}/Applications"
+
+          DMG="Cobalt-Server-${TAG}-macos-${{ matrix.arch }}.dmg"
+          hdiutil create -volname "Cobalt Server" -srcfolder "${DMG_ROOT}" -ov -format UDZO "dist/${DMG}"
+
+          (
+            cd dist
+            shasum -a 256 "${DMG}" > "${DMG}.sha256"
+          )
+
+      - name: Upload macOS assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          DMG="Cobalt-Server-${TAG}-macos-${{ matrix.arch }}.dmg"
+          gh release upload "${TAG}" \
+            "dist/${DMG}" \
+            "dist/${DMG}.sha256" \
+            --clobber

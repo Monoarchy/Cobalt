@@ -1,0 +1,76 @@
+name: Build macOS Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to attach macOS assets to"
+        required: true
+        default: "v0.1.1"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  build-macos:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Build cobalt-agent (release)
+        run: cargo build --release --target ${{ matrix.target }} --bin opencode
+
+      - name: Package macOS tar.gz
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          PKG="cobalt-agent-${TAG}-macos-${{ matrix.arch }}"
+          mkdir -p "dist/${PKG}"
+          install -m 755 "target/${{ matrix.target }}/release/opencode" "dist/${PKG}/cobalt-bin"
+          codesign --force --sign - "dist/${PKG}/cobalt-bin"
+          cat > "dist/${PKG}/cobalt" <<'EOF'
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          BIN_SRC="$DIR/cobalt-bin"
+          case "${1:-}" in
+            serve|run|tui|mini|web|acp|session|stats|db|config|auth|agent|debug|mcp|export|import|upgrade|uninstall|github|models|generate|version|attach)
+              exec "$BIN_SRC" "$@"
+              ;;
+            -v|--version)
+              exec "$BIN_SRC" version
+              ;;
+            *)
+              exec "$BIN_SRC" tui "$@"
+              ;;
+          esac
+          EOF
+          chmod 755 "dist/${PKG}/cobalt"
+          cp README.md LICENSE "dist/${PKG}/"
+          tar -czf "dist/${PKG}.tar.gz" -C dist "${PKG}"
+          shasum -a 256 "dist/${PKG}.tar.gz" > "dist/${PKG}.tar.gz.sha256"
+
+      - name: Upload to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          PKG="cobalt-agent-${TAG}-macos-${{ matrix.arch }}"
+          gh release upload "${TAG}" "dist/${PKG}.tar.gz" "dist/${PKG}.tar.gz.sha256" --clobber

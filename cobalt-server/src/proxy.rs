@@ -1,0 +1,1850 @@
+use anyhow::Result;
+use axum::{
+    body::Body,
+    extract::{Extension, Path as AxumPath, Query, State},
+    http::{HeaderMap, StatusCode},
+    response::{IntoResponse, Response},
+    routing::{delete, get, post},
+    Json, Router,
+};
+use bytes::Bytes;
+use futures_util::StreamExt;
+use parking_lot::RwLock;
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use std::path::PathBuf;
+use std::sync::Arc;
+use tokio::sync::mpsc;
+use tokio_stream::wrappers::ReceiverStream;
+use tower_http::cors::CorsLayer;
+
+use crate::config::{
+    default_loop_count_for_model, default_models_dir_for_engine, normalize_effort_for_model,
+    supported_efforts_for_model, supported_loops_for_model, supports_looping, EngineCategory,
+    EngineKind, CobaltServerConfig, KvCacheType, NgramStorageMode,
+};
+use crate::catalog::DownloadManager;
+use crate::engines::{detect_engines, EngineSupervisor};
+use crate::inkling2::{
+    render_inkling2_prompt, Ink2Event, Ink2StreamParser, INK2_DEFAULT_STOPS, INK2_PRESERVED_TOKENS,
+};
+use crate::models::discover_models;
+use crate::monitor::sample_metrics;
+
+pub struct AppState {
+    pub config: RwLock<CobaltServerConfig>,
+    pub supervisor: Arc<EngineSupervisor>,
+    pub downloads: Arc<DownloadManager>,
+    pub http_client: reqwest::Client,
+    pub last_session_id: RwLock<Option<String>>,
+}
+
+impl AppState {
+    pub fn new(config: CobaltServerConfig, supervisor: Arc<EngineSupervisor>) -> Self {
+        let http_client = reqwest::Client::builder()
+            .connect_timeout(std::time::Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new());
+        Self {
+            config: RwLock::new(config),
+            supervisor,
+            downloads: Arc::new(DownloadManager::new()),
+            http_client,
+            last_session_id: RwLock::new(None),
+        }
+    }
+
+    fn check_auth(&self, headers: &HeaderMap) -> bool {
+        let expected = self.config.read().api_key.clone();
+        if expected.trim().is_empty() {
+            return true;
+        }
+        let Some(auth) = headers.get("authorization").and_then(|v| v.to_str().ok()) else {
+            return false;
+        };
+        let token = auth.strip_prefix("Bearer ").unwrap_or(auth).trim();
+        token == expected
+    }
+}
+
+fn public_port_for(cfg: &CobaltServerConfig, cat: EngineCategory) -> u16 {
+    if cat == EngineCategory::Llm {
+        cfg.port
+    } else {
+        cat.default_port()
+    }
+}
+
+fn default_engine_for_category(cfg: &CobaltServerConfig, cat: EngineCategory) -> EngineKind {
+    if cfg.engine.category() == cat {
+        return cfg.engine;
+    }
+    if let Some(found) = detect_engines(cfg)
+        .into_iter()
+        .find(|e| e.installed && e.kind.category() == cat)
+    {
+        return found.kind;
+    }
+    match cat {
+        EngineCategory::Llm => EngineKind::Pxa,
+        EngineCategory::Stt => EngineKind::Whisper,
+        EngineCategory::Tts => EngineKind::AudioCpp,
+    }
+}
+
+fn discovery_config_for_engine(cfg: &CobaltServerConfig, engine: EngineKind) -> CobaltServerConfig {
+    let mut c = cfg.clone();
+    if c.engine != engine {
+        c.engine = engine;
+        c.models_dir = default_models_dir_for_engine(engine);
+    }
+    c
+}
+
+pub fn build_router_for(state: Arc<AppState>, category: EngineCategory) -> Router {
+    Router::new()
+        .route("/health", get(handle_health))
+        .route("/props", get(handle_props))
+        .route("/slots", get(handle_slots))
+        .route("/v1/models", get(handle_v1_models))
+        .route("/v1/chat/completions", post(handle_chat_completions))
+        .route("/v1/completions", post(handle_completions))
+        .route("/v1/context/clear", post(handle_context_clear))
+        // Audio STT (whisper.cpp / audio.cpp) & TTS (audio.cpp / Higgs Audio v2 / XTTS) proxy routes
+        .route("/v1/audio/transcriptions", post(handle_audio_transcriptions))
+        .route("/inference", post(handle_audio_transcriptions))
+        .route("/v1/audio/speech", post(handle_audio_speech))
+        .route("/tts", post(handle_audio_speech))
+        .route("/v1/audio/voices", get(handle_audio_voices_get).post(handle_audio_voices_post))
+        .route("/voices", get(handle_audio_voices_get))
+        .route("/v1/audio/voices/{name}", delete(handle_audio_voices_delete))
+        .route("/v1/audio/settings", get(handle_audio_settings))
+        .route("/tts_to_audio", post(handle_xtts_passthrough))
+        .route("/tts_to_audio/", post(handle_xtts_passthrough))
+        // Cobalt <-> Cobalt Server remote management API
+        .route("/api/v1/cobalt/status", get(handle_cobalt_status))
+        .route("/api/v1/cobalt/models", get(handle_cobalt_models))
+        .route("/api/v1/cobalt/modelconfig", post(handle_cobalt_modelconfig))
+        .route("/api/v1/cobalt/switch", post(handle_cobalt_switch))
+        .route("/api/v1/cobalt/errors", get(handle_cobalt_errors))
+        .route("/api/v1/cobalt/stop", post(handle_cobalt_stop))
+        .route("/api/v1/cobalt/logs", get(handle_cobalt_logs))
+        .layer(Extension(category))
+        .layer(CorsLayer::permissive())
+        .with_state(state)
+}
+
+pub async fn run_http_server_for(
+    state: Arc<AppState>,
+    category: EngineCategory,
+    host: String,
+    port: u16,
+) -> Result<()> {
+    let addr = format!("{}:{}", host, port);
+    let listener = tokio::net::TcpListener::bind(&addr).await?;
+    state.supervisor.push_log(format!(
+        "[cobalt-server] {} HTTP/OpenAI API listening on http://{}",
+        category.badge(),
+        addr
+    ));
+    axum::serve(listener, build_router_for(state, category)).await?;
+    Ok(())
+}
+
+async fn handle_health(
+    State(state): State<Arc<AppState>>,
+    Extension(category): Extension<EngineCategory>,
+) -> Response {
+    state.supervisor.refresh_running_status();
+    let st = state.supervisor.state_for(category);
+    let base = state.supervisor.backend_base_url_for(category);
+    if !st.running {
+        // If this is the STT (:8081) slot and the always-on Whisper addon is running, report healthy.
+        if category == EngineCategory::Stt && crate::addons::is_whisper_addon_running() {
+            let wcfg = crate::addons::WhisperAddonConfig::load();
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "ok",
+                    "server": "cobalt-server",
+                    "addon": "whisper",
+                    "category": "STT",
+                    "engine": "whisper",
+                    "model_id": wcfg.model_id,
+                    "engine_running": true
+                })),
+            )
+                .into_response();
+        }
+    }
+    if st.running {
+        let probes: Vec<String> = match st.engine {
+            EngineKind::Whisper => vec![format!("{}/health", base), format!("{}/", base)],
+            EngineKind::Xtts => vec![format!("{}/health", base), format!("{}/speakers_list", base)],
+            _ => vec![format!("{}/health", base)],
+        };
+        for backend_url in probes {
+            if let Ok(resp) = state.http_client.get(&backend_url).send().await {
+                if resp.status().is_success() {
+                    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+                    let ct = resp
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("application/json")
+                        .to_string();
+                    let body = resp.text().await.unwrap_or_else(|_| "{\"status\":\"ok\"}".into());
+                    if ct.contains("json") {
+                        return (status, [("content-type", "application/json")], body).into_response();
+                    }
+                    return (
+                        status,
+                        Json(json!({
+                            "status": "ok",
+                            "server": "cobalt-server",
+                            "category": category.as_str(),
+                            "engine": st.engine.as_str(),
+                            "model_id": st.model_id,
+                            "engine_running": true
+                        })),
+                    )
+                        .into_response();
+                }
+            }
+        }
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "status": "loading",
+                "server": "cobalt-server",
+                "category": category.as_str(),
+                "engine": st.engine.as_str(),
+                "model_id": st.model_id,
+                "engine_running": true
+            })),
+        )
+            .into_response();
+    }
+    (
+        StatusCode::OK,
+        Json(json!({
+            "status": "idle",
+            "server": "cobalt-server",
+            "category": category.as_str(),
+            "engine_running": false
+        })),
+    )
+        .into_response()
+}
+
+async fn handle_props(
+    State(state): State<Arc<AppState>>,
+    Extension(category): Extension<EngineCategory>,
+) -> Response {
+    if state.supervisor.state_for(category).running {
+        let url = format!("{}/props", state.supervisor.backend_base_url_for(category));
+        if let Ok(resp) = state.http_client.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text().await {
+                    return (StatusCode::OK, [("content-type", "application/json")], text)
+                        .into_response();
+                }
+            }
+        }
+    }
+    let ctx = state.config.read().ctx_size;
+    Json(json!({
+        "default_generation_settings": {
+            "n_ctx": ctx
+        }
+    }))
+    .into_response()
+}
+
+async fn handle_slots(
+    State(state): State<Arc<AppState>>,
+    Extension(category): Extension<EngineCategory>,
+) -> Response {
+    if state.supervisor.state_for(category).running {
+        let url = format!("{}/slots", state.supervisor.backend_base_url_for(category));
+        if let Ok(resp) = state.http_client.get(&url).send().await {
+            if resp.status().is_success() {
+                if let Ok(text) = resp.text().await {
+                    return (StatusCode::OK, [("content-type", "application/json")], text)
+                        .into_response();
+                }
+            }
+        }
+    }
+    let ctx = state.config.read().ctx_size;
+    Json(json!([{ "id": 0, "n_ctx": ctx }])).into_response()
+}
+
+async fn handle_v1_models(
+    State(state): State<Arc<AppState>>,
+    Extension(category): Extension<EngineCategory>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    let st = state.supervisor.state_for(category);
+    if !st.running {
+        // If this is the STT (:8081) slot and the always-on Whisper addon is running, report healthy.
+        if category == EngineCategory::Stt && crate::addons::is_whisper_addon_running() {
+            let wcfg = crate::addons::WhisperAddonConfig::load();
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "ok",
+                    "server": "cobalt-server",
+                    "addon": "whisper",
+                    "category": "STT",
+                    "engine": "whisper",
+                    "model_id": wcfg.model_id,
+                    "engine_running": true
+                })),
+            )
+                .into_response();
+        }
+    }
+    if st.running {
+        if let Some(model_id) = st.model_id {
+            let saved_cfg = state.config.read().models.get(&model_id).cloned();
+            let saved_effort = saved_cfg.as_ref().and_then(|m| m.reasoning_effort.clone());
+            let saved_loops = saved_cfg
+                .as_ref()
+                .and_then(|m| m.loop_count)
+                .or_else(|| default_loop_count_for_model(&model_id));
+            let supported_efforts = supported_efforts_for_model(&model_id);
+            let model_supports_looping = supports_looping(&model_id);
+            let supported_loops = supported_loops_for_model(&model_id);
+            return Json(json!({
+                "object": "list",
+                "data": [{
+                    "id": model_id,
+                    "object": "model",
+                    "owned_by": "cobalt-server",
+                    "category": category.as_str(),
+                    "engine": st.engine.as_str(),
+                    "reasoning_effort": saved_effort,
+                    "supported_efforts": supported_efforts,
+                    "supports_looping": model_supports_looping,
+                    "loop_count": saved_loops,
+                    "supported_loops": supported_loops,
+                }]
+            }))
+            .into_response();
+        }
+    }
+    let cfg = state.config.read().clone();
+    let disc_engine = default_engine_for_category(&cfg, category);
+    let disc_cfg = discovery_config_for_engine(&cfg, disc_engine);
+    let discovered = discover_models(&disc_cfg);
+    let data: Vec<Value> = discovered
+        .into_iter()
+        .map(|m| {
+            json!({
+                "id": m.id,
+                "object": "model",
+                "owned_by": "cobalt-server",
+                "category": category.as_str(),
+                "is_ngram_folder": m.is_ngram_folder,
+            })
+        })
+        .collect();
+    Json(json!({ "object": "list", "data": data })).into_response()
+}
+
+async fn clear_backend_slot(state: &AppState) {
+    if !state.supervisor.state_for(EngineCategory::Llm).running {
+        return;
+    }
+    let url = format!(
+        "{}/slots/0?action=erase",
+        state.supervisor.backend_base_url_for(EngineCategory::Llm)
+    );
+    let _ = state.http_client.post(&url).send().await;
+}
+
+async fn handle_context_clear(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    clear_backend_slot(&state).await;
+    *state.last_session_id.write() = None;
+    Json(json!({ "cleared": true })).into_response()
+}
+
+async fn handle_completions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    if !state.supervisor.state_for(EngineCategory::Llm).running {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": {"message": "No LLM model is currently loaded on cobalt-server", "type": "server_error"}})),
+        )
+            .into_response();
+    }
+    let url = format!(
+        "{}/v1/completions",
+        state.supervisor.backend_base_url_for(EngineCategory::Llm)
+    );
+    proxy_post_passthrough(&state.http_client, &url, body).await
+}
+
+async fn handle_chat_completions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+
+    // Session isolation via X-Session-ID
+    if let Some(sid) = headers.get("x-session-id").and_then(|v| v.to_str().ok()) {
+        let switched = {
+            let mut last = state.last_session_id.write();
+            let changed = last.as_deref().is_some_and(|prev| prev != sid);
+            *last = Some(sid.to_string());
+            changed
+        };
+        if switched {
+            clear_backend_slot(&state).await;
+        }
+    }
+
+    let backend_state = state.supervisor.state_for(EngineCategory::Llm);
+    if !backend_state.running {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": {
+                    "message": "No model is currently loaded on cobalt-server. Select a model in cobalt-server or via /modelconfig.",
+                    "type": "server_error"
+                }
+            })),
+        )
+            .into_response();
+    }
+
+    let active_model_id = backend_state
+        .model_id
+        .clone()
+        .unwrap_or_else(|| "unknown".into());
+    let configured_effort = state
+        .config
+        .read()
+        .models
+        .get(&active_model_id)
+        .and_then(|m| m.reasoning_effort.clone());
+
+    if backend_state.is_inkling2 {
+        if body.get("reasoning_effort").is_none() {
+            if let (Some(effort), Some(obj)) = (configured_effort, body.as_object_mut()) {
+                obj.insert("reasoning_effort".to_string(), Value::String(effort));
+            }
+        }
+        return handle_inkling2_chat(state, body, active_model_id).await;
+    }
+
+    // Apply and normalize reasoning_effort for models with Jinja thinking templates (e.g. Qwen4)
+    let requested_effort = body
+        .get("reasoning_effort")
+        .and_then(Value::as_str)
+        .map(str::to_string)
+        .or_else(|| {
+            body.get("chat_template_kwargs")
+                .and_then(|kw| kw.get("reasoning_effort"))
+                .and_then(Value::as_str)
+                .map(str::to_string)
+        })
+        .or(configured_effort);
+
+    if let Some(effort) = requested_effort {
+        let normalized = normalize_effort_for_model(&active_model_id, &effort);
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("reasoning_effort".to_string(), Value::String(normalized.clone()));
+            let kwargs = obj
+                .entry("chat_template_kwargs".to_string())
+                .or_insert_with(|| json!({}));
+            if let Some(kw_obj) = kwargs.as_object_mut() {
+                kw_obj.insert("reasoning_effort".to_string(), Value::String(normalized));
+            }
+        }
+    }
+
+    let url = format!(
+        "{}/v1/chat/completions",
+        state.supervisor.backend_base_url_for(EngineCategory::Llm)
+    );
+    proxy_post_passthrough(&state.http_client, &url, body).await
+}
+
+async fn proxy_post_passthrough(client: &reqwest::Client, url: &str, body: Value) -> Response {
+    let stream_req = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let resp = match client.post(url).json(&body).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": {"message": format!("Backend error: {}", e), "type": "server_error"}})),
+            )
+                .into_response();
+        }
+    };
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or(if stream_req {
+            "text/event-stream"
+        } else {
+            "application/json"
+        })
+        .to_string();
+
+    if stream_req {
+        let byte_stream = resp.bytes_stream().map(|chunk| {
+            chunk.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+        });
+        return Response::builder()
+            .status(status)
+            .header("content-type", content_type)
+            .header("cache-control", "no-cache")
+            .body(Body::from_stream(byte_stream))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    let text = resp.text().await.unwrap_or_default();
+    (status, [("content-type", content_type)], text).into_response()
+}
+
+async fn handle_inkling2_chat(state: Arc<AppState>, body: Value, model_id: String) -> Response {
+    let messages = body
+        .get("messages")
+        .and_then(Value::as_array)
+        .cloned()
+        .unwrap_or_default();
+    let tools = body.get("tools").and_then(Value::as_array).cloned();
+    let reasoning_effort = body.get("reasoning_effort");
+    let stream_req = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let temperature = body.get("temperature").and_then(Value::as_f64).unwrap_or(0.7);
+    let top_p = body.get("top_p").and_then(Value::as_f64).unwrap_or(0.95);
+    let n_predict = body
+        .get("max_tokens")
+        .or_else(|| body.get("max_completion_tokens"))
+        .and_then(Value::as_i64)
+        .unwrap_or(-1);
+
+    let prompt = render_inkling2_prompt(&messages, tools.as_deref(), reasoning_effort);
+    let mut stops: Vec<String> = INK2_DEFAULT_STOPS.iter().map(|s| s.to_string()).collect();
+    if let Some(user_stop) = body.get("stop") {
+        if let Some(s) = user_stop.as_str() {
+            stops.push(s.to_string());
+        } else if let Some(arr) = user_stop.as_array() {
+            for item in arr {
+                if let Some(s) = item.as_str() {
+                    stops.push(s.to_string());
+                }
+            }
+        }
+    }
+
+    let completion_req = json!({
+        "prompt": prompt,
+        "stream": stream_req,
+        "temperature": temperature,
+        "top_p": top_p,
+        "n_predict": n_predict,
+        "stop": stops,
+        "preserved_tokens": INK2_PRESERVED_TOKENS,
+        "id_slot": 0,
+        "cache_prompt": true,
+    });
+
+    let url = format!(
+        "{}/completion",
+        state.supervisor.backend_base_url_for(EngineCategory::Llm)
+    );
+    let chat_id = format!("chatcmpl-{}", uuid::Uuid::new_v4().simple());
+    let created = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+
+    if !stream_req {
+        let resp = match state.http_client.post(&url).json(&completion_req).send().await {
+            Ok(r) => r,
+            Err(e) => {
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": {"message": e.to_string()}})),
+                )
+                    .into_response();
+            }
+        };
+        let raw_json: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+        let raw_text = raw_json.get("content").and_then(Value::as_str).unwrap_or("");
+        let mut parser = Ink2StreamParser::new();
+        let mut events = parser.feed(raw_text);
+        events.extend(parser.finish());
+
+        let mut content = String::new();
+        let mut reasoning = String::new();
+        let mut tool_calls = Vec::new();
+        for ev in events {
+            match ev {
+                Ink2Event::Reasoning(s) => reasoning.push_str(&s),
+                Ink2Event::Content(s) => content.push_str(&s),
+                Ink2Event::ToolCall { name, arguments } => {
+                    tool_calls.push(json!({
+                        "id": format!("call_{}", uuid::Uuid::new_v4().simple()),
+                        "type": "function",
+                        "function": { "name": name, "arguments": arguments }
+                    }));
+                }
+            }
+        }
+        let finish_reason = if !tool_calls.is_empty() {
+            "tool_calls"
+        } else {
+            "stop"
+        };
+        let mut msg = json!({
+            "role": "assistant",
+            "content": if content.is_empty() && !tool_calls.is_empty() { Value::Null } else { Value::String(content) },
+        });
+        if !reasoning.is_empty() {
+            msg["reasoning_content"] = Value::String(reasoning);
+        }
+        if !tool_calls.is_empty() {
+            msg["tool_calls"] = Value::Array(tool_calls);
+        }
+        return Json(json!({
+            "id": chat_id,
+            "object": "chat.completion",
+            "created": created,
+            "model": model_id,
+            "choices": [{
+                "index": 0,
+                "message": msg,
+                "finish_reason": finish_reason
+            }]
+        }))
+        .into_response();
+    }
+
+    // Streaming SSE mode
+    let resp = match state.http_client.post(&url).json(&completion_req).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({"error": {"message": e.to_string()}})),
+            )
+                .into_response();
+        }
+    };
+
+    let (tx, rx) = mpsc::channel::<Result<Bytes, std::io::Error>>(64);
+    tokio::spawn(async move {
+        let mut stream = resp.bytes_stream();
+        let mut parser = Ink2StreamParser::new();
+        let mut line_buf = String::new();
+        let mut tool_idx: usize = 0;
+        let mut emitted_tool = false;
+
+        let send_delta = |tx: &mpsc::Sender<Result<Bytes, std::io::Error>>,
+                          delta: Value,
+                          finish_reason: Value| {
+            let chunk = json!({
+                "id": chat_id,
+                "object": "chat.completion.chunk",
+                "created": created,
+                "model": model_id,
+                "choices": [{
+                    "index": 0,
+                    "delta": delta,
+                    "finish_reason": finish_reason
+                }]
+            });
+            let line = format!("data: {}\n\n", chunk);
+            tx.try_send(Ok(Bytes::from(line))).ok()
+        };
+
+        while let Some(Ok(bytes)) = stream.next().await {
+            let text = String::from_utf8_lossy(&bytes);
+            line_buf.push_str(&text);
+            while let Some(pos) = line_buf.find('\n') {
+                let line = line_buf[..pos].trim().to_string();
+                line_buf.drain(..=pos);
+                let Some(payload) = line.strip_prefix("data:") else {
+                    continue;
+                };
+                let payload = payload.trim();
+                if payload.is_empty() || payload == "[DONE]" {
+                    continue;
+                }
+                if let Ok(val) = serde_json::from_str::<Value>(payload) {
+                    if let Some(tok) = val.get("content").and_then(Value::as_str) {
+                        for ev in parser.feed(tok) {
+                            match ev {
+                                Ink2Event::Reasoning(r) => {
+                                    send_delta(&tx, json!({"reasoning_content": r}), Value::Null);
+                                }
+                                Ink2Event::Content(c) => {
+                                    send_delta(&tx, json!({"content": c}), Value::Null);
+                                }
+                                Ink2Event::ToolCall { name, arguments } => {
+                                    emitted_tool = true;
+                                    let idx = tool_idx;
+                                    tool_idx += 1;
+                                    send_delta(
+                                        &tx,
+                                        json!({
+                                            "tool_calls": [{
+                                                "index": idx,
+                                                "id": format!("call_{}", uuid::Uuid::new_v4().simple()),
+                                                "type": "function",
+                                                "function": { "name": name, "arguments": arguments }
+                                            }]
+                                        }),
+                                        Value::Null,
+                                    );
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+            if parser.is_done() {
+                break;
+            }
+        }
+
+        for ev in parser.finish() {
+            match ev {
+                Ink2Event::Reasoning(r) => {
+                    send_delta(&tx, json!({"reasoning_content": r}), Value::Null);
+                }
+                Ink2Event::Content(c) => {
+                    send_delta(&tx, json!({"content": c}), Value::Null);
+                }
+                Ink2Event::ToolCall { name, arguments } => {
+                    emitted_tool = true;
+                    let idx = tool_idx;
+                    tool_idx += 1;
+                    send_delta(
+                        &tx,
+                        json!({
+                            "tool_calls": [{
+                                "index": idx,
+                                "id": format!("call_{}", uuid::Uuid::new_v4().simple()),
+                                "type": "function",
+                                "function": { "name": name, "arguments": arguments }
+                            }]
+                        }),
+                        Value::Null,
+                    );
+                }
+            }
+        }
+
+        let finish = if emitted_tool { "tool_calls" } else { "stop" };
+        send_delta(&tx, json!({}), Value::String(finish.to_string()));
+        let _ = tx.send(Ok(Bytes::from("data: [DONE]\n\n"))).await;
+    });
+
+    Response::builder()
+        .status(StatusCode::OK)
+        .header("content-type", "text/event-stream")
+        .header("cache-control", "no-cache")
+        .body(Body::from_stream(ReceiverStream::new(rx)))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
+}
+
+// ── Cobalt <-> Cobalt Server Remote Management Endpoints ───────────────────
+
+async fn handle_cobalt_status(
+    State(state): State<Arc<AppState>>,
+    Extension(category): Extension<EngineCategory>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    state.supervisor.refresh_running_status();
+    let cfg = state.config.read().clone();
+    let backend = state.supervisor.state_for(category);
+    let engines = detect_engines(&cfg);
+    let metrics = sample_metrics();
+    let active_model_id = if backend.running {
+        backend.model_id.clone()
+    } else {
+        None
+    };
+    let active_supported_efforts = active_model_id
+        .as_deref()
+        .map(supported_efforts_for_model)
+        .unwrap_or_default();
+    let active_reasoning_effort = active_model_id
+        .as_deref()
+        .and_then(|id| cfg.models.get(id))
+        .and_then(|m| m.reasoning_effort.clone());
+    let active_supports_looping = active_model_id
+        .as_deref()
+        .map(supports_looping)
+        .unwrap_or(false);
+    let active_supported_loops = active_model_id
+        .as_deref()
+        .map(supported_loops_for_model)
+        .unwrap_or_default();
+    let active_loop_count = active_model_id.as_deref().and_then(|id| {
+        cfg.models
+            .get(id)
+            .and_then(|m| m.loop_count)
+            .or_else(|| default_loop_count_for_model(id))
+    });
+    let slot_json = |cat: EngineCategory| {
+        let s = state.supervisor.state_for(cat);
+        json!({
+            "category": cat.as_str(),
+            "public_port": public_port_for(&cfg, cat),
+            "backend_port": s.backend_port,
+            "pid": state.supervisor.pid_for(cat),
+            "running": s.running,
+            "engine": s.engine,
+            "model_id": s.model_id,
+            "model_file": s.model_file,
+            "ngram_storage": s.ngram_storage,
+            "is_inkling2": s.is_inkling2,
+            "last_error": s.last_error,
+        })
+    };
+    let port_engine = if backend.running {
+        backend.engine
+    } else {
+        default_engine_for_category(&cfg, category)
+    };
+    Json(json!({
+        "server": "cobalt-server",
+        "version": env!("CARGO_PKG_VERSION"),
+        "host": cfg.host,
+        "port": public_port_for(&cfg, category),
+        "category": category.as_str(),
+        "engine": port_engine,
+        "models_dir": cfg.models_dir,
+        "default_ngram_storage": cfg.default_ngram_storage,
+        "backend": backend,
+        "backends": {
+            "llm": slot_json(EngineCategory::Llm),
+            "stt": slot_json(EngineCategory::Stt),
+            "tts": slot_json(EngineCategory::Tts),
+        },
+        "running_count": state.supervisor.running_count(),
+        "engines": engines,
+        "metrics": metrics,
+        "reasoning_effort": active_reasoning_effort,
+        "supported_efforts": active_supported_efforts,
+        "supports_looping": active_supports_looping,
+        "loop_count": active_loop_count,
+        "supported_loops": active_supported_loops,
+    }))
+    .into_response()
+}
+
+async fn handle_cobalt_models(
+    State(state): State<Arc<AppState>>,
+    Extension(category): Extension<EngineCategory>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    let cfg = state.config.read().clone();
+    let slot = state.supervisor.state_for(category);
+    let active_model = if slot.running { slot.model_id } else { None };
+    let disc_engine = if slot.running {
+        slot.engine
+    } else {
+        default_engine_for_category(&cfg, category)
+    };
+    let disc_cfg = discovery_config_for_engine(&cfg, disc_engine);
+    let models = discover_models(&disc_cfg);
+    let running_id = |cat: EngineCategory| {
+        let s = state.supervisor.state_for(cat);
+        if s.running { s.model_id } else { None }
+    };
+    Json(json!({
+        "category": category.as_str(),
+        "active_model": active_model,
+        "active_models": {
+            "llm": running_id(EngineCategory::Llm),
+            "stt": running_id(EngineCategory::Stt),
+            "tts": running_id(EngineCategory::Tts),
+        },
+        "models_dir": disc_cfg.models_dir,
+        "models": models,
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct UpdateModelConfigRequest {
+    pub id: String,
+    pub model_file: Option<PathBuf>,
+    pub engram_table_file: Option<PathBuf>,
+    #[serde(default)]
+    pub clear_engram_table: bool,
+    pub ngram_storage: Option<NgramStorageMode>,
+    pub ctx_size: Option<u32>,
+    pub kv_cache_type: Option<KvCacheType>,
+    pub kv_offload_ram: Option<bool>,
+    pub n_gpu_layers: Option<String>,
+    pub engine: Option<EngineKind>,
+    pub reasoning_effort: Option<String>,
+    pub loop_count: Option<u32>,
+    pub threads: Option<u32>,
+    pub extra_args: Option<Vec<String>>,
+    pub add_args: Option<Vec<String>>,
+    pub remove_args: Option<Vec<String>>,
+    #[serde(default)]
+    pub clear_extra_args: bool,
+    pub lora_adapters: Option<Vec<PathBuf>>,
+    #[serde(default)]
+    pub clear_lora_adapters: bool,
+    #[serde(default)]
+    pub reload: bool,
+    #[serde(default)]
+    pub wait_healthy: bool,
+}
+
+async fn handle_cobalt_modelconfig(
+    State(state): State<Arc<AppState>>,
+    Extension(category): Extension<EngineCategory>,
+    headers: HeaderMap,
+    Json(req): Json<UpdateModelConfigRequest>,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+
+    let needs_engine_reload = req.model_file.is_some()
+        || req.clear_engram_table
+        || req.engram_table_file.is_some()
+        || req.ngram_storage.is_some()
+        || req.ctx_size.is_some()
+        || req.kv_cache_type.is_some()
+        || req.kv_offload_ram.is_some()
+        || req.n_gpu_layers.is_some()
+        || req.engine.is_some()
+        || req.loop_count.is_some()
+        || req.threads.is_some()
+        || req.extra_args.is_some()
+        || req.add_args.as_ref().is_some_and(|v| !v.is_empty())
+        || req.remove_args.as_ref().is_some_and(|v| !v.is_empty())
+        || req.clear_extra_args
+        || req.lora_adapters.is_some()
+        || req.clear_lora_adapters;
+
+    let updated_model = {
+        let mut cfg = state.config.write();
+        if let Some(t) = req.threads {
+            cfg.threads = t.max(1);
+        }
+        let mut entry = if let Some(existing) = cfg.models.get(&req.id) {
+            existing.clone()
+        } else {
+            let disc_eng = req
+                .engine
+                .unwrap_or_else(|| default_engine_for_category(&cfg, category));
+            let disc_cfg = discovery_config_for_engine(&cfg, disc_eng);
+            let discovered = discover_models(&disc_cfg);
+            if let Some(m) = discovered
+                .into_iter()
+                .find(|m| m.id == req.id || m.id.eq_ignore_ascii_case(&req.id))
+            {
+                m.config
+            } else {
+                return (
+                    StatusCode::NOT_FOUND,
+                    Json(json!({"error": format!("Model '{}' not found", req.id)})),
+                )
+                    .into_response();
+            }
+        };
+
+        if let Some(mf) = req.model_file {
+            entry.model_file = mf;
+        }
+        if req.clear_engram_table {
+            entry.engram_table_file = None;
+        } else if let Some(et) = req.engram_table_file {
+            entry.engram_table_file = Some(et);
+        }
+        if let Some(ns) = req.ngram_storage {
+            entry.ngram_storage = ns;
+        }
+        if let Some(ctx) = req.ctx_size {
+            entry.ctx_size = ctx.max(512);
+        }
+        if let Some(kv) = req.kv_cache_type {
+            entry.kv_cache_type = Some(kv);
+        }
+        if let Some(offload) = req.kv_offload_ram {
+            entry.kv_offload_ram = offload;
+        }
+        if let Some(ngl) = req.n_gpu_layers {
+            entry.n_gpu_layers = ngl;
+        }
+        if let Some(eng) = req.engine {
+            entry.engine = Some(eng);
+        }
+        if let Some(effort) = req.reasoning_effort {
+            let trimmed = effort.trim();
+            if trimmed.is_empty() || trimmed.eq_ignore_ascii_case("default") {
+                entry.reasoning_effort = None;
+            } else {
+                entry.reasoning_effort = Some(normalize_effort_for_model(&req.id, trimmed));
+            }
+        }
+        if let Some(loops) = req.loop_count {
+            if loops == 0 {
+                entry.loop_count = None;
+            } else {
+                entry.loop_count = Some(loops.clamp(1, 8));
+            }
+        }
+        if req.clear_extra_args {
+            entry.extra_args.clear();
+        }
+        if let Some(args) = req.extra_args {
+            entry.extra_args = args;
+        }
+        if let Some(rem) = req.remove_args {
+            for r in rem {
+                entry.extra_args.retain(|a| a != &r);
+            }
+        }
+        if let Some(add) = req.add_args {
+            entry.extra_args.extend(add);
+        }
+        if req.clear_lora_adapters {
+            entry.lora_adapters.clear();
+        }
+        if let Some(loras) = req.lora_adapters {
+            entry.lora_adapters = loras;
+        }
+        entry.confirmed = true;
+
+        cfg.models.insert(entry.id.clone(), entry.clone());
+        let _ = cfg.save();
+        entry
+    };
+
+    let target_cat = {
+        let cfg_eng = state.config.read().engine;
+        updated_model.engine.unwrap_or(cfg_eng).category()
+    };
+    let slot_state = state.supervisor.state_for(target_cat);
+    let should_reload = req.reload
+        || (needs_engine_reload && slot_state.model_id.as_deref() == Some(updated_model.id.as_str()));
+
+    let mut reload_error: Option<String> = None;
+    let mut reloaded = false;
+    if should_reload && (slot_state.running || req.reload) {
+        let cfg = state.config.read().clone();
+        if let Err(e) = state.supervisor.start_model(&cfg, &updated_model).await {
+            reload_error = Some(e.to_string());
+        } else if req.wait_healthy {
+            if let Err(e) = state.supervisor.wait_until_healthy_for(target_cat, 120).await {
+                reload_error = Some(e.to_string());
+            } else {
+                reloaded = true;
+            }
+        } else {
+            reloaded = true;
+        }
+    }
+
+    Json(json!({
+        "saved": true,
+        "threads": state.config.read().threads,
+        "model": updated_model,
+        "reloaded": reloaded,
+        "reload_error": reload_error,
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+pub struct SwitchModelRequest {
+    pub id: String,
+    pub engine: Option<EngineKind>,
+    #[serde(default)]
+    pub wait_healthy: bool,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct ErrorsQuery {
+    limit: Option<usize>,
+}
+
+async fn handle_cobalt_errors(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<ErrorsQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    let limit = q.limit.unwrap_or(200).clamp(1, 1000);
+    let errors = crate::logger::read_recent_errors(limit);
+    Json(json!({
+        "log_path": crate::logger::error_log_path().display().to_string(),
+        "retention_days": crate::logger::ERROR_RETENTION_SECS / 86_400,
+        "count": errors.len(),
+        "errors": errors,
+    }))
+    .into_response()
+}
+
+async fn handle_cobalt_switch(
+    State(state): State<Arc<AppState>>,
+    Extension(category): Extension<EngineCategory>,
+    headers: HeaderMap,
+    Json(req): Json<SwitchModelRequest>,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+
+    let (launch_cfg, model_cfg, target_cat) = {
+        let mut cfg = state.config.write();
+        let target_engine = req
+            .engine
+            .or_else(|| cfg.models.get(&req.id).and_then(|m| m.engine))
+            .unwrap_or_else(|| default_engine_for_category(&cfg, category));
+        let target_cat = target_engine.category();
+        let disc_cfg = discovery_config_for_engine(&cfg, target_engine);
+        let discovered = discover_models(&disc_cfg);
+        let (mut model_cfg, size_bytes) = if let Some(found) = discovered
+            .into_iter()
+            .find(|m| m.id == req.id || m.id.eq_ignore_ascii_case(&req.id))
+        {
+            (found.config, Some(found.size_bytes))
+        } else if let Some(saved) = cfg.models.get(&req.id).filter(|m| m.model_file.exists()).cloned() {
+            (saved, None)
+        } else {
+            return (
+                StatusCode::NOT_FOUND,
+                Json(json!({"error": format!("Model '{}' not found for engine '{}'", req.id, target_engine.as_str())})),
+            )
+                .into_response();
+        };
+        model_cfg.engine = Some(target_engine);
+
+        // Recalibrate context size for LLM models using the saved VRAM + RAM budget.
+        if target_engine.is_llm() {
+            let metrics = sample_metrics();
+            let target_vram = cfg.target_vram_mib.or_else(|| {
+                let prev_id = cfg.active_model.as_deref()?;
+                let prev_ctx = cfg
+                    .models
+                    .get(prev_id)
+                    .map(|m| m.ctx_size)
+                    .unwrap_or(cfg.ctx_size);
+                let prev_est =
+                    crate::memdb::estimate_context_memory(prev_ctx, Some(prev_id), None, &metrics);
+                Some(prev_est.vram_total_est_mib)
+            });
+            if let Some(vram_budget) = target_vram {
+                let ram_budget = cfg.target_ram_offload_mib;
+                let (new_ctx, new_ram_offload) = crate::memdb::recalibrate_ctx_for_budget(
+                    &model_cfg.id,
+                    size_bytes,
+                    vram_budget,
+                    ram_budget,
+                    &metrics,
+                );
+                model_cfg.ctx_size = new_ctx;
+                model_cfg.kv_offload_ram = new_ram_offload;
+                state.supervisor.push_log(format!(
+                    "[cobalt-server] Recalibrated '{}' ctx_size={} (ram_offload={}) for budget {} MiB VRAM + {} MiB RAM",
+                    model_cfg.id, new_ctx, new_ram_offload, vram_budget, ram_budget
+                ));
+            }
+        }
+
+        if cfg.engine.category() == target_cat {
+            cfg.engine = target_engine;
+            cfg.active_model = Some(model_cfg.id.clone());
+        }
+        cfg.models.insert(model_cfg.id.clone(), model_cfg.clone());
+        let _ = cfg.save();
+        (disc_cfg, model_cfg, target_cat)
+    };
+
+    if let Err(e) = state.supervisor.start_model(&launch_cfg, &model_cfg).await {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({"error": e.to_string()})),
+        )
+            .into_response();
+    }
+
+    if req.wait_healthy {
+        if let Err(e) = state.supervisor.wait_until_healthy_for(target_cat, 120).await {
+            return (
+                StatusCode::GATEWAY_TIMEOUT,
+                Json(json!({"error": e.to_string()})),
+            )
+                .into_response();
+        }
+    }
+
+    let pub_port = public_port_for(&launch_cfg, target_cat);
+    Json(json!({
+        "switched": true,
+        "category": target_cat.as_str(),
+        "port": pub_port,
+        "backend_port": target_cat.internal_backend_port(),
+        "pid": state.supervisor.pid_for(target_cat),
+        "model": model_cfg,
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct StopRequest {
+    category: Option<String>,
+}
+
+async fn handle_cobalt_stop(
+    State(state): State<Arc<AppState>>,
+    Extension(category): Extension<EngineCategory>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    let req: StopRequest = if body.is_empty() {
+        StopRequest::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+    if let Some(ref cat_str) = req.category {
+        if cat_str.trim().eq_ignore_ascii_case("all") {
+            state.supervisor.stop_all().await;
+            return Json(json!({ "stopped": true, "category": "ALL" })).into_response();
+        }
+        if let Some(cat) = EngineCategory::from_str_loose(cat_str) {
+            state.supervisor.stop_category(cat).await;
+            return Json(json!({ "stopped": true, "category": cat.as_str() })).into_response();
+        }
+    }
+    state.supervisor.stop_category(category).await;
+    Json(json!({ "stopped": true, "category": category.as_str() })).into_response()
+}
+
+#[derive(Debug, Serialize)]
+struct LogsResponse {
+    logs: Vec<String>,
+}
+
+#[derive(Debug, Default, Deserialize)]
+struct LogsQuery {
+    lines: Option<usize>,
+}
+
+async fn handle_cobalt_logs(
+    State(state): State<Arc<AppState>>,
+    Query(q): Query<LogsQuery>,
+    headers: HeaderMap,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    let n = q.lines.unwrap_or(100).clamp(1, 500);
+    Json(LogsResponse {
+        logs: state.supervisor.recent_logs(n),
+    })
+    .into_response()
+}
+
+/// Proxy multipart/audio transcription requests to whisper.cpp (`/inference`) or audio.cpp (`/v1/audio/transcriptions`).
+async fn handle_audio_transcriptions(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    let (running, active_engine) = {
+        let st = state.supervisor.state_for(EngineCategory::Stt);
+        (st.running, st.engine)
+    };
+    let (url, target_label) = if running {
+        let endpoint = if active_engine == EngineKind::AudioCpp {
+            "/v1/audio/transcriptions"
+        } else {
+            "/inference"
+        };
+        (
+            format!(
+                "{}{}",
+                state.supervisor.backend_base_url_for(EngineCategory::Stt),
+                endpoint
+            ),
+            active_engine.as_str(),
+        )
+    } else if crate::addons::is_whisper_addon_running() {
+        (
+            format!(
+                "http://127.0.0.1:{}/inference",
+                crate::addons::WHISPER_ADDON_INTERNAL_PORT
+            ),
+            "whisper-addon",
+        )
+    } else {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "No STT engine is currently running on Cobalt Server (:8081). Start STT or run `cobalt-server -a whisper -start`."})),
+        )
+            .into_response();
+    };
+    let _ = target_label;
+    let mut req = state.http_client.post(&url).body(body);
+    if let Some(ct) = headers.get("content-type").and_then(|v| v.to_str().ok()) {
+        req = req.header("content-type", ct);
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let ct = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("application/json")
+                .to_string();
+            let bytes = resp.bytes().await.unwrap_or_default();
+            (status, [("content-type", ct)], bytes).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": format!("STT proxy error: {}", e)})),
+        )
+            .into_response(),
+    }
+}
+
+/// OpenAI-compatible `/v1/audio/speech` -> audio.cpp, Higgs Audio v2 (full flags), or XTTS (`/tts_to_audio/`).
+async fn handle_audio_speech(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(mut body): Json<Value>,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    let (running, active_engine, active_model_id) = {
+        let st = state.supervisor.state_for(EngineCategory::Tts);
+        (st.running, st.engine, st.model_id)
+    };
+    if !running {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "No TTS engine is currently running on Cobalt Server (:8082)"})),
+        )
+            .into_response();
+    }
+
+    if active_engine == EngineKind::Higgs || active_engine == EngineKind::AudioCpp {
+        if active_engine == EngineKind::AudioCpp {
+            if let Some(obj) = body.as_object_mut() {
+                let model_id_str = active_model_id.clone().unwrap_or_default();
+                if !model_id_str.is_empty() {
+                    let missing_model = obj
+                        .get("model")
+                        .and_then(|v| v.as_str())
+                        .map(|s| s.trim().is_empty())
+                        .unwrap_or(true);
+                    if missing_model {
+                        obj.insert("model".to_string(), json!(model_id_str));
+                    }
+                }
+                // Strip Higgs-only parameters that audio.cpp does not use.
+                obj.remove("ras_win_len");
+                obj.remove("scene_description");
+
+                let mid_lower = model_id_str.to_ascii_lowercase();
+                let is_qwen3 = mid_lower.contains("qwen3");
+                let is_qwen3_custom = is_qwen3
+                    && (mid_lower.contains("customvoice")
+                        || mid_lower.contains("custom_voice")
+                        || mid_lower.contains("custom-voice"));
+                let is_pocket = mid_lower.contains("pocket");
+
+                // Normalize ISO language codes for Qwen3-TTS (expects full language names or Auto).
+                if is_qwen3 {
+                    if let Some(lang) = obj.get("language").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase()) {
+                        let mapped = match lang.as_str() {
+                            "auto" => "Auto",
+                            "en" | "en-us" | "en-gb" => "english",
+                            "zh" | "zh-cn" | "zh-tw" => "chinese",
+                            "de" => "german",
+                            "ko" => "korean",
+                            "es" => "spanish",
+                            "fr" => "french",
+                            "ja" => "japanese",
+                            "it" => "italian",
+                            "pt" => "portuguese",
+                            "ru" => "russian",
+                            other => other,
+                        };
+                        let mapped_owned = mapped.to_string();
+                        obj.insert("language".to_string(), json!(mapped_owned));
+                    }
+                }
+
+                // Resolve voice for audio.cpp (handle "random"/"none"/missing, CustomVoice built-ins, and sidecar .txt reference_text).
+                const QWEN3_SPEAKERS: &[&str] = &[
+                    "ryan", "vivian", "serena", "aiden", "dylan", "eric", "ono_anna", "sohee", "uncle_fu",
+                ];
+                let raw_voice = obj
+                    .get("voice")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .trim()
+                    .to_string();
+                let raw_lower = raw_voice.to_ascii_lowercase();
+                let is_placeholder = raw_lower.is_empty() || raw_lower == "none" || raw_lower == "random";
+                let nanos = std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .map(|d| d.subsec_nanos() as usize)
+                    .unwrap_or(0);
+
+                let voices_dir = crate::config::home_dir().join("cobalt-server/voices");
+                let list_dir_wavs = || -> Vec<String> {
+                    let mut out = Vec::new();
+                    if let Ok(rd) = std::fs::read_dir(&voices_dir) {
+                        for e in rd.flatten() {
+                            let p = e.path();
+                            if p.extension()
+                                .and_then(|x| x.to_str())
+                                .map(|x| x.eq_ignore_ascii_case("wav"))
+                                .unwrap_or(false)
+                            {
+                                if let Some(stem) = p.file_stem().and_then(|x| x.to_str()) {
+                                    out.push(stem.to_string());
+                                }
+                            }
+                        }
+                    }
+                    out.sort();
+                    out
+                };
+
+                let resolved_voice: Option<String> = if is_qwen3_custom {
+                    if is_placeholder || !QWEN3_SPEAKERS.iter().any(|s| *s == raw_lower) {
+                        let pick = if raw_lower == "random" {
+                            QWEN3_SPEAKERS[nanos % QWEN3_SPEAKERS.len()]
+                        } else {
+                            "ryan"
+                        };
+                        Some(pick.to_string())
+                    } else {
+                        Some(raw_lower)
+                    }
+                } else if is_placeholder {
+                    let wavs = list_dir_wavs();
+                    if !wavs.is_empty() {
+                        if raw_lower == "random" {
+                            Some(wavs[nanos % wavs.len()].clone())
+                        } else if wavs.iter().any(|w| w == "belinda") {
+                            Some("belinda".to_string())
+                        } else {
+                            Some(wavs[0].clone())
+                        }
+                    } else if is_pocket {
+                        Some("alba".to_string())
+                    } else {
+                        None
+                    }
+                } else {
+                    Some(raw_voice.clone())
+                };
+
+                if let Some(v) = resolved_voice {
+                    obj.insert("voice".to_string(), json!(v.clone()));
+                    // Auto-attach matching `<voice>.txt` as `reference_text` when cloning from voices_dir
+                    // (required by Qwen3-TTS Base ICL voice cloning).
+                    let has_ref_text = obj
+                        .get("reference_text")
+                        .and_then(|x| x.as_str())
+                        .map(|s| !s.trim().is_empty())
+                        .unwrap_or(false);
+                    if !has_ref_text && !is_qwen3_custom {
+                        let txt_path = voices_dir.join(format!("{}.txt", v));
+                        if let Ok(txt) = std::fs::read_to_string(&txt_path) {
+                            let trimmed = txt.trim();
+                            if !trimmed.is_empty() {
+                                obj.insert("reference_text".to_string(), json!(trimmed));
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        let engine_label = if active_engine == EngineKind::AudioCpp {
+            "audio.cpp"
+        } else {
+            "Higgs Audio v2"
+        };
+        let resolved_voice_hdr = body
+            .get("voice")
+            .and_then(|v| v.as_str())
+            .unwrap_or("")
+            .to_string();
+        let url = format!(
+            "{}/v1/audio/speech",
+            state.supervisor.backend_base_url_for(EngineCategory::Tts)
+        );
+        let send_speech = |payload: &Value| state.http_client.post(&url).json(payload).send();
+        let first_res = send_speech(&body).await;
+        let resp = match first_res {
+            Ok(r) => r,
+            Err(e) => {
+                crate::logger::record_error(
+                    "proxy/audio_speech",
+                    "ERROR",
+                    Some(active_engine.as_str()),
+                    active_model_id.as_deref(),
+                    Some(502),
+                    &format!("{} proxy error: {}", engine_label, e),
+                    None,
+                );
+                return (
+                    StatusCode::BAD_GATEWAY,
+                    Json(json!({"error": format!("{} proxy error: {}", engine_label, e)})),
+                )
+                    .into_response();
+            }
+        };
+
+        let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+        let ct = resp
+            .headers()
+            .get("content-type")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("audio/wav")
+            .to_string();
+        let voice_hdr = resp
+            .headers()
+            .get("x-higgs-voice")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+        let dur_hdr = resp
+            .headers()
+            .get("x-higgs-duration-sec")
+            .and_then(|v| v.to_str().ok())
+            .unwrap_or("")
+            .to_string();
+
+        // Stream SSE responses through without buffering for external streaming clients.
+        if status.is_success() && ct.to_ascii_lowercase().contains("text/event-stream") {
+            let mut out_headers = HeaderMap::new();
+            if let Ok(v) = ct.parse() {
+                out_headers.insert("content-type", v);
+            }
+            if !resolved_voice_hdr.is_empty() {
+                if let Ok(v) = resolved_voice_hdr.parse() {
+                    out_headers.insert("x-cobalt-voice", v);
+                }
+            }
+            let stream = resp.bytes_stream().map(|res| {
+                res.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
+            });
+            return (status, out_headers, Body::from_stream(stream)).into_response();
+        }
+
+        let mut bytes = resp.bytes().await.unwrap_or_default();
+        let mut final_status = status;
+        let mut final_ct = ct;
+
+        // If an offline-only audio.cpp model rejected stream=true, retry once with stream=false.
+        if active_engine == EngineKind::AudioCpp
+            && !final_status.is_success()
+            && body.get("stream").and_then(|v| v.as_bool()) == Some(true)
+        {
+            let err_s = String::from_utf8_lossy(&bytes);
+            if err_s.contains("mode=streaming") {
+                crate::logger::record_error(
+                    "proxy/audio_speech",
+                    "WARN",
+                    Some(active_engine.as_str()),
+                    active_model_id.as_deref(),
+                    Some(final_status.as_u16()),
+                    "Model does not support mode=streaming; retrying with stream=false",
+                    Some(&err_s),
+                );
+                let mut retry_body = body.clone();
+                if let Some(obj) = retry_body.as_object_mut() {
+                    obj.insert("stream".to_string(), json!(false));
+                }
+                if let Ok(r2) = send_speech(&retry_body).await {
+                    final_status = StatusCode::from_u16(r2.status().as_u16()).unwrap_or(StatusCode::OK);
+                    final_ct = r2
+                        .headers()
+                        .get("content-type")
+                        .and_then(|v| v.to_str().ok())
+                        .unwrap_or("audio/wav")
+                        .to_string();
+                    bytes = r2.bytes().await.unwrap_or_default();
+                }
+            }
+        }
+
+        if !final_status.is_success() {
+            let err_s = String::from_utf8_lossy(&bytes);
+            crate::logger::record_error(
+                "proxy/audio_speech",
+                "ERROR",
+                Some(active_engine.as_str()),
+                active_model_id.as_deref(),
+                Some(final_status.as_u16()),
+                &format!("{} returned HTTP {}", engine_label, final_status.as_u16()),
+                Some(&err_s),
+            );
+        }
+
+        let mut out_headers = HeaderMap::new();
+        if let Ok(v) = final_ct.parse() {
+            out_headers.insert("content-type", v);
+        }
+        if !voice_hdr.is_empty() {
+            if let Ok(v) = voice_hdr.parse() {
+                out_headers.insert("x-higgs-voice", v);
+            }
+        }
+        if !resolved_voice_hdr.is_empty() {
+            if let Ok(v) = resolved_voice_hdr.parse() {
+                out_headers.insert("x-cobalt-voice", v);
+            }
+        }
+        if !dur_hdr.is_empty() {
+            if let Ok(v) = dur_hdr.parse() {
+                out_headers.insert("x-higgs-duration-sec", v);
+            }
+        }
+        return (final_status, out_headers, bytes).into_response();
+    }
+
+    let text = body
+        .get("input")
+        .or_else(|| body.get("text"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("");
+    let speaker = body
+        .get("voice")
+        .or_else(|| body.get("speaker_wav"))
+        .and_then(|v| v.as_str())
+        .unwrap_or("default");
+    let language = body
+        .get("language")
+        .and_then(|v| v.as_str())
+        .unwrap_or("en");
+    let xtts_payload = json!({
+        "text": text,
+        "speaker_wav": speaker,
+        "language": language,
+    });
+    let url = format!(
+        "{}/tts_to_audio/",
+        state.supervisor.backend_base_url_for(EngineCategory::Tts)
+    );
+    match state.http_client.post(&url).json(&xtts_payload).send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let ct = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("audio/wav")
+                .to_string();
+            let bytes = resp.bytes().await.unwrap_or_default();
+            (status, [("content-type", ct)], bytes).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": format!("XTTS proxy error: {}", e)})),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_audio_voices_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    if state.supervisor.state_for(EngineCategory::Tts).running {
+        let url = format!(
+            "{}/v1/audio/voices",
+            state.supervisor.backend_base_url_for(EngineCategory::Tts)
+        );
+        if let Ok(resp) = state.http_client.get(&url).send().await {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let body = resp.bytes().await.unwrap_or_default();
+            return (status, [("content-type", "application/json")], body).into_response();
+        }
+    }
+    // Fallback: scan ~/cobalt-server/voices locally even when idle
+    let voices_dir = crate::config::home_dir().join("cobalt-server/voices");
+    let mut list = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&voices_dir) {
+        for entry in rd.flatten() {
+            let p = entry.path();
+            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            if matches!(ext.as_str(), "wav" | "mp3" | "flac" | "ogg") {
+                if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
+                    list.push(json!({ "name": stem, "path": p.display().to_string() }));
+                }
+            }
+        }
+    }
+    Json(json!({ "voices_dir": voices_dir.display().to_string(), "presets": ["random", "none"], "voices": list })).into_response()
+}
+
+async fn handle_audio_voices_post(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    let url = format!(
+        "{}/v1/audio/voices",
+        state.supervisor.backend_base_url_for(EngineCategory::Tts)
+    );
+    let mut req = state.http_client.post(&url).body(body);
+    if let Some(ct) = headers.get("content-type").and_then(|v| v.to_str().ok()) {
+        req = req.header("content-type", ct);
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let bytes = resp.bytes().await.unwrap_or_default();
+            (status, [("content-type", "application/json")], bytes).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": format!("Voice upload proxy error: {}", e)})),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_audio_voices_delete(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    AxumPath(name): AxumPath<String>,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    let url = format!(
+        "{}/v1/audio/voices/{}",
+        state.supervisor.backend_base_url_for(EngineCategory::Tts),
+        name
+    );
+    match state.http_client.delete(&url).send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let bytes = resp.bytes().await.unwrap_or_default();
+            (status, [("content-type", "application/json")], bytes).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": format!("Voice delete proxy error: {}", e)})),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_audio_settings(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    let url = format!(
+        "{}/v1/audio/settings",
+        state.supervisor.backend_base_url_for(EngineCategory::Tts)
+    );
+    match state.http_client.get(&url).send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let bytes = resp.bytes().await.unwrap_or_default();
+            (status, [("content-type", "application/json")], bytes).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": format!("Settings proxy error: {}", e)})),
+        )
+            .into_response(),
+    }
+}
+
+/// Direct pass-through to XTTS `/tts_to_audio/`.
+async fn handle_xtts_passthrough(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+    }
+    if !state.supervisor.state_for(EngineCategory::Tts).running {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({"error": "No TTS engine is currently running on Cobalt Server (:8082)"})),
+        )
+            .into_response();
+    }
+    let url = format!(
+        "{}/tts_to_audio/",
+        state.supervisor.backend_base_url_for(EngineCategory::Tts)
+    );
+    let mut req = state.http_client.post(&url).body(body);
+    if let Some(ct) = headers.get("content-type").and_then(|v| v.to_str().ok()) {
+        req = req.header("content-type", ct);
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let ct = resp
+                .headers()
+                .get("content-type")
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or("audio/wav")
+                .to_string();
+            let bytes = resp.bytes().await.unwrap_or_default();
+            (status, [("content-type", ct)], bytes).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({"error": format!("XTTS proxy error: {}", e)})),
+        )
+            .into_response(),
+    }
+}

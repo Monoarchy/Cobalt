@@ -1,0 +1,17 @@
+{
+  "schema": "cobalt-addons-index/v1",
+  "repo": "Monoarchy/Cobalt",
+  "path": "cobalt-addons",
+  "cobalt_version": "0.1",
+  "addons": [
+    {
+      "id": "whisper",
+      "name": "Whisper Always-On STT",
+      "version": "0.1.0",
+      "category": "stt",
+      "default_port": 8081,
+      "manifest_path": "whisper/addon.json",
+      "description": "Always-on whisper.cpp background service on port 8081 for local and LAN devices (/v1/audio/transcriptions & /inference)."
+    }
+  ]
+}

@@ -1,0 +1,9 @@
+# Reference sweep that found the shipped 2x Tesla P100 (sm_60) PXA defaults.
+# Inkling-2 Mini winner : 1 GPU, -b 4096 -ub 2048 -fa on   (317 pp / 28.6 tg)
+# Qwen4-35B-A3B winner  : -b 4096 -ub 4096 -ts 0.45,0.55, q8 KV, FA on (582 pp2k / 87.5 tg)
+-b 4096 -ub 2048 -fa on -sm none -mg 0
+-b 4096 -ub 2048 -fa off -sm none -mg 0
+-b 4096 -ub 2048 -fa on -sm layer
+-b 4096 -ub 256 -fa on -ts 0.45,0.55 @kv=q8
+-b 4096 -ub 4096 -fa on -ts 0.45,0.55 @kv=q8
+-b 4096 -ub 4096 -fa on -ts 0.5,0.5 @kv=q8

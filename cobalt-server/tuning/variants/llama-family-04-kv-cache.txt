@@ -1,0 +1,5 @@
+# Group 4 — KV cache precision / offload. Re-run at the context you will actually ship (@ctx=).
+-fa on -b 4096 -ub 2048 @kv=fp16
+-fa on -b 4096 -ub 2048 @kv=q8
+-fa on -b 4096 -ub 2048 @kv=q4
+-fa on -b 4096 -ub 2048 @kv=q8 @kv-offload=true

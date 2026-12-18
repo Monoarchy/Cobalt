@@ -1,0 +1,49 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="200" height="200" shape-rendering="crispEdges">
+  <rect width="10" height="10" rx="2" fill="#1a1a1a"/>
+  <!-- Outer rounded square ring in Cobalt Blue (#3B82F6) -->
+  <rect x="2" y="0" width="6" height="1" fill="#3B82F6"/>
+  <rect x="1" y="1" width="8" height="1" fill="#3B82F6"/>
+  <rect x="1" y="2" width="1" height="6" fill="#3B82F6"/>
+  <rect x="8" y="2" width="1" height="6" fill="#3B82F6"/>
+  <rect x="1" y="8" width="8" height="1" fill="#3B82F6"/>
+  <rect x="2" y="9" width="6" height="1" fill="#3B82F6"/>
+  <!-- Center 2x2 cream square -->
+  <rect x="4" y="4" width="2" height="2" fill="#F0E6D2"/>
+
+  <!-- 5-frame clockwise spin of the 4 two-pixel cream bars -->
+  <g opacity="1">
+    <animate attributeName="opacity" values="1;0;0;0;0" keyTimes="0;0.2;0.4;0.6;0.8" dur="0.75s" calcMode="discrete" repeatCount="indefinite"/>
+    <rect x="4" y="2" width="2" height="1" fill="#F0E6D2"/>
+    <rect x="7" y="4" width="1" height="2" fill="#F0E6D2"/>
+    <rect x="4" y="7" width="2" height="1" fill="#F0E6D2"/>
+    <rect x="2" y="4" width="1" height="2" fill="#F0E6D2"/>
+  </g>
+  <g opacity="0">
+    <animate attributeName="opacity" values="0;1;0;0;0" keyTimes="0;0.2;0.4;0.6;0.8" dur="0.75s" calcMode="discrete" repeatCount="indefinite"/>
+    <rect x="5" y="2" width="2" height="1" fill="#F0E6D2"/>
+    <rect x="7" y="5" width="1" height="2" fill="#F0E6D2"/>
+    <rect x="3" y="7" width="2" height="1" fill="#F0E6D2"/>
+    <rect x="2" y="3" width="1" height="2" fill="#F0E6D2"/>
+  </g>
+  <g opacity="0">
+    <animate attributeName="opacity" values="0;0;1;0;0" keyTimes="0;0.2;0.4;0.6;0.8" dur="0.75s" calcMode="discrete" repeatCount="indefinite"/>
+    <rect x="6" y="2" width="2" height="1" fill="#F0E6D2"/>
+    <rect x="7" y="6" width="1" height="2" fill="#F0E6D2"/>
+    <rect x="2" y="7" width="2" height="1" fill="#F0E6D2"/>
+    <rect x="2" y="2" width="1" height="2" fill="#F0E6D2"/>
+  </g>
+  <g opacity="0">
+    <animate attributeName="opacity" values="0;0;0;1;0" keyTimes="0;0.2;0.4;0.6;0.8" dur="0.75s" calcMode="discrete" repeatCount="indefinite"/>
+    <rect x="7" y="2" width="1" height="2" fill="#F0E6D2"/>
+    <rect x="6" y="7" width="2" height="1" fill="#F0E6D2"/>
+    <rect x="2" y="6" width="1" height="2" fill="#F0E6D2"/>
+    <rect x="2" y="2" width="2" height="1" fill="#F0E6D2"/>
+  </g>
+  <g opacity="0">
+    <animate attributeName="opacity" values="0;0;0;0;1" keyTimes="0;0.2;0.4;0.6;0.8" dur="0.75s" calcMode="discrete" repeatCount="indefinite"/>
+    <rect x="7" y="3" width="1" height="2" fill="#F0E6D2"/>
+    <rect x="5" y="7" width="2" height="1" fill="#F0E6D2"/>
+    <rect x="2" y="5" width="1" height="2" fill="#F0E6D2"/>
+    <rect x="3" y="2" width="2" height="1" fill="#F0E6D2"/>
+  </g>
+</svg>

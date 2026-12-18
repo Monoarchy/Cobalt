@@ -1,0 +1,17 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10" width="256" height="256" shape-rendering="crispEdges">
+  <rect width="10" height="10" rx="2" fill="#1a1a1a"/>
+  <!-- Outer rounded square ring in Cobalt Blue (#3B82F6) -->
+  <rect x="2" y="0" width="6" height="1" fill="#3B82F6"/>
+  <rect x="1" y="1" width="8" height="1" fill="#3B82F6"/>
+  <rect x="1" y="2" width="1" height="6" fill="#3B82F6"/>
+  <rect x="8" y="2" width="1" height="6" fill="#3B82F6"/>
+  <rect x="1" y="8" width="8" height="1" fill="#3B82F6"/>
+  <rect x="2" y="9" width="6" height="1" fill="#3B82F6"/>
+  <!-- Center 2x2 cream square -->
+  <rect x="4" y="4" width="2" height="2" fill="#F0E6D2"/>
+  <!-- Static 4 two-pixel cream bars -->
+  <rect x="4" y="2" width="2" height="1" fill="#F0E6D2"/>
+  <rect x="7" y="4" width="1" height="2" fill="#F0E6D2"/>
+  <rect x="4" y="7" width="2" height="1" fill="#F0E6D2"/>
+  <rect x="2" y="4" width="1" height="2" fill="#F0E6D2"/>
+</svg>

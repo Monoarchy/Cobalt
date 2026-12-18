@@ -1,0 +1,12 @@
+[Unit]
+Description=Cobalt 0.1 Addon — Whisper Always-On STT (:8081)
+After=network-online.target
+
+[Service]
+Type=simple
+ExecStart=%h/.local/bin/cobalt-server --addon-daemon whisper
+Restart=on-failure
+RestartSec=3
+
+[Install]
+WantedBy=default.target

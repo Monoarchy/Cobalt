@@ -1,0 +1,44 @@
+[package]
+name = "cobalt-server"
+version = "0.1.0"
+edition = "2021"
+description = "Cobalt Server — Local AI inference orchestrator, OpenAI proxy, TUI, WebApp, and GUI"
+
+[features]
+default = []
+gui = ["dep:tao", "dep:wry", "dep:muda"]
+
+[[bin]]
+name = "cobalt-server"
+path = "src/main.rs"
+
+[dependencies]
+anyhow = "1"
+axum = { version = "0.8", features = ["ws"] }
+axum-server = { version = "0.7", features = ["tls-rustls"] }
+bytes = "1"
+clap = { version = "4", features = ["derive"] }
+crossterm = "0.28"
+dirs = "5"
+futures-util = "0.3"
+parking_lot = "0.12"
+ratatui = "0.29"
+rcgen = "0.13"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream", "rustls-tls"] }
+rusqlite = { version = "0.32", features = ["bundled"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+symphonia = { version = "0.5", default-features = false, features = ["mp3"] }
+tokio = { version = "1", features = ["full"] }
+tokio-stream = "0.1"
+toml = "0.8"
+tower-http = { version = "0.6", features = ["cors"] }
+tracing = "0.1"
+tracing-subscriber = { version = "0.3", features = ["env-filter"] }
+tao = { version = "0.38", optional = true }
+uuid = { version = "1", features = ["v4"] }
+wry = { version = "0.58", optional = true }
+
+[target.'cfg(target_os = "macos")'.dependencies]
+muda = { version = "0.22", optional = true }

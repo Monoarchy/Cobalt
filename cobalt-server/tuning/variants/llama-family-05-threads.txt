@@ -1,0 +1,6 @@
+# Group 5 — CPU threads (matters for hybrid / CPU-offloaded models; fully offloaded models usually prefer few).
+# Replace the numbers with your physical core count, half of it, and 1.
+-fa on -b 4096 -ub 2048 @threads=1
+-fa on -b 4096 -ub 2048 @threads=4
+-fa on -b 4096 -ub 2048 @threads=8
+-fa on -b 4096 -ub 2048 @threads=14

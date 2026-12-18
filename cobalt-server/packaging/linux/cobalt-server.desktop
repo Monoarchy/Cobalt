@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Cobalt Server
+GenericName=Local AI Inference Server
+Comment=Local AI inference orchestrator, OpenAI proxy, and dashboard
+Exec=cobalt-server --gui
+Icon=cobalt-server
+Terminal=false
+Categories=Development;Utility;Network;
+StartupNotify=true
+StartupWMClass=cobalt-server

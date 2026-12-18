@@ -1,0 +1,9 @@
+# Group 1 — GPU placement (llama.cpp family: pxa, llama, ik_llama, scream, llama-vulkan, llama-rocm)
+# Usage: cobalt-server ctl sweep <model> --variants-file tuning/variants/llama-family-01-gpu-placement.txt --objective balanced --out sweep.jsonl
+# Single-GPU variants only make sense if the model + KV fit on one card.
+@ngl=999
+@ngl=999 -sm none -mg 0
+@ngl=999 -sm layer
+@ngl=999 -sm row
+@ngl=999 -sm layer -ts 0.45,0.55
+@ngl=999 -sm layer -ts 0.55,0.45

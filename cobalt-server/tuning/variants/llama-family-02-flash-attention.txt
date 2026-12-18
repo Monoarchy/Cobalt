@@ -1,0 +1,3 @@
+# Group 2 — Flash attention. Prepend your current group-1 winner to every line.
+-fa on
+-fa off
