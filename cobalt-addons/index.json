@@ -10,8 +10,19 @@
       "version": "0.1.0",
       "category": "stt",
       "default_port": 8081,
+      "dependencies": [],
       "manifest_path": "whisper/addon.json",
       "description": "Always-on whisper.cpp background service on port 8081 for local and LAN devices (/v1/audio/transcriptions & /inference)."
+    },
+    {
+      "id": "webchat",
+      "name": "Webchat UI",
+      "version": "0.1.0",
+      "category": "chat",
+      "default_port": 8084,
+      "dependencies": ["whisper"],
+      "manifest_path": "webchat/addon.json",
+      "description": "Always-on dark web chat UI on port 8084 with streaming thinking blocks, mid-thought interjections, live Whisper STT mic, audio.cpp Qwen3-TTS 0.6B voices, and securely wiped server-side chats."
     }
   ]
 }

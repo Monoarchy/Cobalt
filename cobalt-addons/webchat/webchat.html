@@ -1,0 +1,1598 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1.0">
+<title>Cobalt Webchat</title>
+<style>
+  :root {
+    --bg: #12141A;
+    --panel: #1A1E28;
+    --panel-2: #161A23;
+    --text: #ECEFF4;
+    --muted: #8B93A7;
+    --accent: #6EA8FE;
+    --accent-dim: rgba(110, 168, 254, 0.14);
+    --accent-text: #0D1118;
+    --user-bubble: #2A3344;
+    --assistant-bubble: #222836;
+    --interject-bg: rgba(240, 180, 41, 0.12);
+    --interject-border: rgba(240, 180, 41, 0.45);
+    --border: #2E3548;
+    --ok: #5DD39E;
+    --warn: #F0B429;
+    --danger: #E06C75;
+    --radius: 12px;
+    --font: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Inter, sans-serif;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
+  }
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body { height: 100%; background: var(--bg); color: var(--text); font-family: var(--font); font-size: 14px; overflow: hidden; }
+  button, input, select, textarea { font-family: inherit; color: inherit; }
+
+  .app { display: flex; height: 100vh; width: 100vw; overflow: hidden; }
+
+  /* Sidebar */
+  .sidebar {
+    width: 268px; min-width: 268px; background: var(--panel); border-right: 1px solid var(--border);
+    display: flex; flex-direction: column; transition: margin-left 0.18s ease;
+  }
+  .sidebar.collapsed { margin-left: -268px; }
+  .sb-header {
+    padding: 14px 12px; border-bottom: 1px solid var(--border);
+    display: flex; align-items: center; justify-content: space-between; gap: 8px;
+  }
+  .brand { font-weight: 700; font-size: 13px; letter-spacing: 0.06em; color: var(--accent); display: flex; align-items: center; gap: 7px; }
+  .btn {
+    background: var(--panel-2); border: 1px solid var(--border); color: var(--text);
+    padding: 6px 10px; border-radius: 8px; font-size: 12.5px; cursor: pointer;
+    display: inline-flex; align-items: center; justify-content: center; gap: 5px;
+    transition: background 0.14s, border-color 0.14s, opacity 0.14s;
+  }
+  .btn:hover:not(:disabled) { background: #242A39; border-color: #3E4861; }
+  .btn:disabled { opacity: 0.45; cursor: not-allowed; }
+  .btn-primary { background: var(--accent); color: var(--accent-text); border-color: var(--accent); font-weight: 600; }
+  .btn-primary:hover:not(:disabled) { background: #89BAFF; border-color: #89BAFF; }
+  .btn-warn { background: var(--warn); color: #12141A; border-color: var(--warn); font-weight: 600; }
+  .btn-warn:hover:not(:disabled) { background: #F5C34B; }
+  .btn-danger { background: rgba(224, 108, 117, 0.15); color: var(--danger); border-color: rgba(224, 108, 117, 0.4); }
+  .btn-danger:hover:not(:disabled) { background: rgba(224, 108, 117, 0.28); }
+  .btn-icon { padding: 6px 8px; min-width: 32px; height: 32px; }
+  .btn-active { background: var(--accent-dim); border-color: var(--accent); color: var(--accent); }
+
+  .new-chat-wrap { padding: 10px 12px 6px; }
+  .new-chat-btn { width: 100%; justify-content: center; padding: 8px 12px; font-weight: 600; }
+
+  .chat-list { flex: 1; overflow-y: auto; padding: 6px 8px; display: flex; flex-direction: column; gap: 4px; }
+  .chat-item {
+    display: flex; align-items: center; gap: 6px; padding: 8px 9px; border-radius: 9px;
+    cursor: pointer; border: 1px solid transparent; transition: background 0.12s, border-color 0.12s;
+  }
+  .chat-item:hover { background: rgba(255,255,255,0.04); }
+  .chat-item.active { background: var(--accent-dim); border-color: rgba(110,168,254,0.35); }
+  .chat-item-meta { flex: 1; min-width: 0; }
+  .chat-item-title { font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+  .chat-item-sub { font-size: 11px; color: var(--muted); margin-top: 2px; }
+  .chat-del-btn {
+    opacity: 0.45; background: transparent; border: none; color: var(--muted);
+    cursor: pointer; padding: 4px 5px; border-radius: 6px; font-size: 13px; line-height: 1;
+  }
+  .chat-item:hover .chat-del-btn { opacity: 0.9; }
+  .chat-del-btn:hover { color: var(--danger); background: rgba(224,108,117,0.16); }
+
+  .sb-footer {
+    padding: 10px 12px; border-top: 1px solid var(--border);
+    display: flex; flex-direction: column; gap: 8px; font-size: 11.5px; color: var(--muted);
+  }
+  .status-pills { display: flex; flex-wrap: wrap; gap: 6px; }
+  .pill {
+    display: inline-flex; align-items: center; gap: 5px; padding: 3px 7px; border-radius: 99px;
+    background: var(--panel-2); border: 1px solid var(--border); font-size: 11px; color: var(--muted);
+  }
+  .dot { width: 7px; height: 7px; border-radius: 50%; background: var(--muted); flex-shrink: 0; }
+  .dot.ok { background: var(--ok); box-shadow: 0 0 6px rgba(93,211,158,0.6); }
+  .dot.warn { background: var(--warn); }
+  .dot.err { background: var(--danger); }
+
+  /* Main pane */
+  .main { flex: 1; min-width: 0; display: flex; flex-direction: column; height: 100vh; }
+  .topbar {
+    height: 52px; padding: 0 14px; border-bottom: 1px solid var(--border); background: var(--panel);
+    display: flex; align-items: center; justify-content: space-between; gap: 10px; flex-shrink: 0;
+  }
+  .topbar-left, .topbar-right { display: flex; align-items: center; gap: 8px; min-width: 0; }
+  .model-badge {
+    font-size: 12px; color: var(--muted); background: var(--panel-2); border: 1px solid var(--border);
+    padding: 4px 9px; border-radius: 8px; max-width: 240px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .voice-select {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 5px 8px; font-size: 12px; color: var(--text); max-width: 155px; outline: none; cursor: pointer;
+  }
+  .voice-select:focus { border-color: var(--accent); }
+
+  /* Messages */
+  .messages {
+    flex: 1; overflow-y: auto; padding: 20px 16px 28px; display: flex; flex-direction: column; gap: 14px;
+    scroll-behavior: smooth;
+  }
+  .messages-inner { width: 100%; max-width: 820px; margin: 0 auto; display: flex; flex-direction: column; gap: 14px; }
+  .empty-state {
+    margin: auto; text-align: center; max-width: 440px; padding: 40px 20px; color: var(--muted);
+  }
+  .empty-state h2 { color: var(--text); font-size: 19px; margin-bottom: 8px; font-weight: 600; }
+  .empty-state p { line-height: 1.55; font-size: 13px; }
+
+  .msg-row { display: flex; flex-direction: column; gap: 4px; }
+  .msg-row.user { align-items: flex-end; }
+  .msg-row.assistant { align-items: flex-start; }
+  .msg-row.interject { align-items: flex-end; }
+
+  .bubble {
+    max-width: 84%; padding: 10px 14px; border-radius: 14px; line-height: 1.55;
+    word-wrap: break-word; overflow-wrap: anywhere; position: relative;
+  }
+  .msg-row.user .bubble { background: var(--user-bubble); border: 1px solid #39445B; border-bottom-right-radius: 4px; }
+  .msg-row.assistant .bubble { background: var(--assistant-bubble); border: 1px solid var(--border); border-bottom-left-radius: 4px; }
+  .msg-row.interject .bubble {
+    background: var(--interject-bg); border: 1px solid var(--interject-border);
+    border-bottom-right-radius: 4px;
+  }
+  .interject-tag {
+    font-size: 10.5px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.05em;
+    color: var(--warn); margin-bottom: 4px; display: flex; align-items: center; gap: 5px;
+  }
+
+  /* Streaming Thinking Block */
+  .thinking-box {
+    max-width: 84%; width: min(640px, 84%); background: #171B24; border: 1px solid var(--border);
+    border-radius: 12px; padding: 9px 12px; margin-bottom: 4px;
+  }
+  .thinking-hdr {
+    display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--accent); font-weight: 600;
+  }
+  .pulse-dot {
+    width: 8px; height: 8px; border-radius: 50%; background: var(--accent);
+    animation: pulse 1.1s infinite ease-in-out;
+  }
+  @keyframes pulse { 0%, 100% { opacity: 0.35; transform: scale(0.85); } 50% { opacity: 1; transform: scale(1.15); } }
+  .thinking-stream {
+    margin-top: 7px; padding: 7px 9px; background: #11141B; border: 1px solid #242A3A;
+    border-radius: 8px; font-family: var(--mono); font-size: 11.5px; line-height: 1.48;
+    color: var(--muted); max-height: 82px; overflow-y: auto; white-space: pre-wrap;
+    word-break: break-word;
+  }
+  .thinking-collapsed {
+    display: inline-flex; align-items: center; gap: 6px; font-size: 11px; color: var(--muted);
+    background: transparent; border: 1px solid transparent; padding: 2px 6px; border-radius: 6px;
+    cursor: pointer; margin-bottom: 2px;
+  }
+  .thinking-collapsed:hover { color: var(--text); border-color: var(--border); background: var(--panel); }
+
+  .msg-actions {
+    display: flex; align-items: center; gap: 6px; margin-top: 3px; padding: 0 2px;
+  }
+  .msg-act-btn {
+    background: transparent; border: 1px solid transparent; color: var(--muted);
+    font-size: 11.5px; padding: 3px 7px; border-radius: 6px; cursor: pointer;
+    display: inline-flex; align-items: center; gap: 4px;
+  }
+  .msg-act-btn:hover { color: var(--text); background: var(--panel); border-color: var(--border); }
+  .msg-act-btn.speaking { color: var(--ok); border-color: rgba(93,211,158,0.4); background: rgba(93,211,158,0.1); }
+
+  /* Markdown inside bubbles */
+  .bubble pre {
+    background: #101319; border: 1px solid var(--border); border-radius: 8px;
+    padding: 10px 12px; overflow-x: auto; margin: 8px 0; font-family: var(--mono); font-size: 12.5px;
+  }
+  .bubble code { font-family: var(--mono); font-size: 12.5px; background: rgba(0,0,0,0.28); padding: 1px 5px; border-radius: 4px; }
+  .bubble pre code { background: transparent; padding: 0; }
+  .bubble p + p { margin-top: 8px; }
+  .bubble ul, .bubble ol { padding-left: 20px; margin: 6px 0; }
+  .bubble a { color: var(--accent); text-decoration: underline; }
+
+  /* TTS Preview / Playback Strip */
+  .tts-bar {
+    max-width: 820px; width: calc(100% - 32px); margin: 0 auto 8px;
+    background: var(--panel); border: 1px solid rgba(110,168,254,0.35); border-radius: 10px;
+    padding: 8px 12px; display: none; align-items: center; gap: 10px; font-size: 12px;
+  }
+  .tts-bar.visible { display: flex; }
+  .tts-bar-text { flex: 1; min-width: 0; }
+  .tts-bar-label { font-size: 11px; color: var(--accent); font-weight: 600; margin-bottom: 2px; }
+  .tts-bar-quote {
+    color: var(--text); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; font-size: 12px;
+  }
+
+  /* Live Speech Box (above mic button) */
+  .composer-wrap {
+    padding: 8px 16px 14px; border-top: 1px solid var(--border); background: var(--panel);
+    position: relative; flex-shrink: 0;
+  }
+  .composer-inner { max-width: 820px; margin: 0 auto; position: relative; }
+  .speech-box {
+    display: none; position: absolute; bottom: calc(100% + 10px); left: 0; right: 0;
+    background: #171C27; border: 1px solid rgba(224, 108, 117, 0.55); border-radius: 12px;
+    padding: 10px 12px; box-shadow: 0 10px 28px rgba(0,0,0,0.45); z-index: 20;
+  }
+  .speech-box.visible { display: block; }
+  .speech-hdr {
+    display: flex; align-items: center; justify-content: space-between; gap: 8px; margin-bottom: 6px;
+    font-size: 11.5px; color: var(--danger); font-weight: 600;
+  }
+  .speech-hdr-left { display: flex; align-items: center; gap: 7px; }
+  .rec-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--danger); animation: pulse 0.8s infinite; }
+  .vu-meter { width: 64px; height: 5px; background: #262C3D; border-radius: 99px; overflow: hidden; }
+  .vu-fill { height: 100%; width: 0%; background: var(--ok); transition: width 0.08s linear; }
+  .speech-live-text {
+    font-size: 13.5px; color: var(--text); min-height: 22px; max-height: 76px; overflow-y: auto;
+    line-height: 1.45; white-space: pre-wrap;
+  }
+  .speech-live-text.placeholder { color: var(--muted); font-style: italic; }
+
+  .composer {
+    display: flex; align-items: flex-end; gap: 8px; background: var(--panel-2);
+    border: 1px solid var(--border); border-radius: 12px; padding: 8px 10px;
+  }
+  .composer:focus-within { border-color: var(--accent); }
+  .web-mode-btn {
+    padding: 5px 9px; font-size: 12px; gap: 5px; white-space: nowrap;
+  }
+  .web-mode-btn.search-on {
+    color: var(--accent); border-color: rgba(110,168,254,0.55); background: rgba(110,168,254,0.14);
+  }
+  .web-mode-btn.research-on {
+    color: var(--ok); border-color: rgba(93,211,158,0.55); background: rgba(93,211,158,0.14);
+  }
+  .web-sources {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-top: 8px; padding-top: 7px;
+    border-top: 1px solid rgba(255,255,255,0.08); font-size: 11px;
+  }
+  .web-source-chip {
+    display: inline-flex; align-items: center; gap: 4px; max-width: 240px;
+    padding: 2px 7px; border-radius: 99px; background: rgba(110,168,254,0.12);
+    border: 1px solid rgba(110,168,254,0.3); color: var(--accent); text-decoration: none;
+    white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .web-source-chip:hover { background: rgba(110,168,254,0.22); text-decoration: none; }
+  .composer textarea {
+    flex: 1; background: transparent; border: none; outline: none; resize: none;
+    min-height: 24px; max-height: 160px; line-height: 1.45; font-size: 14px; padding: 3px 2px;
+  }
+  .composer-hint {
+    max-width: 820px; margin: 5px auto 0; display: flex; align-items: center; justify-content: space-between;
+    font-size: 11px; color: var(--muted); padding: 0 2px;
+  }
+
+  .mic-recording { background: rgba(224, 108, 117, 0.22) !important; border-color: var(--danger) !important; color: var(--danger) !important; }
+
+  /* Settings Modal */
+  .modal-backdrop {
+    display: none; position: fixed; inset: 0; background: rgba(0,0,0,0.65); z-index: 50;
+    align-items: center; justify-content: center; padding: 16px;
+  }
+  .modal-backdrop.open { display: flex; }
+  .modal {
+    width: 100%; max-width: 520px; max-height: 88vh; overflow-y: auto;
+    background: var(--panel); border: 1px solid var(--border); border-radius: 14px;
+    padding: 18px; display: flex; flex-direction: column; gap: 14px;
+  }
+  .modal-hdr { display: flex; align-items: center; justify-content: space-between; }
+  .modal-hdr h3 { font-size: 15px; font-weight: 600; }
+  .field { display: flex; flex-direction: column; gap: 5px; }
+  .field label { font-size: 12px; color: var(--muted); font-weight: 500; }
+  .field input, .field select, .field textarea {
+    background: var(--panel-2); border: 1px solid var(--border); border-radius: 8px;
+    padding: 8px 10px; font-size: 13px; outline: none;
+  }
+  .field input:focus, .field select:focus, .field textarea:focus { border-color: var(--accent); }
+  .row-2 { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
+  .check-row { display: flex; align-items: center; gap: 8px; font-size: 13px; cursor: pointer; }
+  .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
+
+  @media (max-width: 720px) {
+    .sidebar { position: fixed; z-index: 40; height: 100vh; left: 0; top: 0; }
+    .model-badge { display: none; }
+  }
+</style>
+</head>
+<body>
+<div class="app">
+  <!-- Left Sidebar -->
+  <aside class="sidebar" id="sidebar">
+    <div class="sb-header">
+      <div class="brand">
+        <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2.2">
+          <path d="M21 15a2 2 0 0 1-2 2H7l-4 4V5a2 2 0 0 1 2-2h14a2 2 0 0 1 2 2z"/>
+        </svg>
+        WEBCHAT
+      </div>
+      <button class="btn btn-icon" onclick="toggleSidebar()" title="Hide sidebar">✕</button>
+    </div>
+
+    <div class="new-chat-wrap">
+      <button class="btn btn-primary new-chat-btn" onclick="createNewChat()">+ New Chat</button>
+    </div>
+
+    <div class="chat-list" id="chat-list"></div>
+
+    <div class="sb-footer">
+      <div class="status-pills">
+        <span class="pill" id="pill-llm"><span class="dot" id="dot-llm"></span>LLM</span>
+        <span class="pill" id="pill-whisper"><span class="dot" id="dot-whisper"></span>Whisper</span>
+        <span class="pill" id="pill-tts"><span class="dot" id="dot-tts"></span>TTS</span>
+      </div>
+      <div style="display:flex;justify-content:space-between;align-items:center;">
+        <span>Stored server-side</span>
+        <button class="btn btn-danger" style="padding:3px 8px;font-size:11px;" onclick="wipeAllChats()" title="Securely shred all saved chats from disk">Wipe All</button>
+      </div>
+    </div>
+  </aside>
+
+  <!-- Main Chat Area -->
+  <main class="main">
+    <header class="topbar">
+      <div class="topbar-left">
+        <button class="btn btn-icon" onclick="toggleSidebar()" title="Toggle chats">☰</button>
+        <span class="model-badge" id="model-badge" title="Active model">Connecting…</span>
+      </div>
+      <div class="topbar-right">
+        <select class="voice-select" id="voice-select" onchange="onVoiceQuickChange()" title="audio.cpp voice"></select>
+        <button class="btn btn-icon" id="speaker-toggle" onclick="toggleAutoSpeaker()" title="Auto-read responses with audio.cpp TTS (OFF by default)">
+          <span id="speaker-icon">🔇</span>
+        </button>
+        <button class="btn btn-icon" onclick="openSettings()" title="Webchat settings">⚙</button>
+      </div>
+    </header>
+
+    <div class="messages" id="messages-scroll">
+      <div class="messages-inner" id="messages"></div>
+    </div>
+
+    <!-- TTS Preview & Playback Strip -->
+    <div class="tts-bar" id="tts-bar">
+      <div class="tts-bar-text">
+        <div class="tts-bar-label" id="tts-bar-label">Sending to TTS…</div>
+        <div class="tts-bar-quote" id="tts-bar-quote"></div>
+      </div>
+      <button class="btn btn-danger" style="padding:4px 9px;font-size:11.5px;" onclick="stopTtsPlayback()">■ Stop</button>
+    </div>
+
+    <!-- Composer + Floating Live Speech Box -->
+    <div class="composer-wrap">
+      <div class="composer-inner">
+        <div class="speech-box" id="speech-box">
+          <div class="speech-hdr">
+            <div class="speech-hdr-left">
+              <span class="rec-dot"></span>
+              <span id="speech-status">Listening (live Whisper STT)…</span>
+              <div class="vu-meter"><div class="vu-fill" id="vu-fill"></div></div>
+            </div>
+            <div style="display:flex;gap:6px;">
+              <button class="btn" style="padding:2px 8px;font-size:11px;" onclick="cancelRecording()">Cancel</button>
+              <button class="btn btn-primary" style="padding:2px 8px;font-size:11px;" onclick="stopRecording(true)">Finish</button>
+            </div>
+          </div>
+          <div class="speech-live-text placeholder" id="speech-live-text">Speak now — transcribing live…</div>
+        </div>
+
+        <div class="composer">
+          <button class="btn btn-icon" id="mic-btn" onclick="toggleRecording()" title="Live speech-to-text via Whisper addon">🎤</button>
+          <button class="btn web-mode-btn" id="web-mode-btn" onclick="cycleWebMode()" title="Internet Search &amp; Research mode (Off / Search / Deep Research)">🌐 Off</button>
+          <textarea id="chat-input" rows="1" placeholder="Type a message… (or type mid-thinking to interject)" onkeydown="onInputKeyDown(event)" oninput="autoGrow(this)"></textarea>
+          <button class="btn btn-danger" id="stop-btn" style="display:none;" onclick="stopGeneration()" title="Stop generation">■</button>
+          <button class="btn btn-primary" id="send-btn" onclick="sendOrInterject()">Send</button>
+        </div>
+        <div class="composer-hint">
+          <span id="composer-hint-left">Enter to send · Shift+Enter for newline · Send mid-thought to interject</span>
+          <span id="composer-hint-right"></span>
+        </div>
+      </div>
+    </div>
+  </main>
+</div>
+
+<!-- Settings Modal -->
+<div class="modal-backdrop" id="settings-modal" onclick="if(event.target===this)closeSettings()">
+  <div class="modal">
+    <div class="modal-hdr">
+      <h3>Webchat Settings</h3>
+      <button class="btn btn-icon" onclick="closeSettings()">✕</button>
+    </div>
+
+    <div class="field">
+      <label>LLM Backend</label>
+      <div style="font-size:12px;color:var(--muted);background:var(--panel-2);border:1px solid var(--border);border-radius:8px;padding:8px 10px;">
+        Automatically uses whatever LLM is currently loaded on <code>127.0.0.1:8080</code>.
+      </div>
+    </div>
+    <div class="field">
+      <label>API Key (optional)</label>
+      <input type="password" id="set-api-key" placeholder="optional">
+    </div>
+    <div class="field">
+      <label>System Prompt</label>
+      <textarea id="set-sys-prompt" rows="2" placeholder="You are a helpful AI assistant."></textarea>
+    </div>
+
+    <div class="row-2">
+      <div class="field">
+        <label>audio.cpp TTS Model (default: Qwen3 0.6B)</label>
+        <select id="set-tts-model" onchange="onSettingsTtsModelChange()"></select>
+      </div>
+      <div class="field">
+        <label>Emulated Voice</label>
+        <select id="set-tts-voice"></select>
+      </div>
+    </div>
+
+    <div class="row-2">
+      <div class="field">
+        <label>TTS Language</label>
+        <input type="text" id="set-tts-lang" value="en">
+      </div>
+      <div class="field">
+        <label>Whisper Addon URL</label>
+        <input type="text" id="set-whisper-url" placeholder="http://127.0.0.1:18181/inference">
+      </div>
+    </div>
+
+    <label class="check-row">
+      <input type="checkbox" id="set-auto-send-voice">
+      <span>Auto-send chat immediately when voice finishes</span>
+    </label>
+
+    <div class="modal-footer">
+      <button class="btn" onclick="closeSettings()">Cancel</button>
+      <button class="btn btn-primary" onclick="saveSettings()">Save</button>
+    </div>
+  </div>
+</div>
+
+<script>
+// ── State ─────────────────────────────────────────────────────────────────────
+let cfg = {};
+let chats = [];
+let activeChatId = null;
+let messages = []; // [{id, role, content, thinking, interjection, ts, thoughtSecs}]
+let activeModel = '';
+let ttsModels = [];
+let ttsVoicesByModel = {};
+let autoSpeak = false; // Muted/OFF by default per user request
+let autoSendVoice = false;
+let webMode = 'off'; // 'off' | 'search' | 'research'
+
+let isStreaming = false;
+let abortCtrl = null;
+let pendingInterjection = null;
+let streamPartialThinking = '';
+let streamPartialContent = '';
+let streamStartMs = 0;
+
+let currentAudio = null;
+let ttsAbortCtrl = null;
+let speakingMsgId = null;
+
+// Live Whisper STT state
+let isRecording = false;
+let mediaStream = null;
+let audioCtx = null;
+let scriptNode = null;
+let pcmChunks = [];
+let totalSamples = 0;
+let lastTranscribedSamples = 0;
+let sttTimer = null;
+let sttInFlight = false;
+let liveTranscript = '';
+let lastSpeechTime = 0;
+let hadSpeech = false;
+
+// ── Init ──────────────────────────────────────────────────────────────────────
+async function init() {
+  try {
+    const savedAutoSend = localStorage.getItem('webchat_auto_send_voice');
+    if (savedAutoSend === '1') autoSendVoice = true;
+    const savedWebMode = localStorage.getItem('webchat_web_mode');
+    if (savedWebMode === 'search' || savedWebMode === 'research') webMode = savedWebMode;
+  } catch (_) {}
+  updateWebModeBtn();
+  await Promise.all([loadConfig(), loadHealth(), loadModels(), loadTtsCatalog(), loadChats()]);
+  setInterval(() => { loadHealth(); loadModels(); }, 5000);
+}
+
+function cycleWebMode() {
+  webMode = webMode === 'off' ? 'search' : (webMode === 'search' ? 'research' : 'off');
+  try { localStorage.setItem('webchat_web_mode', webMode); } catch (_) {}
+  updateWebModeBtn();
+}
+
+function updateWebModeBtn() {
+  const btn = document.getElementById('web-mode-btn');
+  if (!btn) return;
+  btn.classList.remove('search-on', 'research-on');
+  if (webMode === 'search') {
+    btn.classList.add('search-on');
+    btn.textContent = '🌐 Search';
+    btn.title = 'Web Search ON — searches the internet for snippets before answering (click for Deep Research)';
+  } else if (webMode === 'research') {
+    btn.classList.add('research-on');
+    btn.textContent = '🌐 Research';
+    btn.title = 'Deep Web Research ON — searches & reads full web pages with citations (click to turn Off)';
+  } else {
+    btn.textContent = '🌐 Off';
+    btn.title = 'Web Research OFF — click to enable Web Search or Deep Research';
+  }
+}
+
+async function loadConfig() {
+  try {
+    const r = await fetch('/api/config');
+    if (r.ok) cfg = await r.json();
+  } catch (_) {}
+}
+
+async function loadHealth() {
+  try {
+    const r = await fetch('/health');
+    if (!r.ok) return;
+    const h = await r.json();
+    setDot('dot-llm', h.llm_reachable ? 'ok' : 'warn');
+    setDot('dot-whisper', h.whisper_running ? 'ok' : 'err');
+    setDot('dot-tts', h.audiocpp_available ? 'ok' : 'warn');
+    document.getElementById('pill-whisper').title = h.whisper_running
+      ? 'Whisper addon running (live STT ready)'
+      : 'Whisper addon not running — start it in Cobalt Server Addons';
+  } catch (_) {}
+}
+
+function setDot(id, cls) {
+  const el = document.getElementById(id);
+  if (el) el.className = 'dot ' + cls;
+}
+
+async function loadModels() {
+  try {
+    const r = await fetch('/api/models');
+    if (!r.ok) throw new Error();
+    const d = await r.json();
+    const list = d.data || d.models || [];
+    if (d.running && d.active_model) {
+      activeModel = d.active_model;
+      document.getElementById('model-badge').textContent = activeModel + ' (:8080)';
+      setDot('dot-llm', 'ok');
+    } else if (list.length > 0 && (list[0].id || list[0].name)) {
+      activeModel = list[0].id || list[0].name;
+      document.getElementById('model-badge').textContent = activeModel + ' (:8080)';
+      setDot('dot-llm', 'ok');
+    } else {
+      activeModel = '';
+      document.getElementById('model-badge').textContent = 'No LLM loaded (:8080)';
+      setDot('dot-llm', 'warn');
+    }
+  } catch (_) {
+    activeModel = '';
+    document.getElementById('model-badge').textContent = 'LLM offline (:8080)';
+    setDot('dot-llm', 'warn');
+  }
+}
+
+async function loadTtsCatalog() {
+  try {
+    const r = await fetch('/api/tts/voices');
+    if (!r.ok) return;
+    const d = await r.json();
+    ttsModels = d.models || [];
+    ttsVoicesByModel = d.voices_by_model || {};
+    if (!cfg.tts_model && d.default_model) cfg.tts_model = d.default_model;
+    populateVoiceSelect();
+  } catch (_) {}
+}
+
+function getVoicesForModel(modelId) {
+  if (modelId && ttsVoicesByModel[modelId] && ttsVoicesByModel[modelId].length) {
+    return ttsVoicesByModel[modelId];
+  }
+  const all = Object.values(ttsVoicesByModel).flat();
+  return all.length ? [...new Set(all)] : ['en_woman', 'en_man', 'ryan', 'vivian'];
+}
+
+function populateVoiceSelect() {
+  const sel = document.getElementById('voice-select');
+  const voices = getVoicesForModel(cfg.tts_model);
+  const current = cfg.tts_voice || voices[0] || '';
+  sel.innerHTML = voices.map(v => `<option value="${esc(v)}"${v === current ? ' selected' : ''}>🎙 ${esc(v)}</option>`).join('');
+  if (sel.value) cfg.tts_voice = sel.value;
+}
+
+async function onVoiceQuickChange() {
+  const sel = document.getElementById('voice-select');
+  cfg.tts_voice = sel.value;
+  await fetch('/api/config', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(cfg),
+  }).catch(() => {});
+}
+
+// ── Server-Side Chats & Secure Wipe ───────────────────────────────────────────
+async function loadChats() {
+  try {
+    const r = await fetch('/api/chats');
+    if (!r.ok) return;
+    const d = await r.json();
+    chats = d.chats || [];
+    renderChatList();
+    if (!activeChatId && chats.length > 0) {
+      await selectChat(chats[0].id);
+    } else if (chats.length === 0) {
+      await createNewChat();
+    }
+  } catch (_) {}
+}
+
+async function createNewChat() {
+  if (isStreaming) stopGeneration();
+  try {
+    const r = await fetch('/api/chats', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title: 'New Chat' }),
+    });
+    if (!r.ok) return;
+    const chat = await r.json();
+    activeChatId = chat.id;
+    messages = [];
+    chats.unshift({ id: chat.id, title: chat.title, updated_at: chat.updated_at, message_count: 0 });
+    renderChatList();
+    renderMessages();
+    document.getElementById('chat-input').focus();
+  } catch (_) {}
+}
+
+async function selectChat(id) {
+  if (isStreaming) stopGeneration();
+  try {
+    const r = await fetch('/api/chats/' + encodeURIComponent(id));
+    if (!r.ok) return;
+    const chat = await r.json();
+    activeChatId = chat.id;
+    messages = chat.messages || [];
+    renderChatList();
+    renderMessages();
+  } catch (_) {}
+}
+
+async function persistActiveChat() {
+  if (!activeChatId) return;
+  let title = 'New Chat';
+  const firstUser = messages.find(m => m.role === 'user');
+  if (firstUser && firstUser.content) {
+    title = firstUser.content.trim().slice(0, 44);
+    if (firstUser.content.trim().length > 44) title += '…';
+  }
+  try {
+    const r = await fetch('/api/chats/' + encodeURIComponent(activeChatId), {
+      method: 'PUT', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ title, messages }),
+    });
+    if (r.ok) {
+      const idx = chats.findIndex(c => c.id === activeChatId);
+      const entry = { id: activeChatId, title, updated_at: Math.floor(Date.now()/1000), message_count: messages.length };
+      if (idx >= 0) { chats.splice(idx, 1); }
+      chats.unshift(entry);
+      renderChatList();
+    }
+  } catch (_) {}
+}
+
+async function deleteChat(id, ev) {
+  if (ev) ev.stopPropagation();
+  if (!confirm('Permanently wipe this chat from the drive?\n\nThe file will be overwritten and shredded — it can never be recovered.')) return;
+  try {
+    const r = await fetch('/api/chats/' + encodeURIComponent(id), { method: 'DELETE' });
+    if (r.ok) {
+      chats = chats.filter(c => c.id !== id);
+      if (activeChatId === id) {
+        activeChatId = null;
+        messages = [];
+        if (chats.length > 0) await selectChat(chats[0].id);
+        else await createNewChat();
+      } else {
+        renderChatList();
+      }
+    }
+  } catch (_) {}
+}
+
+async function wipeAllChats() {
+  if (!confirm('PERMANENTLY WIPE ALL CHATS from the drive?\n\nEvery conversation file will be securely overwritten and shredded. This cannot be undone.')) return;
+  if (isStreaming) stopGeneration();
+  try {
+    await fetch('/api/chats/wipe-all', { method: 'POST' });
+    chats = [];
+    activeChatId = null;
+    messages = [];
+    await createNewChat();
+  } catch (_) {}
+}
+
+function renderChatList() {
+  const el = document.getElementById('chat-list');
+  if (!chats.length) {
+    el.innerHTML = `<div style="padding:14px;text-align:center;color:var(--muted);font-size:12px;">No saved chats</div>`;
+    return;
+  }
+  el.innerHTML = chats.map(c => `
+    <div class="chat-item ${c.id === activeChatId ? 'active' : ''}" onclick="selectChat('${esc(c.id)}')">
+      <div class="chat-item-meta">
+        <div class="chat-item-title">${esc(c.title || 'New Chat')}</div>
+        <div class="chat-item-sub">${c.message_count || 0} msgs · ${formatTime(c.updated_at)}</div>
+      </div>
+      <button class="chat-del-btn" onclick="deleteChat('${esc(c.id)}', event)" title="Permanently wipe chat from disk">🗑</button>
+    </div>
+  `).join('');
+}
+
+// ── Rendering Messages & Thinking Blocks ──────────────────────────────────────
+function renderMessages() {
+  const el = document.getElementById('messages');
+  if (!messages.length && !isStreaming) {
+    el.innerHTML = `
+      <div class="empty-state">
+        <h2>Cobalt Webchat</h2>
+        <p>Chat by text or live voice with your local AI model. Send a message while the model is thinking to interject mid-thought, or enable the speaker icon for <strong>audio.cpp</strong> voice responses.</p>
+      </div>`;
+    return;
+  }
+  el.innerHTML = messages.map((m, idx) => renderMessageHtml(m, idx)).join('');
+  scrollToBottom();
+}
+
+function renderMessageHtml(m, idx) {
+  if (m.role === 'user') {
+    if (m.interjection) {
+      return `
+        <div class="msg-row interject" data-id="${esc(m.id)}">
+          <div class="bubble">
+            <div class="interject-tag">↳ User interjected mid-thought</div>
+            <div>${renderMarkdown(m.content)}</div>
+          </div>
+        </div>`;
+    }
+    return `
+      <div class="msg-row user" data-id="${esc(m.id)}">
+        <div class="bubble">${renderMarkdown(m.content)}</div>
+      </div>`;
+  }
+
+  // Assistant message
+  const isThisSpeaking = speakingMsgId === m.id;
+  const hasThinking = !!(m.thinking && m.thinking.trim());
+  const thoughtPill = hasThinking ? `
+    <button class="thinking-collapsed" onclick="toggleSavedThinking('${esc(m.id)}')" title="Click to peek at hidden thinking">
+      ▸ Thought${m.thoughtSecs ? ' · ' + m.thoughtSecs + 's' : ''}
+    </button>
+    <div class="thinking-stream" id="saved-think-${esc(m.id)}" style="display:none;max-height:180px;margin-bottom:6px;max-width:84%;">${esc(m.thinking)}</div>
+  ` : '';
+
+  return `
+    <div class="msg-row assistant" data-id="${esc(m.id)}">
+      ${thoughtPill}
+      ${m.content ? `<div class="bubble">${renderMarkdown(m.content)}</div>` : ''}
+      ${m.content ? `
+      <div class="msg-actions">
+        <button class="msg-act-btn ${isThisSpeaking ? 'speaking' : ''}" onclick="speakMessageById('${esc(m.id)}')" title="List text & read aloud with audio.cpp TTS">
+          ${isThisSpeaking ? '🔊 Reading…' : '🔈 Read aloud'}
+        </button>
+        <button class="msg-act-btn" onclick="copyMessageById('${esc(m.id)}')" title="Copy text">📋 Copy</button>
+      </div>` : ''}
+    </div>`;
+}
+
+function toggleSavedThinking(id) {
+  const el = document.getElementById('saved-think-' + id);
+  if (!el) return;
+  el.style.display = el.style.display === 'none' ? 'block' : 'none';
+}
+
+function ensureStreamingNode() {
+  const container = document.getElementById('messages');
+  let node = document.getElementById('streaming-row');
+  if (!node) {
+    // Clear empty state if present
+    const empty = container.querySelector('.empty-state');
+    if (empty) empty.remove();
+    node = document.createElement('div');
+    node.id = 'streaming-row';
+    node.className = 'msg-row assistant';
+    node.innerHTML = `
+      <div class="thinking-box" id="live-thinking-box">
+        <div class="thinking-hdr">
+          <span class="pulse-dot"></span>
+          <span id="live-thinking-label">Thinking…</span>
+        </div>
+        <div class="thinking-stream" id="live-thinking-stream" style="display:none;"></div>
+      </div>
+      <div class="bubble" id="live-content-bubble" style="display:none;"></div>`;
+    container.appendChild(node);
+  }
+  return node;
+}
+
+function updateStreamingUI(thinkingText, contentText, thinkingDone) {
+  ensureStreamingNode();
+  const thinkBox = document.getElementById('live-thinking-box');
+  const thinkStream = document.getElementById('live-thinking-stream');
+  const thinkLabel = document.getElementById('live-thinking-label');
+  const contentBubble = document.getElementById('live-content-bubble');
+
+  const elapsed = ((Date.now() - streamStartMs) / 1000).toFixed(1);
+  if (thinkLabel) thinkLabel.textContent = `Thinking… (${elapsed}s)`;
+
+  if (thinkingDone) {
+    // Hide thinking block once finished and show clean final output!
+    if (thinkBox) thinkBox.style.display = 'none';
+  } else {
+    if (thinkBox) thinkBox.style.display = 'block';
+    if (thinkingText) {
+      thinkStream.style.display = 'block';
+      thinkStream.textContent = thinkingText;
+      // Scroll downward to the newest generated words
+      thinkStream.scrollTop = thinkStream.scrollHeight;
+    }
+  }
+
+  if (contentText) {
+    contentBubble.style.display = 'block';
+    contentBubble.innerHTML = renderMarkdown(contentText);
+  }
+  scrollToBottom();
+}
+
+function scrollToBottom() {
+  const sc = document.getElementById('messages-scroll');
+  if (sc) sc.scrollTop = sc.scrollHeight;
+}
+
+// ── Sending & Mid-Thinking Interjection ───────────────────────────────────────
+function onInputKeyDown(ev) {
+  if (ev.key === 'Enter' && !ev.shiftKey) {
+    ev.preventDefault();
+    sendOrInterject();
+  }
+}
+
+function autoGrow(el) {
+  el.style.height = 'auto';
+  el.style.height = Math.min(el.scrollHeight, 160) + 'px';
+}
+
+function setStreamingUIState(streaming) {
+  isStreaming = streaming;
+  const sendBtn = document.getElementById('send-btn');
+  const stopBtn = document.getElementById('stop-btn');
+  const hint = document.getElementById('composer-hint-right');
+  if (streaming) {
+    stopBtn.style.display = 'inline-flex';
+    sendBtn.className = 'btn btn-warn';
+    sendBtn.textContent = '↳ Interject';
+    sendBtn.title = 'Send input mid-thinking so the model sees it before answering';
+    hint.textContent = 'Model is thinking — type & send to interject!';
+  } else {
+    stopBtn.style.display = 'none';
+    sendBtn.className = 'btn btn-primary';
+    sendBtn.textContent = 'Send';
+    sendBtn.title = 'Send message';
+    hint.textContent = '';
+  }
+}
+
+async function sendOrInterject() {
+  const inp = document.getElementById('chat-input');
+  const text = inp.value.trim();
+  if (!text) return;
+
+  inp.value = '';
+  autoGrow(inp);
+
+  if (!activeChatId) await createNewChat();
+
+  if (isStreaming) {
+    // Mid-thinking interjection! Abort current stream and let runStream() handle seamlessly continuing.
+    pendingInterjection = text;
+    if (abortCtrl) abortCtrl.abort();
+    return;
+  }
+
+  messages.push({
+    id: uid(),
+    role: 'user',
+    content: text,
+    thinking: '',
+    interjection: false,
+    ts: Math.floor(Date.now() / 1000),
+  });
+  renderMessages();
+  await persistActiveChat();
+  await runStream();
+}
+
+function stopGeneration() {
+  pendingInterjection = null;
+  if (abortCtrl) abortCtrl.abort();
+}
+
+function buildApiMessages() {
+  const out = [];
+  const sys = (cfg.system_prompt || '').trim();
+  if (sys) out.push({ role: 'system', content: sys });
+
+  for (const m of messages) {
+    if (m.role === 'user') {
+      if (m.interjection) {
+        out.push({
+          role: 'user',
+          content: `[User interjected while you were thinking]: ${m.content}\nPlease take this new input into account before giving your final response.`,
+        });
+      } else {
+        out.push({ role: 'user', content: m.content });
+      }
+    } else if (m.role === 'assistant') {
+      let body = m.content || '';
+      if (!body && m.thinking) {
+        // Interrupted mid-thought: pass partial thought so the model continues with full awareness
+        body = `<think>${m.thinking}</think>`;
+      }
+      if (body) out.push({ role: 'assistant', content: body });
+    }
+  }
+  return out;
+}
+
+async function runStream() {
+  setStreamingUIState(true);
+  abortCtrl = new AbortController();
+  streamPartialThinking = '';
+  streamPartialContent = '';
+  streamStartMs = Date.now();
+  let inThinkTag = false;
+  let thinkingDone = false;
+  let rawBuffer = '';
+
+  ensureStreamingNode();
+  scrollToBottom();
+
+  try {
+    const apiMessages = buildApiMessages();
+    let webSources = [];
+
+    // Optional live internet search / deep research before calling the :8080 LLM
+    if (webMode !== 'off') {
+      const lastUser = [...messages].reverse().find(m => m.role === 'user' && m.content && m.content.trim());
+      if (lastUser) {
+        const thinkLabel = document.getElementById('live-thinking-label');
+        if (thinkLabel) {
+          thinkLabel.textContent = webMode === 'research'
+            ? 'Researching the web (searching & reading pages)…'
+            : 'Searching the web…';
+        }
+        try {
+          const rResp = await fetch('/api/web/research', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({
+              query: lastUser.content.trim().slice(0, 300),
+              max_results: webMode === 'research' ? 6 : 5,
+              fetch_pages: webMode === 'research' ? 4 : 0,
+              max_chars_per_page: 5000,
+            }),
+            signal: abortCtrl.signal,
+          });
+          if (rResp.ok) {
+            const rd = await rResp.json();
+            if (rd.ok && rd.context_markdown) {
+              webSources = rd.sources || [];
+              apiMessages.splice(Math.max(0, apiMessages.length - 1), 0, {
+                role: 'system',
+                content:
+                  'You have live internet research results below. Use them to answer accurately and cite sources inline as [1], [2], etc. with their URLs when helpful.\n\n' +
+                  rd.context_markdown,
+              });
+            }
+          }
+        } catch (wErr) {
+          if (wErr.name === 'AbortError') throw wErr;
+        }
+      }
+    }
+
+    const payload = {
+      model: activeModel || '',
+      stream: true,
+      messages: apiMessages,
+    };
+    const resp = await fetch('/api/chat/stream', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+      signal: abortCtrl.signal,
+    });
+    if (!resp.ok) {
+      const errTxt = await resp.text();
+      throw new Error(`HTTP ${resp.status}: ${errTxt.slice(0, 220)}`);
+    }
+
+    const reader = resp.body.getReader();
+    const decoder = new TextDecoder();
+    let sseBuf = '';
+
+    while (true) {
+      const { done, value } = await reader.read();
+      if (done) break;
+      sseBuf += decoder.decode(value, { stream: true });
+      const lines = sseBuf.split('\n');
+      sseBuf = lines.pop() || '';
+
+      for (const rawLine of lines) {
+        const line = rawLine.trim();
+        if (!line.startsWith('data:')) continue;
+        const dataStr = line.slice(5).trim();
+        if (!dataStr || dataStr === '[DONE]') continue;
+        let obj;
+        try { obj = JSON.parse(dataStr); } catch (_) { continue; }
+        const delta = obj.choices?.[0]?.delta;
+        if (!delta) continue;
+
+        const rChunk = delta.reasoning_content || delta.reasoning || '';
+        if (rChunk) {
+          streamPartialThinking += rChunk;
+          updateStreamingUI(streamPartialThinking, streamPartialContent, false);
+        }
+
+        const cChunk = delta.content || '';
+        if (cChunk) {
+          rawBuffer += cChunk;
+          // Parse inline <think>...</think> tags if model emits them inside content
+          while (rawBuffer.length > 0) {
+            if (!inThinkTag) {
+              const openIdx = rawBuffer.indexOf('<think>');
+              if (openIdx !== -1) {
+                const before = rawBuffer.slice(0, openIdx);
+                if (before) {
+                  streamPartialContent += before;
+                  if (streamPartialThinking) thinkingDone = true;
+                }
+                rawBuffer = rawBuffer.slice(openIdx + 7);
+                inThinkTag = true;
+              } else if (rawBuffer.endsWith('<') || rawBuffer.endsWith('<t') || rawBuffer.endsWith('<th') || rawBuffer.endsWith('<thi') || rawBuffer.endsWith('<thin') || rawBuffer.endsWith('<think')) {
+                break; // wait for next chunk
+              } else {
+                streamPartialContent += rawBuffer;
+                rawBuffer = '';
+                if (streamPartialThinking) thinkingDone = true;
+              }
+            } else {
+              const closeIdx = rawBuffer.indexOf('</think>');
+              if (closeIdx !== -1) {
+                streamPartialThinking += rawBuffer.slice(0, closeIdx);
+                rawBuffer = rawBuffer.slice(closeIdx + 8);
+                inThinkTag = false;
+                thinkingDone = true;
+              } else if (rawBuffer.endsWith('<') || rawBuffer.endsWith('</') || rawBuffer.endsWith('</t') || rawBuffer.endsWith('</th') || rawBuffer.endsWith('</thi') || rawBuffer.endsWith('</thin') || rawBuffer.endsWith('</think')) {
+                break;
+              } else {
+                streamPartialThinking += rawBuffer;
+                rawBuffer = '';
+              }
+            }
+          }
+          updateStreamingUI(streamPartialThinking, streamPartialContent, thinkingDone);
+        }
+      }
+    }
+
+    // Flush any remaining buffer
+    if (rawBuffer) {
+      if (inThinkTag) streamPartialThinking += rawBuffer;
+      else streamPartialContent += rawBuffer;
+    }
+
+    const thoughtSecs = ((Date.now() - streamStartMs) / 1000).toFixed(1);
+    let finalContent = streamPartialContent.trim();
+    if (webSources.length && finalContent) {
+      const srcLines = webSources.slice(0, 6).map((s, idx) =>
+        `[${idx + 1}] [${(s.title || s.url).replace(/[\[\]]/g, '')}](${s.url})`
+      ).join(' · ');
+      finalContent += `\n\n---\n**Sources:** ${srcLines}`;
+    }
+    const finalMsg = {
+      id: uid(),
+      role: 'assistant',
+      content: finalContent,
+      thinking: streamPartialThinking.trim(),
+      interjection: false,
+      thoughtSecs: streamPartialThinking.trim() ? thoughtSecs : '',
+      ts: Math.floor(Date.now() / 1000),
+    };
+    if (finalMsg.content || finalMsg.thinking) {
+      messages.push(finalMsg);
+    }
+
+    removeStreamingNode();
+    setStreamingUIState(false);
+    renderMessages();
+    await persistActiveChat();
+
+    // Auto-read response with TTS if speaker is toggled ON
+    if (autoSpeak && finalMsg.content) {
+      speakText(finalMsg.content, finalMsg.id);
+    }
+  } catch (err) {
+    removeStreamingNode();
+    if (err.name === 'AbortError' && pendingInterjection) {
+      const interjectText = pendingInterjection;
+      pendingInterjection = null;
+
+      // Save partial assistant thought/content if any existed
+      if (streamPartialThinking.trim() || streamPartialContent.trim()) {
+        messages.push({
+          id: uid(),
+          role: 'assistant',
+          content: streamPartialContent.trim(),
+          thinking: streamPartialThinking.trim(),
+          interjection: false,
+          thoughtSecs: ((Date.now() - streamStartMs) / 1000).toFixed(1),
+          ts: Math.floor(Date.now() / 1000),
+        });
+      }
+
+      // Append the User interjection message
+      messages.push({
+        id: uid(),
+        role: 'user',
+        content: interjectText,
+        thinking: '',
+        interjection: true,
+        ts: Math.floor(Date.now() / 1000),
+      });
+      renderMessages();
+      await persistActiveChat();
+      // Immediately continue generation with the interjection included!
+      return runStream();
+    }
+
+    if (err.name === 'AbortError') {
+      if (streamPartialContent.trim() || streamPartialThinking.trim()) {
+        messages.push({
+          id: uid(),
+          role: 'assistant',
+          content: streamPartialContent.trim() || '(Stopped)',
+          thinking: streamPartialThinking.trim(),
+          interjection: false,
+          thoughtSecs: ((Date.now() - streamStartMs) / 1000).toFixed(1),
+          ts: Math.floor(Date.now() / 1000),
+        });
+      }
+    } else {
+      messages.push({
+        id: uid(),
+        role: 'assistant',
+        content: `⚠ Error: ${err.message}`,
+        thinking: '',
+        interjection: false,
+        ts: Math.floor(Date.now() / 1000),
+      });
+    }
+    setStreamingUIState(false);
+    renderMessages();
+    await persistActiveChat();
+  }
+}
+
+function removeStreamingNode() {
+  const n = document.getElementById('streaming-row');
+  if (n) n.remove();
+}
+
+// ── TTS (audio.cpp, defaults to Qwen3-TTS 0.6B) ───────────────────────────────
+function toggleAutoSpeaker() {
+  autoSpeak = !autoSpeak;
+  const btn = document.getElementById('speaker-toggle');
+  const icon = document.getElementById('speaker-icon');
+  if (autoSpeak) {
+    btn.classList.add('btn-active');
+    icon.textContent = '🔊';
+    btn.title = 'Auto-read responses ON (click to mute)';
+    // If there is a latest assistant message, offer/read it right away when turning on
+    const lastAssist = [...messages].reverse().find(m => m.role === 'assistant' && m.content);
+    if (lastAssist && !isStreaming) {
+      speakText(lastAssist.content, lastAssist.id);
+    }
+  } else {
+    btn.classList.remove('btn-active');
+    icon.textContent = '🔇';
+    btn.title = 'Auto-read responses OFF (muted)';
+    stopTtsPlayback();
+  }
+}
+
+function cleanTextForTts(md) {
+  return (md || '')
+    .replace(/```[\s\S]*?```/g, ' code block ')
+    .replace(/`([^`]+)`/g, '$1')
+    .replace(/\[([^\]]+)\]\([^)]+\)/g, '$1')
+    .replace(/[#*_~>]/g, '')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function speakMessageById(id) {
+  if (speakingMsgId === id) {
+    stopTtsPlayback();
+    return;
+  }
+  const m = messages.find(x => x.id === id);
+  if (m && m.content) speakText(m.content, id);
+}
+
+async function speakText(rawText, msgId = null) {
+  stopTtsPlayback();
+  const clean = cleanTextForTts(rawText);
+  if (!clean) return;
+
+  speakingMsgId = msgId;
+  renderMessages();
+
+  const bar = document.getElementById('tts-bar');
+  const lbl = document.getElementById('tts-bar-label');
+  const quote = document.getElementById('tts-bar-quote');
+  const modelName = cfg.tts_model || 'Qwen3-TTS-12Hz-0.6B-Base';
+  const voiceName = cfg.tts_voice || document.getElementById('voice-select').value || 'en_woman';
+
+  bar.classList.add('visible');
+  lbl.textContent = `🔊 Sending to audio.cpp (${modelName} · ${voiceName})…`;
+  quote.textContent = `"${clean}"`;
+
+  ttsAbortCtrl = new AbortController();
+  try {
+    const r = await fetch('/api/tts/speak', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        text: clean,
+        model_id: modelName,
+        voice: voiceName,
+        language: cfg.tts_language || 'en',
+      }),
+      signal: ttsAbortCtrl.signal,
+    });
+    if (!r.ok) {
+      const errTxt = await r.text();
+      lbl.textContent = `⚠ TTS error: ${errTxt.slice(0, 140)}`;
+      speakingMsgId = null;
+      renderMessages();
+      return;
+    }
+    const blob = await r.blob();
+    const url = URL.createObjectURL(blob);
+    currentAudio = new Audio(url);
+    lbl.textContent = `🔊 Reading (${voiceName}):`;
+    currentAudio.onended = () => {
+      URL.revokeObjectURL(url);
+      stopTtsPlayback();
+    };
+    currentAudio.onerror = () => {
+      URL.revokeObjectURL(url);
+      stopTtsPlayback();
+    };
+    await currentAudio.play();
+  } catch (e) {
+    if (e.name !== 'AbortError') {
+      lbl.textContent = `⚠ TTS failed: ${e.message}`;
+    }
+    speakingMsgId = null;
+    renderMessages();
+  }
+}
+
+function stopTtsPlayback() {
+  if (ttsAbortCtrl) { ttsAbortCtrl.abort(); ttsAbortCtrl = null; }
+  if (currentAudio) {
+    try { currentAudio.pause(); currentAudio.src = ''; } catch (_) {}
+    currentAudio = null;
+  }
+  speakingMsgId = null;
+  document.getElementById('tts-bar').classList.remove('visible');
+  renderMessages();
+}
+
+// ── Live Whisper STT (Rolling 16kHz PCM -> Fast Live Transcription) ───────────
+async function toggleRecording() {
+  if (isRecording) {
+    await stopRecording(true);
+  } else {
+    await startRecording();
+  }
+}
+
+async function startRecording() {
+  if (!navigator.mediaDevices || !navigator.mediaDevices.getUserMedia) {
+    alert('Microphone requires a secure context (localhost or HTTPS).\nEnable HTTPS in Webchat addon settings for LAN devices.');
+    return;
+  }
+  try {
+    mediaStream = await navigator.mediaDevices.getUserMedia({
+      audio: { channelCount: 1, echoCancellation: true, noiseSuppression: true, autoGainControl: true }
+    });
+  } catch (e) {
+    alert('Microphone permission denied: ' + e.message);
+    return;
+  }
+
+  audioCtx = new (window.AudioContext || window.webkitAudioContext)();
+  const src = audioCtx.createMediaStreamSource(mediaStream);
+  scriptNode = audioCtx.createScriptProcessor(4096, 1, 1);
+
+  pcmChunks = [];
+  totalSamples = 0;
+  lastTranscribedSamples = 0;
+  liveTranscript = '';
+  hadSpeech = false;
+  lastSpeechTime = Date.now();
+  isRecording = true;
+
+  const srcRate = audioCtx.sampleRate;
+  scriptNode.onaudioprocess = (ev) => {
+    if (!isRecording) return;
+    const input = ev.inputBuffer.getChannelData(0);
+    // Compute RMS for VU meter & voice activity
+    let sum = 0;
+    for (let i = 0; i < input.length; i++) sum += input[i] * input[i];
+    const rms = Math.sqrt(sum / input.length);
+    const pct = Math.min(100, Math.round(rms * 420));
+    const vu = document.getElementById('vu-fill');
+    if (vu) vu.style.width = pct + '%';
+    if (rms > 0.014) {
+      hadSpeech = true;
+      lastSpeechTime = Date.now();
+    }
+
+    // Downsample to 16kHz mono Int16 right away
+    const down = downsampleTo16k(input, srcRate);
+    pcmChunks.push(down);
+    totalSamples += down.length;
+  };
+
+  src.connect(scriptNode);
+  scriptNode.connect(audioCtx.destination);
+
+  document.getElementById('mic-btn').classList.add('mic-recording');
+  document.getElementById('speech-box').classList.add('visible');
+  const boxText = document.getElementById('speech-live-text');
+  boxText.className = 'speech-live-text placeholder';
+  boxText.textContent = 'Speak now — transcribing live…';
+  document.getElementById('speech-status').textContent = 'Listening (live Whisper STT)…';
+
+  // Live rolling transcription loop every 850ms
+  sttTimer = setInterval(() => {
+    if (!isRecording || sttInFlight) return;
+    if (totalSamples - lastTranscribedSamples >= 6400 && hadSpeech) {
+      transcribeCurrentAudio(false);
+    }
+  }, 850);
+}
+
+async function transcribeCurrentAudio(isFinal) {
+  if (!pcmChunks.length) return '';
+  sttInFlight = true;
+  const sampleCount = totalSamples;
+  const wavBlob = encodePcm16ToWav(pcmChunks, sampleCount, 16000);
+  lastTranscribedSamples = sampleCount;
+
+  const form = new FormData();
+  form.append('file', wavBlob, 'live.wav');
+  form.append('response_format', 'json');
+
+  try {
+    const r = await fetch('/api/stt/transcribe', { method: 'POST', body: form });
+    if (r.ok) {
+      const d = await r.json();
+      const txt = (d.text || '').trim();
+      if (txt) {
+        liveTranscript = txt;
+        const boxText = document.getElementById('speech-live-text');
+        boxText.className = 'speech-live-text';
+        boxText.textContent = liveTranscript;
+        boxText.scrollTop = boxText.scrollHeight;
+        // Also mirror live into the chat input so user sees it instantly
+        const inp = document.getElementById('chat-input');
+        inp.value = liveTranscript;
+        autoGrow(inp);
+      }
+    } else if (isFinal) {
+      const errTxt = await r.text();
+      document.getElementById('speech-status').textContent = 'Whisper error: ' + errTxt.slice(0, 80);
+    }
+  } catch (e) {
+    if (isFinal) document.getElementById('speech-status').textContent = 'STT error: ' + e.message;
+  } finally {
+    sttInFlight = false;
+  }
+  return liveTranscript;
+}
+
+async function stopRecording(commitText) {
+  if (!isRecording) return;
+  isRecording = false;
+  if (sttTimer) { clearInterval(sttTimer); sttTimer = null; }
+  if (scriptNode) { try { scriptNode.disconnect(); } catch (_) {} scriptNode = null; }
+  if (audioCtx) { try { audioCtx.close(); } catch (_) {} audioCtx = null; }
+  if (mediaStream) { mediaStream.getTracks().forEach(t => t.stop()); mediaStream = null; }
+  document.getElementById('mic-btn').classList.remove('mic-recording');
+
+  if (commitText && totalSamples > 3200 && totalSamples > lastTranscribedSamples) {
+    document.getElementById('speech-status').textContent = 'Finishing…';
+    // Wait briefly if an in-flight live pass is running
+    let waits = 0;
+    while (sttInFlight && waits < 20) { await new Promise(r => setTimeout(r, 80)); waits++; }
+    await transcribeCurrentAudio(true);
+  }
+
+  document.getElementById('speech-box').classList.remove('visible');
+
+  if (commitText && liveTranscript.trim()) {
+    const inp = document.getElementById('chat-input');
+    inp.value = liveTranscript.trim();
+    autoGrow(inp);
+    if (autoSendVoice) {
+      sendOrInterject();
+    } else {
+      inp.focus();
+    }
+  }
+}
+
+function cancelRecording() {
+  liveTranscript = '';
+  stopRecording(false);
+}
+
+function downsampleTo16k(float32, srcRate) {
+  if (srcRate === 16000) {
+    const out = new Int16Array(float32.length);
+    for (let i = 0; i < float32.length; i++) {
+      const s = Math.max(-1, Math.min(1, float32[i]));
+      out[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+    }
+    return out;
+  }
+  const ratio = srcRate / 16000;
+  const newLen = Math.floor(float32.length / ratio);
+  const out = new Int16Array(newLen);
+  for (let i = 0; i < newLen; i++) {
+    const idx = Math.floor(i * ratio);
+    const s = Math.max(-1, Math.min(1, float32[idx]));
+    out[i] = s < 0 ? s * 0x8000 : s * 0x7FFF;
+  }
+  return out;
+}
+
+function encodePcm16ToWav(chunks, totalLen, sampleRate) {
+  const buf = new ArrayBuffer(44 + totalLen * 2);
+  const view = new DataView(buf);
+  const writeStr = (off, s) => { for (let i = 0; i < s.length; i++) view.setUint8(off + i, s.charCodeAt(i)); };
+  writeStr(0, 'RIFF');
+  view.setUint32(4, 36 + totalLen * 2, true);
+  writeStr(8, 'WAVE');
+  writeStr(12, 'fmt ');
+  view.setUint32(16, 16, true);
+  view.setUint16(20, 1, true); // PCM
+  view.setUint16(22, 1, true); // Mono
+  view.setUint32(24, sampleRate, true);
+  view.setUint32(28, sampleRate * 2, true);
+  view.setUint16(32, 2, true);
+  view.setUint16(34, 16, true);
+  writeStr(36, 'data');
+  view.setUint32(40, totalLen * 2, true);
+  let off = 44;
+  for (const ch of chunks) {
+    for (let i = 0; i < ch.length; i++) {
+      view.setInt16(off, ch[i], true);
+      off += 2;
+    }
+  }
+  return new Blob([buf], { type: 'audio/wav' });
+}
+
+// ── Settings Modal ────────────────────────────────────────────────────────────
+function openSettings() {
+  document.getElementById('set-api-key').value = cfg.api_key || '';
+  document.getElementById('set-sys-prompt').value = cfg.system_prompt || '';
+  document.getElementById('set-tts-lang').value = cfg.tts_language || 'en';
+  document.getElementById('set-whisper-url').value = cfg.whisper_url || '';
+  document.getElementById('set-auto-send-voice').checked = autoSendVoice;
+
+  const mSel = document.getElementById('set-tts-model');
+  const modelList = ttsModels.length ? ttsModels : [{ id: cfg.tts_model || 'Qwen3-TTS-12Hz-0.6B-Base' }];
+  mSel.innerHTML = modelList.map(m => `<option value="${esc(m.id)}"${m.id === cfg.tts_model ? ' selected' : ''}>${esc(m.id)}</option>`).join('');
+  onSettingsTtsModelChange();
+
+  document.getElementById('settings-modal').classList.add('open');
+}
+
+function onSettingsTtsModelChange() {
+  const mId = document.getElementById('set-tts-model').value;
+  const vSel = document.getElementById('set-tts-voice');
+  const voices = getVoicesForModel(mId);
+  const cur = cfg.tts_voice || voices[0] || '';
+  vSel.innerHTML = voices.map(v => `<option value="${esc(v)}"${v === cur ? ' selected' : ''}>${esc(v)}</option>`).join('');
+}
+
+function closeSettings() {
+  document.getElementById('settings-modal').classList.remove('open');
+}
+
+async function saveSettings() {
+  cfg.llm_url = 'http://127.0.0.1:8080/v1';
+  cfg.model_id = '';
+  cfg.api_key = document.getElementById('set-api-key').value.trim();
+  cfg.system_prompt = document.getElementById('set-sys-prompt').value;
+  cfg.tts_model = document.getElementById('set-tts-model').value;
+  cfg.tts_voice = document.getElementById('set-tts-voice').value;
+  cfg.tts_language = document.getElementById('set-tts-lang').value.trim() || 'en';
+  cfg.whisper_url = document.getElementById('set-whisper-url').value.trim();
+  autoSendVoice = document.getElementById('set-auto-send-voice').checked;
+  try { localStorage.setItem('webchat_auto_send_voice', autoSendVoice ? '1' : '0'); } catch (_) {}
+
+  await fetch('/api/config', {
+    method: 'POST', headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(cfg),
+  }).catch(() => {});
+
+  populateVoiceSelect();
+  loadModels();
+  closeSettings();
+}
+
+// ── Helpers ───────────────────────────────────────────────────────────────────
+function toggleSidebar() {
+  document.getElementById('sidebar').classList.toggle('collapsed');
+}
+
+function copyMessageById(id) {
+  const m = messages.find(x => x.id === id);
+  if (m && m.content) navigator.clipboard?.writeText(m.content).catch(() => {});
+}
+
+function uid() {
+  return 'm-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 8);
+}
+
+function esc(s) {
+  return String(s ?? '').replace(/&/g,'&amp;').replace(/</g,'&lt;').replace(/>/g,'&gt;').replace(/"/g,'&quot;');
+}
+
+function formatTime(ts) {
+  if (!ts) return '';
+  const d = new Date(ts * 1000);
+  return d.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' });
+}
+
+function renderMarkdown(src) {
+  let s = esc(src || '');
+  // Fenced code blocks
+  s = s.replace(/```(\w*)\n([\s\S]*?)```/g, (_, lang, code) => `<pre><code>${code}</code></pre>`);
+  // Inline code
+  s = s.replace(/`([^`\n]+)`/g, '<code>$1</code>');
+  // Bold & italic
+  s = s.replace(/\*\*([^*]+)\*\*/g, '<strong>$1</strong>');
+  s = s.replace(/\*([^*\n]+)\*/g, '<em>$1</em>');
+  // Links
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^)\s]+)\)/g, '<a href="$2" target="_blank" rel="noopener noreferrer">$1</a>');
+  // Line breaks outside <pre>
+  const parts = s.split(/(<pre>[\s\S]*?<\/pre>)/g);
+  return parts.map(p => p.startsWith('<pre>') ? p : p.replace(/\n/g, '<br>')).join('');
+}
+
+init();
+</script>
+</body>
+</html>

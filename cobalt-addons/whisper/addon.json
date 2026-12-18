@@ -5,6 +5,7 @@
   "version": "0.1.0",
   "category": "stt",
   "engine": "whisper",
+  "dependencies": [],
   "description": "Runs whisper.cpp as a detached always-on background service on port 8081 so local apps and LAN devices can transcribe audio anytime.",
   "cli": {
     "start": "cobalt-server -a whisper -start",

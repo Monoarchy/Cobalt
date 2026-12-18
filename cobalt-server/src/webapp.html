@@ -2007,8 +2007,8 @@ function readWebchatAddonForm() {
     host: (g('addon-wc-host')?.value || wc.host || '0.0.0.0').trim(),
     port: Number(g('addon-wc-port')?.value || wc.port || 8084),
     https: !!g('addon-wc-https')?.checked,
-    llm_url: (g('addon-wc-llm')?.value || wc.llm_url || 'http://127.0.0.1:8080/v1').trim(),
-    model_id: (g('addon-wc-model')?.value ?? wc.model_id ?? '').trim(),
+    llm_url: 'http://127.0.0.1:8080/v1',
+    model_id: '',
     api_key: (g('addon-wc-key')?.value ?? wc.api_key ?? '').trim(),
     system_prompt: (g('addon-wc-sys')?.value ?? wc.system_prompt ?? 'You are a helpful, concise AI assistant.'),
     tts_model: (g('addon-wc-tts-model')?.value || wc.tts_model || 'Qwen3-TTS-12Hz-0.6B-Base').trim(),
@@ -2249,7 +2249,7 @@ function renderAddonsBody() {
       <div class="engine-group" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;padding:12px;">
         <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Host</label><input id="addon-wc-host" class="input" value="${esc(wcCfg.host || '0.0.0.0')}" style="width:100%;" /></div>
         <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Port</label><input id="addon-wc-port" type="number" class="input" value="${wcCfg.port || 8084}" style="width:100%;" /></div>
-        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">LLM Endpoint</label><input id="addon-wc-llm" class="input" value="${esc(wcCfg.llm_url || 'http://127.0.0.1:8080/v1')}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">LLM Backend</label><div class="input" style="width:100%;opacity:0.85;cursor:default;">Auto — active LLM on :8080</div></div>
         <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">audio.cpp TTS Model</label>
           <select id="addon-wc-tts-model" class="input" style="width:100%;">
             ${(wcModels.length ? wcModels : [{ id: wcCfg.tts_model || 'Qwen3-TTS-12Hz-0.6B-Base' }]).map(m =>

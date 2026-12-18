@@ -403,21 +403,71 @@ async fn handle_index() -> Response {
     Html(html).into_response()
 }
 
+const LLM_8080_BASE: &str = "http://127.0.0.1:8080";
+
+/// Query Cobalt Server on `:8080` for whatever LLM is currently loaded.
+/// Falls back to `/v1/models` if a non-Cobalt OpenAI server is bound to `:8080`.
+async fn resolve_active_llm_on_8080(
+    client: &reqwest::Client,
+    api_key: &str,
+) -> (bool, Option<String>) {
+    let mut req = client
+        .get(format!("{}/api/v1/cobalt/status", LLM_8080_BASE))
+        .timeout(Duration::from_secs(2));
+    if !api_key.trim().is_empty() {
+        req = req.bearer_auth(api_key.trim());
+    }
+    if let Ok(resp) = req.send().await {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<Value>().await {
+                let llm_running = v
+                    .pointer("/backends/llm/running")
+                    .and_then(|x| x.as_bool())
+                    .or_else(|| v.pointer("/backend/running").and_then(|x| x.as_bool()))
+                    .unwrap_or(false);
+                let llm_model = v
+                    .pointer("/backends/llm/model_id")
+                    .and_then(|x| x.as_str())
+                    .or_else(|| v.pointer("/backend/model_id").and_then(|x| x.as_str()))
+                    .map(String::from);
+                return (llm_running, llm_model);
+            }
+        }
+    }
+    // Fallback for any generic OpenAI-compatible server on :8080
+    let mut mreq = client
+        .get(format!("{}/v1/models", LLM_8080_BASE))
+        .timeout(Duration::from_secs(2));
+    if !api_key.trim().is_empty() {
+        mreq = mreq.bearer_auth(api_key.trim());
+    }
+    if let Ok(resp) = mreq.send().await {
+        if resp.status().is_success() {
+            if let Ok(v) = resp.json::<Value>().await {
+                let first = v
+                    .pointer("/data/0/id")
+                    .and_then(|x| x.as_str())
+                    .map(String::from);
+                if first.is_some() {
+                    return (true, first);
+                }
+            }
+        }
+    }
+    (false, None)
+}
+
 async fn handle_health(State(st): State<Arc<WebchatState>>) -> Json<Value> {
     let wcfg = st.cfg.read().clone();
     let whisper_running = is_whisper_addon_running();
     let audiocpp_available =
         resolve_audiocpp_cli_bin().is_some() && !list_installed_audiocpp_models().is_empty();
-
-    let llm_base = wcfg.llm_url.trim_end_matches('/');
-    let llm_reachable = st
-        .client
-        .get(format!("{}/models", llm_base))
-        .timeout(Duration::from_secs(2))
-        .send()
-        .await
-        .map(|r| r.status().is_success())
-        .unwrap_or(false);
+    let key = if !wcfg.api_key.trim().is_empty() {
+        wcfg.api_key.as_str()
+    } else {
+        st.server_cfg.api_key.as_str()
+    };
+    let (llm_running, active_model) = resolve_active_llm_on_8080(&st.client, key).await;
 
     Json(json!({
         "status": "ok",
@@ -425,9 +475,12 @@ async fn handle_health(State(st): State<Arc<WebchatState>>) -> Json<Value> {
         "addon": "webchat",
         "port": wcfg.port,
         "https": wcfg.https,
-        "llm_reachable": llm_reachable,
+        "llm_port": 8080,
+        "llm_reachable": llm_running,
+        "active_model": active_model,
         "whisper_running": whisper_running,
         "audiocpp_available": audiocpp_available,
+        "web_research_api": true,
     }))
 }
 
@@ -452,40 +505,60 @@ async fn handle_config_post(
 
 async fn handle_models(State(st): State<Arc<WebchatState>>) -> Response {
     let wcfg = st.cfg.read().clone();
-    let url = format!("{}/models", wcfg.llm_url.trim_end_matches('/'));
-    let mut req = st.client.get(&url).timeout(Duration::from_secs(5));
-    if !wcfg.api_key.trim().is_empty() {
-        req = req.bearer_auth(wcfg.api_key.trim());
-    }
-    match req.send().await {
-        Ok(resp) => {
-            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
-            let bytes = resp.bytes().await.unwrap_or_default();
-            (status, [(header::CONTENT_TYPE, "application/json")], bytes).into_response()
-        }
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "error": format!("LLM unreachable: {}", e), "data": [] })),
-        )
-            .into_response(),
-    }
+    let key = if !wcfg.api_key.trim().is_empty() {
+        wcfg.api_key.as_str()
+    } else {
+        st.server_cfg.api_key.as_str()
+    };
+    let (running, active_model) = resolve_active_llm_on_8080(&st.client, key).await;
+    let data: Vec<Value> = match &active_model {
+        Some(id) if running => vec![json!({ "id": id, "object": "model", "loaded": true })],
+        _ => Vec::new(),
+    };
+    Json(json!({
+        "object": "list",
+        "port": 8080,
+        "running": running,
+        "active_model": active_model,
+        "data": data,
+    }))
+    .into_response()
 }
 
 async fn handle_chat_stream(
     State(st): State<Arc<WebchatState>>,
-    Json(body): Json<Value>,
+    Json(mut body): Json<Value>,
 ) -> Response {
     let wcfg = st.cfg.read().clone();
-    let url = format!("{}/chat/completions", wcfg.llm_url.trim_end_matches('/'));
+    let key = if !wcfg.api_key.trim().is_empty() {
+        wcfg.api_key.clone()
+    } else {
+        st.server_cfg.api_key.clone()
+    };
+
+    // Always use whatever LLM is currently loaded on port :8080.
+    let (running, active_model) = resolve_active_llm_on_8080(&st.client, &key).await;
+    if !running {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({
+                "error": "No LLM is currently loaded on port :8080. Start a model in Cobalt Server first."
+            })),
+        )
+            .into_response();
+    }
+    if let (Some(obj), Some(mid)) = (body.as_object_mut(), active_model) {
+        obj.insert("model".to_string(), json!(mid));
+    }
+
+    let url = format!("{}/v1/chat/completions", LLM_8080_BASE);
     let mut req = st
         .client
         .post(&url)
         .json(&body)
         .timeout(Duration::from_secs(600));
-    if !wcfg.api_key.trim().is_empty() {
-        req = req.bearer_auth(wcfg.api_key.trim());
-    } else if !st.server_cfg.api_key.trim().is_empty() {
-        req = req.bearer_auth(st.server_cfg.api_key.trim());
+    if !key.trim().is_empty() {
+        req = req.bearer_auth(key.trim());
     }
 
     match req.send().await {
@@ -953,6 +1026,9 @@ pub fn build_webchat_router(server_cfg: CobaltServerConfig, wcfg: WebchatAddonCo
         .route("/api/stt/transcribe", post(handle_stt_transcribe))
         .route("/api/tts/voices", get(handle_tts_voices))
         .route("/api/tts/speak", post(handle_tts_speak))
+        .route("/api/web/search", post(handle_web_search))
+        .route("/api/web/fetch", post(handle_web_fetch))
+        .route("/api/web/research", post(handle_web_research))
         .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -1025,6 +1101,517 @@ async fn wait_for_shutdown_signal() {
     }
 }
 
+// ── Internet Search & Research API (/api/web/search, /api/web/fetch, /api/web/research) ──
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct WebSearchResult {
+    pub title: String,
+    pub url: String,
+    pub snippet: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct WebSearchRequest {
+    query: String,
+    #[serde(default = "default_max_results")]
+    max_results: usize,
+}
+fn default_max_results() -> usize {
+    6
+}
+
+#[derive(Debug, Deserialize)]
+struct WebFetchRequest {
+    url: String,
+    #[serde(default = "default_fetch_chars")]
+    max_chars: usize,
+}
+fn default_fetch_chars() -> usize {
+    8000
+}
+
+#[derive(Debug, Deserialize)]
+struct WebResearchRequest {
+    query: String,
+    #[serde(default = "default_research_results")]
+    max_results: usize,
+    #[serde(default = "default_research_fetch")]
+    fetch_pages: usize,
+    #[serde(default = "default_research_chars")]
+    max_chars_per_page: usize,
+}
+fn default_research_results() -> usize {
+    5
+}
+fn default_research_fetch() -> usize {
+    3
+}
+fn default_research_chars() -> usize {
+    3500
+}
+
+fn percent_encode(s: &str) -> String {
+    let mut out = String::with_capacity(s.len() * 2);
+    for b in s.bytes() {
+        match b {
+            b'A'..=b'Z' | b'a'..=b'z' | b'0'..=b'9' | b'-' | b'_' | b'.' | b'~' => {
+                out.push(b as char);
+            }
+            b' ' => out.push('+'),
+            _ => out.push_str(&format!("%{:02X}", b)),
+        }
+    }
+    out
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%' && i + 2 < bytes.len() {
+            if let Ok(hex) = std::str::from_utf8(&bytes[i + 1..i + 3]) {
+                if let Ok(v) = u8::from_str_radix(hex, 16) {
+                    out.push(v);
+                    i += 3;
+                    continue;
+                }
+            }
+        } else if bytes[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+fn decode_html_entities(s: &str) -> String {
+    s.replace("&amp;", "&")
+        .replace("&lt;", "<")
+        .replace("&gt;", ">")
+        .replace("&quot;", "\"")
+        .replace("&#39;", "'")
+        .replace("&#x27;", "'")
+        .replace("&nbsp;", " ")
+}
+
+/// Strip `<script>`, `<style>`, `<noscript>`, `<svg>`, HTML tags, and collapse whitespace.
+pub(crate) fn html_to_plain_text(html: &str) -> (String, String) {
+    let lower = html.to_ascii_lowercase();
+    // Extract <title>...</title>
+    let title = if let Some(ts) = lower.find("<title") {
+        if let Some(gt) = lower[ts..].find('>') {
+            let start = ts + gt + 1;
+            if let Some(end_rel) = lower[start..].find("</title>") {
+                decode_html_entities(html[start..start + end_rel].trim())
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        }
+    } else {
+        String::new()
+    };
+
+    // Drop script/style/noscript/svg blocks
+    let mut cleaned = String::with_capacity(html.len());
+    let mut i = 0usize;
+    let h_bytes = html.as_bytes();
+    while i < h_bytes.len() {
+        if h_bytes[i] == b'<' {
+            let rest_lo = &lower[i..];
+            let skip_tag = ["<script", "<style", "<noscript", "<svg", "<title"]
+                .iter()
+                .find(|t| rest_lo.starts_with(*t));
+            if let Some(tag) = skip_tag {
+                let close = format!("</{}", &tag[1..]);
+                if let Some(end_rel) = rest_lo.find(&close) {
+                    let after = i + end_rel + close.len();
+                    if let Some(gt) = lower[after..].find('>') {
+                        i = after + gt + 1;
+                        cleaned.push(' ');
+                        continue;
+                    }
+                }
+            }
+            if let Some(gt) = html[i..].find('>') {
+                let tag_str = &lower[i..i + gt + 1];
+                if tag_str.starts_with("<p")
+                    || tag_str.starts_with("<br")
+                    || tag_str.starts_with("<li")
+                    || tag_str.starts_with("<h")
+                    || tag_str.starts_with("<div")
+                    || tag_str.starts_with("<tr")
+                {
+                    cleaned.push('\n');
+                }
+                i += gt + 1;
+                continue;
+            }
+        }
+        // Copy next UTF-8 char
+        if let Some(ch) = html[i..].chars().next() {
+            cleaned.push(ch);
+            i += ch.len_utf8();
+        } else {
+            break;
+        }
+    }
+
+    let decoded = decode_html_entities(&cleaned);
+    let mut lines = Vec::new();
+    for line in decoded.lines() {
+        let collapsed: String = line.split_whitespace().collect::<Vec<_>>().join(" ");
+        if !collapsed.is_empty() {
+            lines.push(collapsed);
+        }
+    }
+    (title, lines.join("\n"))
+}
+
+/// Basic SSRF guard: only allow public http(s) URLs, rejecting localhost / private LAN / metadata IPs.
+pub(crate) fn is_safe_public_url(raw: &str) -> bool {
+    let trimmed = raw.trim();
+    let rest = if let Some(r) = trimmed.strip_prefix("https://") {
+        r
+    } else if let Some(r) = trimmed.strip_prefix("http://") {
+        r
+    } else {
+        return false;
+    };
+    let host_port = rest.split(['/', '?', '#']).next().unwrap_or("");
+    let host = host_port
+        .rsplit_once('@')
+        .map(|(_, h)| h)
+        .unwrap_or(host_port)
+        .trim_start_matches('[')
+        .split([':', ']'])
+        .next()
+        .unwrap_or("")
+        .to_ascii_lowercase();
+    if host.is_empty()
+        || host == "localhost"
+        || host.ends_with(".local")
+        || host.ends_with(".internal")
+        || host == "0.0.0.0"
+        || host == "::1"
+    {
+        return false;
+    }
+    if let Ok(ip) = host.parse::<std::net::IpAddr>() {
+        return match ip {
+            std::net::IpAddr::V4(v4) => {
+                !(v4.is_loopback()
+                    || v4.is_private()
+                    || v4.is_link_local()
+                    || v4.is_unspecified()
+                    || v4.is_broadcast())
+            }
+            std::net::IpAddr::V6(v6) => !(v6.is_loopback() || v6.is_unspecified()),
+        };
+    }
+    host.contains('.')
+}
+
+/// Parse DuckDuckGo HTML search results (`class="result__a"` + `class="result__snippet"`).
+pub(crate) fn parse_ddg_html(html: &str, max_results: usize) -> Vec<WebSearchResult> {
+    let mut results = Vec::new();
+    let mut pos = 0usize;
+    while results.len() < max_results {
+        let Some(rel) = html[pos..].find("result__a") else {
+            break;
+        };
+        let marker = pos + rel;
+        let tag_start = html[..marker].rfind('<').unwrap_or(marker);
+        let Some(tag_end_rel) = html[marker..].find('>') else {
+            break;
+        };
+        let tag_end = marker + tag_end_rel;
+        let tag_str = &html[tag_start..=tag_end];
+        let mut href = String::new();
+        if let Some(hpos) = tag_str.find("href=\"") {
+            let hstart = hpos + 6;
+            if let Some(hend) = tag_str[hstart..].find('"') {
+                href = decode_html_entities(&tag_str[hstart..hstart + hend]);
+            }
+        }
+        // Unwrap DDG redirect URL `//duckduckgo.com/l/?uddg=https%3A%2F%2F...`
+        if let Some(u_pos) = href.find("uddg=") {
+            let u_rest = &href[u_pos + 5..];
+            let u_enc = u_rest.split('&').next().unwrap_or(u_rest);
+            href = percent_decode(u_enc);
+        } else if href.starts_with("//") {
+            href = format!("https:{}", href);
+        }
+
+        let title_start = tag_end + 1;
+        let title_end = html[title_start..]
+            .find("</a>")
+            .map(|r| title_start + r)
+            .unwrap_or(title_start);
+        let (_, title_clean) = html_to_plain_text(&html[title_start..title_end]);
+        let title = title_clean.replace('\n', " ").trim().to_string();
+
+        // Look ahead for the matching result__snippet before the next result__a
+        let next_a = html[title_end..]
+            .find("result__a")
+            .map(|r| title_end + r)
+            .unwrap_or(html.len());
+        let window = &html[title_end..next_a];
+        let snippet = if let Some(spos) = window.find("result__snippet") {
+            if let Some(sgt) = window[spos..].find('>') {
+                let sstart = spos + sgt + 1;
+                let send = window[sstart..]
+                    .find("</a>")
+                    .or_else(|| window[sstart..].find("</div>"))
+                    .map(|r| sstart + r)
+                    .unwrap_or(window.len());
+                let (_, sc) = html_to_plain_text(&window[sstart..send]);
+                sc.replace('\n', " ").trim().to_string()
+            } else {
+                String::new()
+            }
+        } else {
+            String::new()
+        };
+
+        if !title.is_empty() && is_safe_public_url(&href) {
+            results.push(WebSearchResult {
+                title,
+                url: href,
+                snippet,
+            });
+        }
+        pos = title_end.saturating_add(4).min(html.len());
+    }
+    results
+}
+
+async fn perform_web_search(
+    client: &reqwest::Client,
+    query: &str,
+    max_results: usize,
+) -> Result<(String, Vec<WebSearchResult>), String> {
+    let q_enc = percent_encode(query);
+    let ddg_url = format!("https://html.duckduckgo.com/html/?q={}", q_enc);
+    if let Ok(resp) = client
+        .get(&ddg_url)
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36",
+        )
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(html) = resp.text().await {
+                let items = parse_ddg_html(&html, max_results);
+                if !items.is_empty() {
+                    return Ok(("duckduckgo".to_string(), items));
+                }
+            }
+        }
+    }
+
+    // Fallback: Wikipedia search API (reliable, zero-key, fast)
+    let wiki_url = format!(
+        "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit={}&utf8=&format=json",
+        q_enc, max_results
+    );
+    let resp = client
+        .get(&wiki_url)
+        .header(header::USER_AGENT, "CobaltServer/0.1 (https://github.com/Monoarchy/Cobalt)")
+        .timeout(Duration::from_secs(10))
+        .send()
+        .await
+        .map_err(|e| format!("Web search failed: {}", e))?;
+    let v: Value = resp
+        .json()
+        .await
+        .map_err(|e| format!("Search parse failed: {}", e))?;
+    let mut out = Vec::new();
+    if let Some(arr) = v.pointer("/query/search").and_then(|a| a.as_array()) {
+        for item in arr.iter().take(max_results) {
+            let title = item.get("title").and_then(|s| s.as_str()).unwrap_or("").to_string();
+            let raw_snip = item.get("snippet").and_then(|s| s.as_str()).unwrap_or("");
+            let (_, snip) = html_to_plain_text(raw_snip);
+            let slug = title.replace(' ', "_");
+            if !title.is_empty() {
+                out.push(WebSearchResult {
+                    title,
+                    url: format!("https://en.wikipedia.org/wiki/{}", percent_encode(&slug).replace("%5F", "_")),
+                    snippet: snip.replace('\n', " "),
+                });
+            }
+        }
+    }
+    Ok(("wikipedia".to_string(), out))
+}
+
+async fn perform_web_fetch(
+    client: &reqwest::Client,
+    url: &str,
+    max_chars: usize,
+) -> Result<(String, String), String> {
+    if !is_safe_public_url(url) {
+        return Err("Only public http:// and https:// URLs are allowed.".into());
+    }
+    let resp = client
+        .get(url)
+        .header(
+            header::USER_AGENT,
+            "Mozilla/5.0 (X11; Linux x86_64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/128.0 Safari/537.36",
+        )
+        .timeout(Duration::from_secs(12))
+        .send()
+        .await
+        .map_err(|e| format!("Fetch error: {}", e))?;
+    if !resp.status().is_success() {
+        return Err(format!("HTTP {}", resp.status().as_u16()));
+    }
+    let body = resp.text().await.map_err(|e| format!("Read error: {}", e))?;
+    let (title, mut text) = html_to_plain_text(&body);
+    if text.chars().count() > max_chars {
+        text = text.chars().take(max_chars).collect::<String>() + "…";
+    }
+    Ok((title, text))
+}
+
+async fn handle_web_search(
+    State(st): State<Arc<WebchatState>>,
+    Json(req): Json<WebSearchRequest>,
+) -> Response {
+    let q = req.query.trim();
+    if q.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Missing non-empty 'query'" })),
+        )
+            .into_response();
+    }
+    let limit = req.max_results.clamp(1, 15);
+    match perform_web_search(&st.client, q, limit).await {
+        Ok((engine, results)) => Json(json!({
+            "ok": true,
+            "query": q,
+            "engine": engine,
+            "count": results.len(),
+            "results": results,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "ok": false, "error": e, "results": [] })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_web_fetch(
+    State(st): State<Arc<WebchatState>>,
+    Json(req): Json<WebFetchRequest>,
+) -> Response {
+    let max_chars = req.max_chars.clamp(256, 32_000);
+    match perform_web_fetch(&st.client, req.url.trim(), max_chars).await {
+        Ok((title, text)) => Json(json!({
+            "ok": true,
+            "url": req.url.trim(),
+            "title": title,
+            "chars": text.len(),
+            "text": text,
+        }))
+        .into_response(),
+        Err(e) => (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": e })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_web_research(
+    State(st): State<Arc<WebchatState>>,
+    Json(req): Json<WebResearchRequest>,
+) -> Response {
+    let q = req.query.trim();
+    if q.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "ok": false, "error": "Missing non-empty 'query'" })),
+        )
+            .into_response();
+    }
+    let max_results = req.max_results.clamp(1, 10);
+    let fetch_n = req.fetch_pages.clamp(0, max_results);
+    let max_chars = req.max_chars_per_page.clamp(500, 12_000);
+
+    let (engine, results) = match perform_web_search(&st.client, q, max_results).await {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
+
+    // Fetch top `fetch_n` pages in parallel for deep research context.
+    let futs = results.iter().enumerate().map(|(idx, r)| {
+        let client = st.client.clone();
+        let url = r.url.clone();
+        async move {
+            if idx < fetch_n {
+                perform_web_fetch(&client, &url, max_chars).await.ok()
+            } else {
+                None
+            }
+        }
+    });
+    let fetched_pages = futures_util::future::join_all(futs).await;
+
+    let mut sources = Vec::new();
+    let mut md = format!("### Live Web Research Results for: \"{}\"\n\n", q);
+    for (i, (r, fetched)) in results.iter().zip(fetched_pages.into_iter()).enumerate() {
+        let num = i + 1;
+        let (page_title, excerpt, did_fetch) = match fetched {
+            Some((t, txt)) if !txt.is_empty() => (
+                if t.is_empty() { r.title.clone() } else { t },
+                txt,
+                true,
+            ),
+            _ => (r.title.clone(), r.snippet.clone(), false),
+        };
+        md.push_str(&format!(
+            "[{}] **{}**\nURL: {}\n{}\n\n",
+            num, page_title, r.url, excerpt
+        ));
+        sources.push(json!({
+            "index": num,
+            "title": page_title,
+            "url": r.url,
+            "snippet": r.snippet,
+            "fetched": did_fetch,
+            "content_excerpt": excerpt,
+        }));
+    }
+
+    Json(json!({
+        "ok": true,
+        "query": q,
+        "engine": engine,
+        "source_count": sources.len(),
+        "sources": sources,
+        "context_markdown": md,
+    }))
+    .into_response()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1050,5 +1637,19 @@ mod tests {
         let cfg = WebchatAddonConfig::default();
         assert_eq!(cfg.tts_model, "Qwen3-TTS-12Hz-0.6B-Base");
         assert_eq!(cfg.port, 8084);
+    }
+
+    #[test]
+    fn web_research_ssrf_and_html_strip() {
+        assert!(is_safe_public_url("https://en.wikipedia.org/wiki/Rust"));
+        assert!(!is_safe_public_url("http://127.0.0.1:8080/health"));
+        assert!(!is_safe_public_url("http://localhost:9090"));
+        assert!(!is_safe_public_url("http://192.168.1.1/admin"));
+        assert!(!is_safe_public_url("file:///etc/passwd"));
+        let (title, txt) = html_to_plain_text(
+            "<html><head><title>Test &amp; Demo</title><style>body{color:red}</style></head><body><script>alert(1)</script><p>Hello <b>world</b></p></body></html>",
+        );
+        assert_eq!(title, "Test & Demo");
+        assert_eq!(txt, "Hello world");
     }
 }

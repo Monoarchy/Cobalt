@@ -84,8 +84,9 @@ if [[ "$BUILD_SERVER" -eq 1 ]]; then
     (cd "$SERVER_DIR" && cargo build --release)
   fi
 
-  cp "$SERVER_DIR/target/release/cobalt-server" "$INSTALL_DIR/cobalt-server"
-  chmod +x "$INSTALL_DIR/cobalt-server"
+  cp "$SERVER_DIR/target/release/cobalt-server" "$INSTALL_DIR/cobalt-server.tmp"
+  chmod +x "$INSTALL_DIR/cobalt-server.tmp"
+  mv -f "$INSTALL_DIR/cobalt-server.tmp" "$INSTALL_DIR/cobalt-server"
   log "Installed $INSTALL_DIR/cobalt-server"
 fi
 
@@ -97,8 +98,9 @@ if [[ "$BUILD_AGENT" -eq 1 ]]; then
   log "Building cobalt-agent (release)..."
   (cd "$AGENT_DIR" && cargo build --release -p opencode-cli)
 
-  cp "$AGENT_DIR/target/release/opencode" "$INSTALL_DIR/cobalt-bin"
-  chmod +x "$INSTALL_DIR/cobalt-bin"
+  cp "$AGENT_DIR/target/release/opencode" "$INSTALL_DIR/cobalt-bin.tmp"
+  chmod +x "$INSTALL_DIR/cobalt-bin.tmp"
+  mv -f "$INSTALL_DIR/cobalt-bin.tmp" "$INSTALL_DIR/cobalt-bin"
 
   cat > "$INSTALL_DIR/cobalt" <<EOF
 #!/usr/bin/env bash

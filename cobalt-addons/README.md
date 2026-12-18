@@ -1,12 +1,15 @@
 <h1 align="center">COBALT 0.1 — ADDONS</h1>
 
-Optional addons for **Cobalt 0.1** (`Monoarchy/Cobalt`). Addons live in their own folders and can be downloaded directly from GitHub inside Cobalt Server or via CLI.
+Optional addons for **Cobalt 0.1** (`Monoarchy/Cobalt`). Addons live in their own folders, can declare dependencies on other addons, and stay running in the background even after closing `cobalt-server`.
 
 ## Available Addons
 
-| Folder / ID | Description | Start / Stop |
-|---|---|---|
-| [`whisper/`](whisper) | Always-on `whisper.cpp` STT background service on port `:8081` for local & LAN devices | `cobalt-server -a whisper -start` / `-stop` |
+| Folder / ID | Dependencies | Description | Start / Stop |
+|---|---|---|---|
+| [`whisper/`](whisper) | — | Always-on `whisper.cpp` STT background service on port `:8081` for local & LAN devices | `cobalt-server -a whisper -start` / `-stop` |
+| [`webchat/`](webchat) | `whisper` | Always-on dark Webchat UI on port `:8084` with streaming thinking, mid-thought interjection, live Whisper mic, `audio.cpp` Qwen3-TTS 0.6B voices, and securely wiped server-side chats | `cobalt-server -a webchat -start` / `-stop` |
+
+Stop all running addons at once: `cobalt-server -a '*' -stop` (or `cobalt-server -a all -stop`).
 
 ---
 
