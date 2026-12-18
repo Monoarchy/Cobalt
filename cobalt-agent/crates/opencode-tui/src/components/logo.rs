@@ -12,10 +12,26 @@ use ratatui::{
 /// around the 2x2 center (4..=5, 4..=5). 20 / 4 = 5, so 4 symmetric 2px bars
 /// orbit seamlessly in a 5-step loop!
 const INNER_PERIMETER: [(usize, usize); 20] = [
-    (2, 2), (3, 2), (4, 2), (5, 2), (6, 2), (7, 2), // top edge (0..6)
-    (7, 3), (7, 4), (7, 5), (7, 6),                 // right edge (6..10)
-    (7, 7), (6, 7), (5, 7), (4, 7), (3, 7), (2, 7), // bottom edge (10..16)
-    (2, 6), (2, 5), (2, 4), (2, 3),                 // left edge (16..20)
+    (2, 2),
+    (3, 2),
+    (4, 2),
+    (5, 2),
+    (6, 2),
+    (7, 2), // top edge (0..6)
+    (7, 3),
+    (7, 4),
+    (7, 5),
+    (7, 6), // right edge (6..10)
+    (7, 7),
+    (6, 7),
+    (5, 7),
+    (4, 7),
+    (3, 7),
+    (2, 7), // bottom edge (10..16)
+    (2, 6),
+    (2, 5),
+    (2, 4),
+    (2, 3), // left edge (16..20)
 ];
 
 /// "COBALT" block lettering (35 cols x 5 rows)
@@ -43,15 +59,15 @@ fn build_svg_grid(step: usize) -> [[Option<Color>; 10]; 10] {
         grid[8][x] = Some(LOGO_BLUE);
         grid[9][x] = Some(LOGO_BLUE);
     }
-    for y in 1..9 {
-        grid[y][1] = Some(LOGO_BLUE);
-        grid[y][8] = Some(LOGO_BLUE);
+    for row in grid.iter_mut().take(9).skip(1) {
+        row[1] = Some(LOGO_BLUE);
+        row[8] = Some(LOGO_BLUE);
     }
 
     // Center 2x2 cream square (x=4..=5, y=4..=5)
-    for y in 4..6 {
-        for x in 4..6 {
-            grid[y][x] = Some(LOGO_CREAM);
+    for row in grid.iter_mut().take(6).skip(4) {
+        for cell in row.iter_mut().take(6).skip(4) {
+            *cell = Some(LOGO_CREAM);
         }
     }
 
@@ -86,6 +102,8 @@ fn svg_row_spans(grid: &[[Option<Color>; 10]; 10], pair_row: usize) -> Vec<Span<
     spans
 }
 
+/// Logo.
+#[derive(Debug)]
 pub struct Logo {
     _primary_color: Color,
     _muted_color: Color,
@@ -94,7 +112,9 @@ pub struct Logo {
 }
 
 impl Logo {
-    pub fn new(text_color: Color, text_muted_color: Color, bg_color: Color) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(text_color: Color, text_muted_color: Color, bg_color: Color) -> Self {
         Self {
             _primary_color: text_color,
             _muted_color: text_muted_color,
@@ -103,24 +123,25 @@ impl Logo {
         }
     }
 
-    pub fn with_animated(mut self, animated: bool) -> Self {
+    #[must_use]
+    /// With animated.
+    pub const fn with_animated(mut self, animated: bool) -> Self {
         self.animated = animated;
         self
     }
 
     /// Current rotation step (0..5), advancing every 140ms.
+    #[must_use]
     pub fn animation_step() -> usize {
         let ms = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_millis());
         ((ms / 140) % 5) as usize
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect) {
-        let word_style = Style::default()
-            .fg(LOGO_BLUE)
-            .add_modifier(Modifier::BOLD);
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect) {
+        let word_style = Style::default().fg(LOGO_BLUE).add_modifier(Modifier::BOLD);
         let step = if self.animated {
             Self::animation_step()
         } else {

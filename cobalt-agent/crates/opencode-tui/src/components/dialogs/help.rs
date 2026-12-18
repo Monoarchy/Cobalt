@@ -8,28 +8,37 @@ use ratatui::{
 
 use crate::theme::Theme;
 
+/// Help dialog.
+#[derive(Debug)]
 pub struct HelpDialog {
     open: bool,
 }
 
 impl HelpDialog {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self { open: false }
     }
 
-    pub fn open(&mut self) {
+    /// Open.
+    pub const fn open(&mut self) {
         self.open = true;
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -117,4 +126,3 @@ impl Default for HelpDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

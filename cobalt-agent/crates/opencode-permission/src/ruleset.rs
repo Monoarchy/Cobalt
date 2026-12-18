@@ -1,59 +1,69 @@
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+/// Permission action.
 pub enum PermissionAction {
     #[serde(rename = "allow")]
+    /// Allow variant.
     Allow,
     #[serde(rename = "deny")]
+    /// Deny variant.
     Deny,
     #[serde(rename = "ask")]
+    #[default]
+    /// Ask variant.
     Ask,
 }
 
-impl Default for PermissionAction {
-    fn default() -> Self {
-        Self::Ask
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Permission rule.
 pub struct PermissionRule {
+    /// Permission.
     pub permission: String,
+    /// Pattern.
     pub pattern: String,
+    /// Action.
     pub action: PermissionAction,
 }
 
+/// Permission ruleset type alias.
 pub type PermissionRuleset = Vec<PermissionRule>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+/// Config value.
 pub enum ConfigValue {
+    /// Action variant.
     Action(PermissionAction),
+    /// Patterns variant.
     Patterns(HashMap<String, PermissionAction>),
 }
 
+/// Config permission type alias.
 pub type ConfigPermission = HashMap<String, ConfigValue>;
 
 fn expand(pattern: &str) -> String {
     if let Some(home) = dirs::home_dir() {
-        if pattern.starts_with("~/") {
-            return format!("{}{}", home.display(), &pattern[1..]);
+        if let Some(rest) = pattern.strip_prefix("~/") {
+            return format!("{}/{rest}", home.display());
         }
         if pattern == "~" {
             return home.display().to_string();
         }
-        if pattern.starts_with("$HOME/") {
-            return format!("{}{}", home.display(), &pattern[5..]);
+        if let Some(rest) = pattern.strip_prefix("$HOME/") {
+            return format!("{}/{rest}", home.display());
         }
     }
     pattern.to_string()
 }
 
+#[must_use]
+/// From config.
 pub fn from_config(permission: &ConfigPermission) -> PermissionRuleset {
     let mut ruleset: PermissionRuleset = Vec::new();
 
-    for (key, value) in permission.iter() {
+    for (key, value) in permission {
         match value {
             ConfigValue::Action(action) => {
                 ruleset.push(PermissionRule {
@@ -63,7 +73,7 @@ pub fn from_config(permission: &ConfigPermission) -> PermissionRuleset {
                 });
             }
             ConfigValue::Patterns(patterns) => {
-                for (pattern, action) in patterns.iter() {
+                for (pattern, action) in patterns {
                     ruleset.push(PermissionRule {
                         permission: key.clone(),
                         pattern: expand(pattern),
@@ -77,10 +87,14 @@ pub fn from_config(permission: &ConfigPermission) -> PermissionRuleset {
     ruleset
 }
 
+#[must_use]
+/// Merge.
 pub fn merge(rulesets: &[PermissionRuleset]) -> PermissionRuleset {
-    rulesets.iter().flat_map(|r| r.clone()).collect()
+    rulesets.iter().flat_map(Clone::clone).collect()
 }
 
+#[must_use]
+/// Evaluate.
 pub fn evaluate(permission: &str, pattern: &str, rulesets: &[PermissionRuleset]) -> PermissionRule {
     let merged = merge(rulesets);
 
@@ -88,15 +102,14 @@ pub fn evaluate(permission: &str, pattern: &str, rulesets: &[PermissionRuleset])
         wildcard_match(permission, &rule.permission) && wildcard_match(pattern, &rule.pattern)
     });
 
-    let mut rule = matched.cloned().unwrap_or(PermissionRule {
+    let mut rule = matched.cloned().unwrap_or_else(|| PermissionRule {
         action: PermissionAction::Ask,
         permission: permission.to_string(),
         pattern: "*".to_string(),
     });
     if rule.action == PermissionAction::Ask
         && std::env::var("OPENCODE_AUTO_APPROVE")
-            .ok()
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
     {
         rule.action = PermissionAction::Allow;
     }
@@ -105,6 +118,8 @@ pub fn evaluate(permission: &str, pattern: &str, rulesets: &[PermissionRuleset])
 
 const EDIT_TOOLS: &[&str] = &["edit", "write", "patch", "multiedit"];
 
+#[must_use]
+/// Disabled.
 pub fn disabled(
     tools: &[String],
     ruleset: &PermissionRuleset,
@@ -138,84 +153,75 @@ fn wildcard_match(text: &str, pattern: &str) -> bool {
         return true;
     }
 
-    if pattern.starts_with('*') && pattern.ends_with('*') {
-        let middle = &pattern[1..pattern.len() - 1];
+    if let Some(middle) = pattern.strip_prefix('*').and_then(|s| s.strip_suffix('*')) {
         return text.contains(middle);
     }
 
-    if pattern.starts_with('*') {
-        let suffix = &pattern[1..];
+    if let Some(suffix) = pattern.strip_prefix('*') {
         return text.ends_with(suffix);
     }
 
-    if pattern.ends_with('*') {
-        let prefix = &pattern[..pattern.len() - 1];
+    if let Some(prefix) = pattern.strip_suffix('*') {
         return text.starts_with(prefix);
     }
 
     text == pattern
 }
 
+#[must_use]
+/// Default ruleset.
 pub fn default_ruleset() -> PermissionRuleset {
-    let mut rules = Vec::new();
-
-    rules.push(PermissionRule {
-        permission: "*".to_string(),
-        pattern: "*".to_string(),
-        action: PermissionAction::Allow,
-    });
-
-    rules.push(PermissionRule {
-        permission: "doom_loop".to_string(),
-        pattern: "*".to_string(),
-        action: PermissionAction::Ask,
-    });
-
-    rules.push(PermissionRule {
-        permission: "external_directory".to_string(),
-        pattern: "*".to_string(),
-        action: PermissionAction::Ask,
-    });
-
-    rules.push(PermissionRule {
-        permission: "question".to_string(),
-        pattern: "*".to_string(),
-        action: PermissionAction::Deny,
-    });
-
-    rules.push(PermissionRule {
-        permission: "plan_enter".to_string(),
-        pattern: "*".to_string(),
-        action: PermissionAction::Deny,
-    });
-
-    rules.push(PermissionRule {
-        permission: "plan_exit".to_string(),
-        pattern: "*".to_string(),
-        action: PermissionAction::Deny,
-    });
-
-    rules.push(PermissionRule {
-        permission: "read".to_string(),
-        pattern: "*.env".to_string(),
-        action: PermissionAction::Ask,
-    });
-
-    rules.push(PermissionRule {
-        permission: "read".to_string(),
-        pattern: "*.env.*".to_string(),
-        action: PermissionAction::Ask,
-    });
-
-    rules.push(PermissionRule {
-        permission: "read".to_string(),
-        pattern: "*.env.example".to_string(),
-        action: PermissionAction::Allow,
-    });
-
-    rules
+    vec![
+        PermissionRule {
+            permission: "*".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Allow,
+        },
+        PermissionRule {
+            permission: "doom_loop".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Ask,
+        },
+        PermissionRule {
+            permission: "external_directory".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Ask,
+        },
+        PermissionRule {
+            permission: "question".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Deny,
+        },
+        PermissionRule {
+            permission: "plan_enter".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Deny,
+        },
+        PermissionRule {
+            permission: "plan_exit".to_string(),
+            pattern: "*".to_string(),
+            action: PermissionAction::Deny,
+        },
+        PermissionRule {
+            permission: "read".to_string(),
+            pattern: "*.env".to_string(),
+            action: PermissionAction::Ask,
+        },
+        PermissionRule {
+            permission: "read".to_string(),
+            pattern: "*.env.*".to_string(),
+            action: PermissionAction::Ask,
+        },
+        PermissionRule {
+            permission: "read".to_string(),
+            pattern: "*.env.example".to_string(),
+            action: PermissionAction::Allow,
+        },
+    ]
 }
 
+#[must_use]
+/// Build agent ruleset.
 pub fn build_agent_ruleset(agent_name: &str, user_ruleset: &[PermissionRule]) -> PermissionRuleset {
     let defaults = default_ruleset();
     let user = user_ruleset.to_vec();

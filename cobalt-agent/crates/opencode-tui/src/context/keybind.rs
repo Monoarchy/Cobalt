@@ -4,14 +4,21 @@ use std::time::{Duration, Instant};
 
 const LEADER_TIMEOUT_MS: u64 = 2000;
 
+/// Leader key state.
+#[derive(Debug)]
 pub struct LeaderKeyState {
+    /// Active.
     pub active: bool,
+    /// Start time.
     pub start_time: Option<Instant>,
+    /// Leader key.
     pub leader_key: Option<KeyCode>,
 }
 
 impl LeaderKeyState {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self {
             active: false,
             start_time: None,
@@ -19,12 +26,14 @@ impl LeaderKeyState {
         }
     }
 
+    /// Start.
     pub fn start(&mut self, key: KeyCode) {
         self.active = true;
         self.start_time = Some(Instant::now());
         self.leader_key = Some(key);
     }
 
+    /// Check timeout.
     pub fn check_timeout(&mut self) -> bool {
         if let Some(start) = self.start_time {
             if start.elapsed() > Duration::from_millis(LEADER_TIMEOUT_MS) {
@@ -35,7 +44,8 @@ impl LeaderKeyState {
         false
     }
 
-    pub fn reset(&mut self) {
+    /// Eset.
+    pub const fn reset(&mut self) {
         self.active = false;
         self.start_time = None;
         self.leader_key = None;
@@ -49,44 +59,59 @@ impl Default for LeaderKeyState {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// Keybind.
 pub struct Keybind {
+    /// Code.
     pub code: KeyCode,
+    /// Modifiers.
     pub modifiers: KeyModifiers,
 }
 
 impl Keybind {
-    pub fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(code: KeyCode, modifiers: KeyModifiers) -> Self {
         Self { code, modifiers }
     }
 
-    pub fn key(code: KeyCode) -> Self {
+    #[must_use]
+    /// Key.
+    pub const fn key(code: KeyCode) -> Self {
         Self {
             code,
             modifiers: KeyModifiers::empty(),
         }
     }
 
-    pub fn ctrl(code: KeyCode) -> Self {
+    #[must_use]
+    /// Ctrl.
+    pub const fn ctrl(code: KeyCode) -> Self {
         Self {
             code,
             modifiers: KeyModifiers::CONTROL,
         }
     }
 
-    pub fn alt(code: KeyCode) -> Self {
+    #[must_use]
+    /// Alt.
+    pub const fn alt(code: KeyCode) -> Self {
         Self {
             code,
             modifiers: KeyModifiers::ALT,
         }
     }
 
-    pub fn shift(code: KeyCode) -> Self {
+    #[must_use]
+    /// Shift.
+    pub const fn shift(code: KeyCode) -> Self {
         Self {
             code,
             modifiers: KeyModifiers::SHIFT,
         }
     }
 
+    #[must_use]
+    /// Ctrl shift.
     pub fn ctrl_shift(code: KeyCode) -> Self {
         Self {
             code,
@@ -125,7 +150,7 @@ impl std::fmt::Display for Keybind {
             KeyCode::Down => "down".to_string(),
             KeyCode::Left => "left".to_string(),
             KeyCode::Right => "right".to_string(),
-            KeyCode::F(n) => format!("f{}", n),
+            KeyCode::F(n) => format!("f{n}"),
             _ => "?".to_string(),
         };
         parts.push(&key_str);
@@ -134,6 +159,8 @@ impl std::fmt::Display for Keybind {
     }
 }
 
+/// Keybind registry.
+#[derive(Debug)]
 pub struct KeybindRegistry {
     bindings: HashMap<String, Keybind>,
 }
@@ -145,6 +172,8 @@ impl Default for KeybindRegistry {
 }
 
 impl KeybindRegistry {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         let mut registry = Self {
             bindings: HashMap::new(),
@@ -201,14 +230,19 @@ impl KeybindRegistry {
         self.register("end", Keybind::key(KeyCode::End));
     }
 
+    /// Egister.
     pub fn register(&mut self, name: &str, keybind: Keybind) {
         self.bindings.insert(name.to_string(), keybind);
     }
 
+    #[must_use]
+    /// Get.
     pub fn get(&self, name: &str) -> Option<&Keybind> {
         self.bindings.get(name)
     }
 
+    #[must_use]
+    /// Match key.
     pub fn match_key(&self, name: &str, code: KeyCode, modifiers: KeyModifiers) -> bool {
         let Some(kb) = self.bindings.get(name) else {
             return false;
@@ -236,14 +270,17 @@ impl KeybindRegistry {
         false
     }
 
+    #[must_use]
+    /// Print.
     pub fn print(&self, name: &str) -> String {
         self.bindings
             .get(name)
-            .map(|kb| kb.to_string())
-            .unwrap_or_else(|| "?".to_string())
+            .map_or_else(|| "?".to_string(), ToString::to_string)
     }
 
-    pub fn all(&self) -> &HashMap<String, Keybind> {
+    #[must_use]
+    /// All.
+    pub const fn all(&self) -> &HashMap<String, Keybind> {
         &self.bindings
     }
 }

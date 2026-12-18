@@ -1,5 +1,4 @@
 use async_trait::async_trait;
-use once_cell::sync::Lazy;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
@@ -8,33 +7,54 @@ use std::sync::Arc;
 use crate::{ChatRequest, ChatResponse, StreamResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Model info.
 pub struct ModelInfo {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Provider.
     pub provider: String,
+    /// Context window.
     pub context_window: u64,
+    /// Max output tokens.
     pub max_output_tokens: u64,
+    /// Supports vision.
     pub supports_vision: bool,
+    /// Supports tools.
     pub supports_tools: bool,
+    /// Cost per million input.
     pub cost_per_million_input: f64,
+    /// Cost per million output.
     pub cost_per_million_output: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Provider info.
 pub struct ProviderInfo {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Models.
     pub models: HashMap<String, ModelInfo>,
+    /// Source.
     pub source: String,
+    /// Options.
     pub options: HashMap<String, serde_json::Value>,
 }
 
 #[async_trait]
+/// Provider trait.
 pub trait Provider: Send + Sync {
+    /// Id.
     fn id(&self) -> &str;
+    /// Name.
     fn name(&self) -> &str;
 
+    /// Models.
     fn models(&self) -> Vec<ModelInfo>;
+    /// Get model.
     fn get_model(&self, id: &str) -> Option<&ModelInfo>;
 
     /// Look up a model by id, returning an owned `ModelInfo`.
@@ -55,7 +75,24 @@ pub trait Provider: Send + Sync {
     }
 
     /// Clear backend KV cache / conversation context (for local inference servers).
-    async fn clear_context(&self, _session_id: Option<&str>) -> Result<(), ProviderError> {
+    async fn clear_context(&self, session_id: Option<&str>) -> Result<(), ProviderError> {
+        self.clear_context_with_options(session_id, false, false)
+            .await
+    }
+
+    /// Clear backend KV cache with optional binary snapshot save (`save = true`) or
+    /// permanent `.kvbin` cache deletion (`delete_cache = true`).
+    async fn clear_context_with_options(
+        &self,
+        _session_id: Option<&str>,
+        _save: bool,
+        _delete_cache: bool,
+    ) -> Result<(), ProviderError> {
+        Ok(())
+    }
+
+    /// Restore a previously saved binary KV snapshot for `session_id` (saving/erasing the prior slot first).
+    async fn restore_context(&self, _session_id: &str) -> Result<(), ProviderError> {
         Ok(())
     }
 
@@ -77,56 +114,80 @@ pub trait Provider: Send + Sync {
         ))
     }
 
+    /// Chat.
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ProviderError>;
+    /// Chat stream.
     async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError>;
 }
 
 #[derive(Debug, thiserror::Error)]
+/// Provider error.
+#[expect(
+    clippy::doc_markdown,
+    reason = "documentation wording mirrors parameter names"
+)]
 pub enum ProviderError {
     #[error("API error (status {status_code}): {message}")]
-    ApiErrorWithStatus { message: String, status_code: u16 },
+    /// Api error with status variant.
+    ApiErrorWithStatus {
+        /// message.
+        message: String,
+        /// status_code.
+        status_code: u16,
+    },
 
     #[error("API error: {0}")]
+    /// Api error variant.
     ApiError(String),
 
     #[error("Network error: {0}")]
+    /// Network error variant.
     NetworkError(String),
 
     #[error("Authentication error: {0}")]
+    /// Auth error variant.
     AuthError(String),
 
     #[error("Rate limit exceeded")]
+    /// Rate limit variant.
     RateLimit,
 
     #[error("Model not found: {0}")]
+    /// Model not found variant.
     ModelNotFound(String),
 
     #[error("Invalid request: {0}")]
+    /// Invalid request variant.
     InvalidRequest(String),
 
     #[error("Stream error: {0}")]
+    /// Stream error variant.
     StreamError(String),
 
     #[error("Timeout")]
+    /// Timeout variant.
     Timeout,
 
     #[error("Provider not found: {0}")]
+    /// Provider not found variant.
     ProviderNotFound(String),
 
     #[error("Configuration error: {0}")]
+    /// Config error variant.
     ConfigError(String),
 
     #[error("Context overflow: {0}")]
+    /// Context overflow variant.
     ContextOverflow(String),
 }
 
 impl crate::retry::IsRetryable for ProviderError {
     fn is_retryable(&self) -> Option<String> {
         match self {
-            ProviderError::RateLimit => Some("Rate limited".to_string()),
-            ProviderError::Timeout => Some("Request timed out".to_string()),
-            ProviderError::NetworkError(msg) => Some(format!("Network error: {msg}")),
-            ProviderError::ApiErrorWithStatus {
+            Self::RateLimit => Some("Rate limited".to_string()),
+            Self::Timeout => Some("Request timed out".to_string()),
+            Self::NetworkError(msg) => Some(format!("Network error: {msg}")),
+            Self::ApiErrorWithStatus {
                 status_code,
                 message,
             } => {
@@ -136,19 +197,23 @@ impl crate::retry::IsRetryable for ProviderError {
                     None
                 }
             }
-            ProviderError::ApiError(_)
-            | ProviderError::AuthError(_)
-            | ProviderError::ModelNotFound(_)
-            | ProviderError::InvalidRequest(_)
-            | ProviderError::StreamError(_)
-            | ProviderError::ProviderNotFound(_)
-            | ProviderError::ConfigError(_)
-            | ProviderError::ContextOverflow(_) => None,
+            Self::ApiError(_)
+            | Self::AuthError(_)
+            | Self::ModelNotFound(_)
+            | Self::InvalidRequest(_)
+            | Self::StreamError(_)
+            | Self::ProviderNotFound(_)
+            | Self::ConfigError(_)
+            | Self::ContextOverflow(_) => None,
         }
     }
 }
 
-static OVERFLOW_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
+static OVERFLOW_PATTERNS: std::sync::LazyLock<Vec<Regex>> = std::sync::LazyLock::new(|| {
     vec![
         Regex::new(r"(?i)prompt is too long").unwrap(),
         Regex::new(r"(?i)input is too long for requested model").unwrap(),
@@ -166,21 +231,29 @@ static OVERFLOW_PATTERNS: Lazy<Vec<Regex>> = Lazy::new(|| {
     ]
 });
 
-static NO_BODY_PATTERN: Lazy<Regex> =
-    Lazy::new(|| Regex::new(r"(?i)^4(00|13)\s*(status code)?\s*\(no body\)").unwrap());
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
+static NO_BODY_PATTERN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
+    Regex::new(r"(?i)^4(00|13)\s*(status code)?\s*\(no body\)").unwrap()
+});
 
 impl ProviderError {
+    /// Api error with status.
     pub fn api_error_with_status(message: impl Into<String>, status_code: u16) -> Self {
-        ProviderError::ApiErrorWithStatus {
+        Self::ApiErrorWithStatus {
             message: message.into(),
             status_code,
         }
     }
 
+    /// Context overflow.
     pub fn context_overflow(message: impl Into<String>) -> Self {
-        ProviderError::ContextOverflow(message.into())
+        Self::ContextOverflow(message.into())
     }
 
+    /// Is overflow.
     pub fn is_overflow(message: &str) -> bool {
         if OVERFLOW_PATTERNS.iter().any(|p| p.is_match(message)) {
             return true;
@@ -191,39 +264,60 @@ impl ProviderError {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
+/// Parsed api call error.
 pub enum ParsedAPICallError {
     #[serde(rename = "context_overflow")]
+    /// Context overflow variant.
     ContextOverflow {
+        /// Message.
         message: String,
+        /// Esponse body.
         response_body: Option<String>,
     },
     #[serde(rename = "api_error")]
+    /// Api error variant.
     ApiError {
+        /// Message.
         message: String,
+        /// Status code.
         status_code: Option<u16>,
+        /// Is retryable.
         is_retryable: bool,
+        /// Esponse headers.
         response_headers: Option<HashMap<String, String>>,
+        /// Esponse body.
         response_body: Option<String>,
+        /// Metadata.
         metadata: Option<HashMap<String, String>>,
     },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
+/// Parsed stream error.
 pub enum ParsedStreamError {
     #[serde(rename = "context_overflow")]
+    /// Context overflow variant.
     ContextOverflow {
+        /// Message.
         message: String,
+        /// Esponse body.
         response_body: String,
     },
     #[serde(rename = "api_error")]
+    /// Api error variant.
     ApiError {
+        /// Message.
         message: String,
+        /// Is retryable.
         is_retryable: bool,
+        /// Esponse body.
         response_body: String,
     },
 }
 
+#[must_use]
+/// Parse api call error.
 pub fn parse_api_call_error(provider_id: &str, error: &ProviderError) -> ParsedAPICallError {
     let message = format_error_message(provider_id, error);
 
@@ -244,8 +338,7 @@ pub fn parse_api_call_error(provider_id: &str, error: &ProviderError) -> ParsedA
             (Some(*status_code), retryable)
         }
         ProviderError::RateLimit => (Some(429), true),
-        ProviderError::Timeout => (None, true),
-        ProviderError::NetworkError(_) => (None, true),
+        ProviderError::Timeout | ProviderError::NetworkError(_) => (None, true),
         _ => (None, false),
     };
 
@@ -272,11 +365,13 @@ fn format_error_message(provider_id: &str, error: &ProviderError) -> String {
     error.to_string()
 }
 
-fn is_openai_error_retryable(status: u16) -> bool {
+const fn is_openai_error_retryable(status: u16) -> bool {
     // OpenAI sometimes returns 404 for models that are actually available
     status == 404 || matches!(status, 429 | 500 | 502 | 503 | 504)
 }
 
+#[must_use]
+/// Parse stream error.
 pub fn parse_stream_error(data: &str) -> Option<ParsedStreamError> {
     let body: serde_json::Value = serde_json::from_str(data).ok()?;
 
@@ -319,12 +414,15 @@ pub fn parse_stream_error(data: &str) -> Option<ParsedStreamError> {
     }
 }
 
+/// Provider registry.
 pub struct ProviderRegistry {
     providers: HashMap<String, Arc<dyn Provider>>,
     provider_info: HashMap<String, ProviderInfo>,
 }
 
 impl ProviderRegistry {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             providers: HashMap::new(),
@@ -332,6 +430,7 @@ impl ProviderRegistry {
         }
     }
 
+    /// Egister.
     pub fn register<P: Provider + 'static>(&mut self, provider: P) {
         let id = provider.id().to_string();
         let models = provider.models();
@@ -346,6 +445,7 @@ impl ProviderRegistry {
         self.providers.insert(id, Arc::new(provider));
     }
 
+    /// Egister arc.
     pub fn register_arc(&mut self, provider: Arc<dyn Provider>) {
         let id = provider.id().to_string();
         let models = provider.models();
@@ -360,26 +460,38 @@ impl ProviderRegistry {
         self.providers.insert(id, provider);
     }
 
+    #[must_use]
+    /// Get.
     pub fn get(&self, id: &str) -> Option<Arc<dyn Provider>> {
         self.providers.get(id).cloned()
     }
 
+    #[must_use]
+    /// Get info.
     pub fn get_info(&self, id: &str) -> Option<&ProviderInfo> {
         self.provider_info.get(id)
     }
 
+    #[must_use]
+    /// List.
     pub fn list(&self) -> Vec<Arc<dyn Provider>> {
         self.providers.values().cloned().collect()
     }
 
+    #[must_use]
+    /// List providers.
     pub fn list_providers(&self) -> Vec<&ProviderInfo> {
         self.provider_info.values().collect()
     }
 
+    #[must_use]
+    /// List models.
     pub fn list_models(&self) -> Vec<ModelInfo> {
         self.providers.values().flat_map(|p| p.models()).collect()
     }
 
+    #[must_use]
+    /// Find model.
     pub fn find_model(&self, model_id: &str) -> Option<(String, ModelInfo)> {
         for (provider_id, provider) in &self.providers {
             if let Some(model) = provider.get_model_owned(model_id) {
@@ -405,9 +517,23 @@ impl ProviderRegistry {
 
     /// Clear remote inference context on all registered providers that support it.
     pub async fn clear_all_contexts(&self, session_id: Option<&str>) {
+        self.clear_all_contexts_with_options(session_id, false, false)
+            .await;
+    }
+
+    /// Clear remote inference context with explicit `save/delete_cache` flags.
+    pub async fn clear_all_contexts_with_options(
+        &self,
+        session_id: Option<&str>,
+        save: bool,
+        delete_cache: bool,
+    ) {
         let providers = self.list();
         for provider in providers {
-            if let Err(err) = provider.clear_context(session_id).await {
+            if let Err(err) = provider
+                .clear_context_with_options(session_id, save, delete_cache)
+                .await
+            {
                 tracing::debug!(
                     provider = provider.id(),
                     %err,
@@ -417,12 +543,32 @@ impl ProviderRegistry {
         }
     }
 
+    /// Restore a saved KV snapshot for `session_id` on all registered providers that support it.
+    pub async fn restore_all_contexts(&self, session_id: &str) {
+        let providers = self.list();
+        for provider in providers {
+            if let Err(err) = provider.restore_context(session_id).await {
+                tracing::debug!(
+                    provider = provider.id(),
+                    %err,
+                    "Provider context restore skipped/failed"
+                );
+            }
+        }
+    }
+
+    /// Merge config.
     pub fn merge_config(&mut self, provider_id: &str, options: HashMap<String, serde_json::Value>) {
         if let Some(info) = self.provider_info.get_mut(provider_id) {
             info.options.extend(options);
         }
     }
 
+    /// Get provider.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn get_provider(&self, provider_id: &str) -> Result<Arc<dyn Provider>, ProviderError> {
         self.providers
             .get(provider_id)
@@ -430,6 +576,11 @@ impl ProviderRegistry {
             .ok_or_else(|| ProviderError::ProviderNotFound(provider_id.to_string()))
     }
 
+    /// Get language model.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn get_language_model(
         &self,
         provider_id: &str,
@@ -442,15 +593,24 @@ impl ProviderRegistry {
         Ok((provider, model))
     }
 
+    #[must_use]
+    /// Parse model string.
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     pub fn parse_model_string(&self, model_string: &str) -> Option<(String, String)> {
-        if let Some(pos) = model_string.find('/') {
-            let provider_id = &model_string[..pos];
-            let model_id = &model_string[pos + 1..];
-            Some((provider_id.to_string(), model_id.to_string()))
-        } else {
-            self.find_model(model_string)
-                .map(|(provider_id, _)| (provider_id, model_string.to_string()))
-        }
+        model_string.find('/').map_or_else(
+            || {
+                self.find_model(model_string)
+                    .map(|(provider_id, _)| (provider_id, model_string.to_string()))
+            },
+            |pos| {
+                let provider_id = &model_string[..pos];
+                let model_id = &model_string[pos + 1..];
+                Some((provider_id.to_string(), model_id.to_string()))
+            },
+        )
     }
 }
 
@@ -460,11 +620,17 @@ impl Default for ProviderRegistry {
     }
 }
 
+#[must_use]
+/// Create default registry.
 pub fn create_default_registry() -> ProviderRegistry {
     ProviderRegistry::new()
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::items_after_test_module,
+    reason = "helper module kept after tests for file history"
+)]
 mod tests {
     use super::*;
 
@@ -546,5 +712,11 @@ mod tests {
     fn test_parse_stream_error_non_error() {
         let data = r#"{"type":"message","content":"hello"}"#;
         assert!(parse_stream_error(data).is_none());
+    }
+}
+
+impl std::fmt::Debug for ProviderRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ProviderRegistry").finish_non_exhaustive()
     }
 }

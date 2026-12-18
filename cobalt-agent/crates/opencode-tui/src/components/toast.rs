@@ -11,6 +11,8 @@ const TRANSITION_MS: u64 = 120;
 const SLIDE_OFFSET_COLS: u16 = 4;
 const MIN_FADE_ALPHA: f32 = 0.45;
 
+/// Toast.
+#[derive(Debug)]
 pub struct Toast {
     message: Option<String>,
     variant: ToastVariant,
@@ -20,10 +22,16 @@ pub struct Toast {
 }
 
 #[derive(Clone, Copy)]
+/// Toast variant.
+#[derive(Debug)]
 pub enum ToastVariant {
+    /// Info variant.
     Info,
+    /// Success variant.
     Success,
+    /// Warning variant.
     Warning,
+    /// Error variant.
     Error,
 }
 
@@ -35,7 +43,9 @@ enum ToastPhase {
 }
 
 impl Toast {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self {
             message: None,
             variant: ToastVariant::Info,
@@ -45,6 +55,7 @@ impl Toast {
         }
     }
 
+    /// Show.
     pub fn show(&mut self, variant: ToastVariant, message: &str, duration_ms: u64) {
         self.variant = variant;
         self.message = Some(message.to_string());
@@ -53,6 +64,7 @@ impl Toast {
         self.phase_elapsed_ms = 0;
     }
 
+    /// Tick.
     pub fn tick(&mut self, delta_ms: u64) -> bool {
         if self.message.is_none() {
             return false;
@@ -88,16 +100,34 @@ impl Toast {
             && self.phase_elapsed_ms != previous_elapsed
     }
 
-    pub fn is_visible(&self) -> bool {
+    #[must_use]
+    /// Is visible.
+    pub const fn is_visible(&self) -> bool {
         self.message.is_some()
     }
 
+    #[must_use]
+    /// Slide offset.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "value is non-negative by construction; cast is intentional"
+    )]
     pub fn slide_offset(&self) -> u16 {
         let progress = self.animation_progress();
-        let hidden = (1.0 - progress) * SLIDE_OFFSET_COLS as f32;
+        let hidden = (1.0 - progress) * f32::from(SLIDE_OFFSET_COLS);
         hidden.round() as u16
     }
 
+    #[must_use]
+    /// Desired height.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
     pub fn desired_height(&self, width: u16) -> u16 {
         let Some(msg) = self.message.as_ref() else {
             return 0;
@@ -111,10 +141,11 @@ impl Toast {
         (lines + 2).clamp(3, 6)
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if let Some(msg) = &self.message {
             let progress = self.animation_progress();
-            let fade_alpha = MIN_FADE_ALPHA + (1.0 - MIN_FADE_ALPHA) * progress;
+            let fade_alpha = (1.0 - MIN_FADE_ALPHA).mul_add(progress, MIN_FADE_ALPHA);
             let border_color = match self.variant {
                 ToastVariant::Info => theme.info,
                 ToastVariant::Success => theme.success,
@@ -159,6 +190,10 @@ impl Default for Toast {
     }
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display-only conversion where f64 precision is sufficient"
+)]
 fn progress_ratio(elapsed_ms: u64, total_ms: u64) -> f32 {
     if total_ms == 0 {
         return 1.0;
@@ -177,15 +212,22 @@ fn blend_colors(from: Color, to: Color, alpha: f32) -> Color {
     )
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "value is non-negative by construction; cast is intentional"
+)]
 fn mix_u8(from: u8, to: u8, alpha: f32) -> u8 {
-    let from = from as f32;
-    let to = to as f32;
-    (from + (to - from) * alpha).round().clamp(0.0, 255.0) as u8
+    let from = f32::from(from);
+    let to = f32::from(to);
+    (to - from).mul_add(alpha, from).round().clamp(0.0, 255.0) as u8
 }
 
-fn color_to_rgb(color: Color) -> (u8, u8, u8) {
+const fn color_to_rgb(color: Color) -> (u8, u8, u8) {
     match color {
-        Color::Black => (0, 0, 0),
         Color::Red => (205, 49, 49),
         Color::Green => (13, 188, 121),
         Color::Yellow => (229, 229, 16),
@@ -203,7 +245,7 @@ fn color_to_rgb(color: Color) -> (u8, u8, u8) {
         Color::White => (255, 255, 255),
         Color::Rgb(r, g, b) => (r, g, b),
         Color::Indexed(v) => (v, v, v),
-        Color::Reset => (0, 0, 0),
+        Color::Black | Color::Reset => (0, 0, 0),
     }
 }
 

@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
-pub enum EngineCategory {
+pub(crate) enum EngineCategory {
     Llm,
     Stt,
     Tts,
@@ -13,87 +13,82 @@ pub enum EngineCategory {
 }
 
 impl EngineCategory {
-    pub const fn all() -> [EngineCategory; 4] {
-        [
-            EngineCategory::Llm,
-            EngineCategory::Stt,
-            EngineCategory::Tts,
-            EngineCategory::Image,
-        ]
+    pub(crate) const fn all() -> [Self; 4] {
+        [Self::Llm, Self::Stt, Self::Tts, Self::Image]
     }
 
-    pub const fn index(self) -> usize {
+    pub(crate) const fn index(self) -> usize {
         match self {
-            EngineCategory::Llm => 0,
-            EngineCategory::Stt => 1,
-            EngineCategory::Tts => 2,
-            EngineCategory::Image => 3,
+            Self::Llm => 0,
+            Self::Stt => 1,
+            Self::Tts => 2,
+            Self::Image => 3,
         }
     }
 
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            EngineCategory::Llm => "LLM",
-            EngineCategory::Stt => "STT",
-            EngineCategory::Tts => "TTS",
-            EngineCategory::Image => "Image Generation",
+            Self::Llm => "LLM",
+            Self::Stt => "STT",
+            Self::Tts => "TTS",
+            Self::Image => "Image Generation",
         }
     }
 
-    pub fn as_lower(&self) -> &'static str {
+    pub(crate) const fn as_lower(self) -> &'static str {
         match self {
-            EngineCategory::Llm => "llm",
-            EngineCategory::Stt => "stt",
-            EngineCategory::Tts => "tts",
-            EngineCategory::Image => "image",
+            Self::Llm => "llm",
+            Self::Stt => "stt",
+            Self::Tts => "tts",
+            Self::Image => "image",
         }
     }
 
-    pub fn from_str_loose(s: &str) -> Option<Self> {
+    pub(crate) fn from_str_loose(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "llm" | "chat" | "text" | "8080" => Some(EngineCategory::Llm),
-            "stt" | "sst" | "asr" | "whisper" | "transcription" | "8081" => Some(EngineCategory::Stt),
-            "tts" | "speech" | "audio" | "voice" | "8082" => Some(EngineCategory::Tts),
+            "llm" | "chat" | "text" | "8080" => Some(Self::Llm),
+            "stt" | "sst" | "asr" | "whisper" | "transcription" | "8081" => Some(Self::Stt),
+            "tts" | "speech" | "audio" | "voice" | "8082" => Some(Self::Tts),
             "image" | "img" | "images" | "image-gen" | "diffusion" | "sd" | "8083" => {
-                Some(EngineCategory::Image)
+                Some(Self::Image)
             }
             _ => None,
         }
     }
 
-    pub fn badge(&self) -> &'static str {
+    pub(crate) const fn badge(self) -> &'static str {
         match self {
-            EngineCategory::Llm => "[LLM]",
-            EngineCategory::Stt => "[STT]",
-            EngineCategory::Tts => "[TTS]",
-            EngineCategory::Image => "[IMG]",
+            Self::Llm => "[LLM]",
+            Self::Stt => "[STT]",
+            Self::Tts => "[TTS]",
+            Self::Image => "[IMG]",
         }
     }
 
     /// Public serving port by engine category: LLM=8080, STT=8081, TTS=8082, Image=8083.
-    pub fn default_port(&self) -> u16 {
+    pub(crate) const fn default_port(self) -> u16 {
         match self {
-            EngineCategory::Llm => 8080,
-            EngineCategory::Stt => 8081,
-            EngineCategory::Tts => 8082,
-            EngineCategory::Image => 8083,
+            Self::Llm => 8080,
+            Self::Stt => 8081,
+            Self::Tts => 8082,
+            Self::Image => 8083,
         }
     }
 
     /// Internal loopback backend port by category so LLM, STT, TTS, and Image never collide.
-    pub fn internal_backend_port(&self) -> u16 {
+    pub(crate) const fn internal_backend_port(self) -> u16 {
         match self {
-            EngineCategory::Llm => 18080,
-            EngineCategory::Stt => 18081,
-            EngineCategory::Tts => 18082,
-            EngineCategory::Image => 18083,
+            Self::Llm => 18080,
+            Self::Stt => 18081,
+            Self::Tts => 18082,
+            Self::Image => 18083,
         }
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum EngineKind {
+pub(crate) enum EngineKind {
     Pxa,
     Scream,
     Llama,
@@ -111,130 +106,132 @@ pub enum EngineKind {
 }
 
 impl EngineKind {
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            EngineKind::Pxa => "pxa",
-            EngineKind::Scream => "scream",
-            EngineKind::Llama => "llama",
-            EngineKind::LlamaVulkan => "llama-vulkan",
-            EngineKind::LlamaRocm => "llama-rocm",
-            EngineKind::IkLlama => "ik_llama",
-            EngineKind::Mlx => "mlx",
-            EngineKind::Whisper => "whisper",
-            EngineKind::Higgs => "higgs",
-            EngineKind::Xtts => "xtts",
-            EngineKind::AudioCpp => "audiocpp",
-            EngineKind::ComfyUi => "comfyui",
-            EngineKind::Forge => "forge",
-            EngineKind::SdCpp => "sdcpp",
+            Self::Pxa => "pxa",
+            Self::Scream => "scream",
+            Self::Llama => "llama",
+            Self::LlamaVulkan => "llama-vulkan",
+            Self::LlamaRocm => "llama-rocm",
+            Self::IkLlama => "ik_llama",
+            Self::Mlx => "mlx",
+            Self::Whisper => "whisper",
+            Self::Higgs => "higgs",
+            Self::Xtts => "xtts",
+            Self::AudioCpp => "audiocpp",
+            Self::ComfyUi => "comfyui",
+            Self::Forge => "forge",
+            Self::SdCpp => "sdcpp",
         }
     }
 
-    pub fn category(&self) -> EngineCategory {
+    pub(crate) const fn category(self) -> EngineCategory {
         match self {
-            EngineKind::Pxa
-            | EngineKind::Scream
-            | EngineKind::Llama
-            | EngineKind::LlamaVulkan
-            | EngineKind::LlamaRocm
-            | EngineKind::IkLlama
-            | EngineKind::Mlx => {
-                EngineCategory::Llm
-            }
-            EngineKind::Whisper => EngineCategory::Stt,
-            EngineKind::Higgs | EngineKind::Xtts | EngineKind::AudioCpp => EngineCategory::Tts,
-            EngineKind::ComfyUi | EngineKind::Forge | EngineKind::SdCpp => EngineCategory::Image,
+            Self::Pxa
+            | Self::Scream
+            | Self::Llama
+            | Self::LlamaVulkan
+            | Self::LlamaRocm
+            | Self::IkLlama
+            | Self::Mlx => EngineCategory::Llm,
+            Self::Whisper => EngineCategory::Stt,
+            Self::Higgs | Self::Xtts | Self::AudioCpp => EngineCategory::Tts,
+            Self::ComfyUi | Self::Forge | Self::SdCpp => EngineCategory::Image,
         }
     }
 
-    pub fn is_llm(&self) -> bool {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "Used as a function pointer in Option::filter(&EngineKind) in webchat.rs"
+    )]
+    pub(crate) fn is_llm(&self) -> bool {
         self.category() == EngineCategory::Llm
     }
 
-    pub fn default_port(&self) -> u16 {
+    pub(crate) const fn default_port(self) -> u16 {
         self.category().default_port()
     }
 
-    pub fn display_name(&self) -> &'static str {
+    pub(crate) const fn display_name(self) -> &'static str {
         match self {
-            EngineKind::Pxa => "PXA (CUDA / sm_60 optimized llama-server)",
-            EngineKind::Scream => "Scream-P100 (Strata split engine)",
-            EngineKind::Llama => "llama.cpp (llama-server · CUDA / CPU)",
-            EngineKind::LlamaVulkan => "llama.cpp-vulkan (llama-server · Vulkan)",
-            EngineKind::LlamaRocm => "llama.cpp-rocm (llama-server · ROCm/HIP)",
-            EngineKind::IkLlama => "ik_llama.cpp (CUDA + CPU / CPU-only)",
-            EngineKind::Mlx => "Apple MLX (mlx-lm · Metal)",
-            EngineKind::Whisper => "whisper.cpp (whisper-server)",
-            EngineKind::Higgs => "Higgs Audio v2 (Boson AI 3B TTS)",
-            EngineKind::Xtts => "XTTS (xtts-api-server / Coqui XTTS-v2)",
-            EngineKind::AudioCpp => "audio.cpp (audiocpp_server · GGML TTS/STT/Audio)",
-            EngineKind::ComfyUi => "ComfyUI (Node-based Diffusion Server)",
-            EngineKind::Forge => "Forge (Stable Diffusion WebUI Forge)",
-            EngineKind::SdCpp => "stable-diffusion.cpp (Native C++/GGML)",
+            Self::Pxa => "PXA (CUDA / sm_60 optimized llama-server)",
+            Self::Scream => "Scream-P100 (Strata split engine)",
+            Self::Llama => "llama.cpp (llama-server · CUDA / CPU)",
+            Self::LlamaVulkan => "llama.cpp-vulkan (llama-server · Vulkan)",
+            Self::LlamaRocm => "llama.cpp-rocm (llama-server · ROCm/HIP)",
+            Self::IkLlama => "ik_llama.cpp (CUDA + CPU / CPU-only)",
+            Self::Mlx => "Apple MLX (mlx-lm · Metal)",
+            Self::Whisper => "whisper.cpp (whisper-server)",
+            Self::Higgs => "Higgs Audio v2 (Boson AI 3B TTS)",
+            Self::Xtts => "XTTS (xtts-api-server / Coqui XTTS-v2)",
+            Self::AudioCpp => "audio.cpp (audiocpp_server · GGML TTS/STT/Audio)",
+            Self::ComfyUi => "ComfyUI (Node-based Diffusion Server)",
+            Self::Forge => "Forge (Stable Diffusion WebUI Forge)",
+            Self::SdCpp => "stable-diffusion.cpp (Native C++/GGML)",
         }
     }
 
-    pub fn short_name(&self) -> &'static str {
+    pub(crate) const fn short_name(self) -> &'static str {
         match self {
-            EngineKind::Pxa => "pxa",
-            EngineKind::Scream => "scream",
-            EngineKind::Llama => "llama",
-            EngineKind::LlamaVulkan => "llama-vulkan",
-            EngineKind::LlamaRocm => "llama-rocm",
-            EngineKind::IkLlama => "ik_llama",
-            EngineKind::Mlx => "mlx",
-            EngineKind::Whisper => "whisper",
-            EngineKind::Higgs => "higgs",
-            EngineKind::Xtts => "xtts",
-            EngineKind::AudioCpp => "audiocpp",
-            EngineKind::ComfyUi => "comfyui",
-            EngineKind::Forge => "forge",
-            EngineKind::SdCpp => "sdcpp",
+            Self::Pxa => "pxa",
+            Self::Scream => "scream",
+            Self::Llama => "llama",
+            Self::LlamaVulkan => "llama-vulkan",
+            Self::LlamaRocm => "llama-rocm",
+            Self::IkLlama => "ik_llama",
+            Self::Mlx => "mlx",
+            Self::Whisper => "whisper",
+            Self::Higgs => "higgs",
+            Self::Xtts => "xtts",
+            Self::AudioCpp => "audiocpp",
+            Self::ComfyUi => "comfyui",
+            Self::Forge => "forge",
+            Self::SdCpp => "sdcpp",
         }
     }
 
-    pub fn all() -> &'static [EngineKind] {
+    pub(crate) const fn all() -> &'static [Self] {
         &[
-            EngineKind::Pxa,
-            EngineKind::Scream,
-            EngineKind::Llama,
-            EngineKind::LlamaVulkan,
-            EngineKind::LlamaRocm,
-            EngineKind::IkLlama,
-            EngineKind::Mlx,
-            EngineKind::Whisper,
-            EngineKind::Higgs,
-            EngineKind::Xtts,
-            EngineKind::AudioCpp,
-            EngineKind::ComfyUi,
-            EngineKind::Forge,
-            EngineKind::SdCpp,
+            Self::Pxa,
+            Self::Scream,
+            Self::Llama,
+            Self::LlamaVulkan,
+            Self::LlamaRocm,
+            Self::IkLlama,
+            Self::Mlx,
+            Self::Whisper,
+            Self::Higgs,
+            Self::Xtts,
+            Self::AudioCpp,
+            Self::ComfyUi,
+            Self::Forge,
+            Self::SdCpp,
         ]
     }
 
-    pub fn from_str_loose(s: &str) -> Option<Self> {
+    pub(crate) fn from_str_loose(s: &str) -> Option<Self> {
         match s.trim().to_ascii_lowercase().as_str() {
-            "pxa" | "pxa-server" => Some(EngineKind::Pxa),
-            "scream" | "scream-p100" => Some(EngineKind::Scream),
-            "llama" | "llama.cpp" | "llama-server" => Some(EngineKind::Llama),
+            "pxa" | "pxa-server" => Some(Self::Pxa),
+            "scream" | "scream-p100" => Some(Self::Scream),
+            "llama" | "llama.cpp" | "llama-server" => Some(Self::Llama),
             "llama-vulkan" | "llama.cpp-vulkan" | "llama-server-vulkan" | "llamavulkan" => {
-                Some(EngineKind::LlamaVulkan)
+                Some(Self::LlamaVulkan)
             }
             "llama-rocm" | "llama.cpp-rocm" | "llama-server-rocm" | "llamarocm" | "llama-hip" => {
-                Some(EngineKind::LlamaRocm)
+                Some(Self::LlamaRocm)
             }
             "ik_llama" | "ik-llama" | "ik_llama.cpp" | "ik-llama.cpp" | "ik-llama-server"
-            | "ikllama" => Some(EngineKind::IkLlama),
-            "mlx" | "mlx-lm" | "mlx_lm" => Some(EngineKind::Mlx),
-            "whisper" | "whisper.cpp" | "whisper-server" => Some(EngineKind::Whisper),
-            "higgs" | "higgs-v2" | "higgs-audio" | "higgs-server" => Some(EngineKind::Higgs),
-            "xtts" | "xtts-v2" | "xtts-api-server" | "coqui-xtts" => Some(EngineKind::Xtts),
+            | "ikllama" => Some(Self::IkLlama),
+            "mlx" | "mlx-lm" | "mlx_lm" => Some(Self::Mlx),
+            "whisper" | "whisper.cpp" | "whisper-server" => Some(Self::Whisper),
+            "higgs" | "higgs-v2" | "higgs-audio" | "higgs-server" => Some(Self::Higgs),
+            "xtts" | "xtts-v2" | "xtts-api-server" | "coqui-xtts" => Some(Self::Xtts),
             "audiocpp" | "audio.cpp" | "audio_cpp" | "audio-cpp" | "audiocpp_server"
-            | "audiocpp-server" => Some(EngineKind::AudioCpp),
-            "comfyui" | "comfy" | "comfy-ui" | "comfyui-server" => Some(EngineKind::ComfyUi),
-            "forge" | "sd-forge" | "webui-forge" | "forge-server" => Some(EngineKind::Forge),
+            | "audiocpp-server" => Some(Self::AudioCpp),
+            "comfyui" | "comfy" | "comfy-ui" | "comfyui-server" => Some(Self::ComfyUi),
+            "forge" | "sd-forge" | "webui-forge" | "forge-server" => Some(Self::Forge),
             "sdcpp" | "sd.cpp" | "sd-cpp" | "stable-diffusion.cpp" | "sd-server" => {
-                Some(EngineKind::SdCpp)
+                Some(Self::SdCpp)
             }
             _ => None,
         }
@@ -244,22 +241,18 @@ impl EngineKind {
 /// How ngram / engram embeddings are served. Default is NVMe/SSD direct streaming (NOT RAM).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum NgramStorageMode {
+#[derive(Default)]
+pub(crate) enum NgramStorageMode {
+    #[default]
     Nvme,
     Ram,
 }
 
-impl Default for NgramStorageMode {
-    fn default() -> Self {
-        NgramStorageMode::Nvme
-    }
-}
-
 impl NgramStorageMode {
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            NgramStorageMode::Nvme => "nvme",
-            NgramStorageMode::Ram => "ram",
+            Self::Nvme => "nvme",
+            Self::Ram => "ram",
         }
     }
 }
@@ -267,78 +260,74 @@ impl NgramStorageMode {
 /// KV cache precision/quantization mode for PXA / llama.cpp backends.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
-pub enum KvCacheType {
+#[derive(Default)]
+pub(crate) enum KvCacheType {
+    #[default]
     Fp16,
     Q8,
     Q4,
 }
 
-impl Default for KvCacheType {
-    fn default() -> Self {
-        KvCacheType::Fp16
-    }
-}
-
 impl KvCacheType {
-    pub fn all() -> &'static [KvCacheType] {
-        &[KvCacheType::Fp16, KvCacheType::Q8, KvCacheType::Q4]
+    pub(crate) const fn all() -> &'static [Self] {
+        &[Self::Fp16, Self::Q8, Self::Q4]
     }
 
-    pub fn label(&self) -> &'static str {
+    pub(crate) const fn label(self) -> &'static str {
         match self {
-            KvCacheType::Fp16 => "fp16",
-            KvCacheType::Q8 => "q8",
-            KvCacheType::Q4 => "q4",
+            Self::Fp16 => "fp16",
+            Self::Q8 => "q8",
+            Self::Q4 => "q4",
         }
     }
 
-    pub fn cli_value(&self) -> &'static str {
+    pub(crate) const fn cli_value(self) -> &'static str {
         match self {
-            KvCacheType::Fp16 => "f16",
-            KvCacheType::Q8 => "q8_0",
-            KvCacheType::Q4 => "q4_0",
+            Self::Fp16 => "f16",
+            Self::Q8 => "q8_0",
+            Self::Q4 => "q4_0",
         }
     }
 
-    /// Relative KV cache byte size compared to fp16 (32-element block sizes for q8_0/q4_0).
-    pub fn bytes_ratio(&self) -> f64 {
+    /// Relative KV cache byte size compared to fp16 (32-element block sizes for `q8_0/q4_0`).
+    pub(crate) fn bytes_ratio(self) -> f64 {
         match self {
-            KvCacheType::Fp16 => 1.0,
-            KvCacheType::Q8 => 34.0 / 64.0,
-            KvCacheType::Q4 => 18.0 / 64.0,
+            Self::Fp16 => 1.0,
+            Self::Q8 => 34.0 / 64.0,
+            Self::Q4 => 18.0 / 64.0,
         }
     }
 
-    pub fn next(&self) -> Self {
+    pub(crate) const fn next(self) -> Self {
         match self {
-            KvCacheType::Fp16 => KvCacheType::Q8,
-            KvCacheType::Q8 => KvCacheType::Q4,
-            KvCacheType::Q4 => KvCacheType::Fp16,
+            Self::Fp16 => Self::Q8,
+            Self::Q8 => Self::Q4,
+            Self::Q4 => Self::Fp16,
         }
     }
 
-    pub fn prev(&self) -> Self {
+    pub(crate) const fn prev(self) -> Self {
         match self {
-            KvCacheType::Fp16 => KvCacheType::Q4,
-            KvCacheType::Q8 => KvCacheType::Fp16,
-            KvCacheType::Q4 => KvCacheType::Q8,
+            Self::Fp16 => Self::Q4,
+            Self::Q8 => Self::Fp16,
+            Self::Q4 => Self::Q8,
         }
     }
 
     /// PXA's measured default KV type for a given model ID.
-    pub fn default_for_model(model_id: &str) -> Self {
+    pub(crate) fn default_for_model(model_id: &str) -> Self {
         let lower = model_id.to_ascii_lowercase();
         if is_qwen4_model(model_id) || lower.contains("flash-next") || lower.contains("flashnext") {
-            KvCacheType::Q8
+            Self::Q8
         } else {
-            KvCacheType::Fp16
+            Self::Fp16
         }
     }
 }
 
 /// Saved per-model configuration (persisted so users don't get re-prompted).
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SavedModelConfig {
+pub(crate) struct SavedModelConfig {
     /// Clean model ID (file stem or folder name).
     pub id: String,
     /// Path to the primary model file (or folder if single-entry).
@@ -376,7 +365,7 @@ pub struct SavedModelConfig {
     /// Optional recurrent loop count override for looped models (e.g. Inkling 2 Mini: 1..=6).
     #[serde(default)]
     pub loop_count: Option<u32>,
-    /// Selected LoRA adapter GGUF paths to pass via `--lora`.
+    /// Selected `LoRA` adapter GGUF paths to pass via `--lora`.
     #[serde(default)]
     pub lora_adapters: Vec<PathBuf>,
     /// Whether the user has explicitly confirmed/saved this model's engram config.
@@ -384,13 +373,13 @@ pub struct SavedModelConfig {
     pub confirmed: bool,
 }
 
-pub fn default_lora_adapters_dir() -> PathBuf {
+pub(crate) fn default_lora_adapters_dir() -> PathBuf {
     home_dir().join("cobalt-server").join("lora-adapters")
 }
 
-pub fn discover_lora_adapters(cfg: &CobaltServerConfig) -> Vec<PathBuf> {
+pub(crate) fn discover_lora_adapters(cfg: &CobaltServerConfig) -> Vec<PathBuf> {
     let default_dir = default_lora_adapters_dir();
-    let _ = std::fs::create_dir_all(&default_dir);
+    let _unused = std::fs::create_dir_all(&default_dir);
 
     let mut search_dirs: Vec<PathBuf> = vec![default_dir];
     let models_dir = cfg.models_dir.clone();
@@ -418,8 +407,7 @@ pub fn discover_lora_adapters(cfg: &CobaltServerConfig) -> Vec<PathBuf> {
                     && path
                         .extension()
                         .and_then(|e| e.to_str())
-                        .map(|e| e.eq_ignore_ascii_case("gguf"))
-                        .unwrap_or(false)
+                        .is_some_and(|e| e.eq_ignore_ascii_case("gguf"))
                     && !adapters.contains(&path)
                 {
                     adapters.push(path);
@@ -431,39 +419,39 @@ pub fn discover_lora_adapters(cfg: &CobaltServerConfig) -> Vec<PathBuf> {
     adapters
 }
 
-pub fn is_qwen4_model(model_id: &str) -> bool {
+pub(crate) fn is_qwen4_model(model_id: &str) -> bool {
     let norm: String = model_id
         .chars()
         .filter(|c| !matches!(c, '-' | '_' | ' ' | '.'))
-        .flat_map(|c| c.to_lowercase())
+        .flat_map(char::to_lowercase)
         .collect();
     norm.contains("qwen4")
 }
 
-pub fn is_lfm3_model(model_id: &str) -> bool {
+pub(crate) fn is_lfm3_model(model_id: &str) -> bool {
     let norm: String = model_id
         .chars()
         .filter(|c| !matches!(c, '-' | '_' | ' ' | '.'))
-        .flat_map(|c| c.to_lowercase())
+        .flat_map(char::to_lowercase)
         .collect();
     norm.contains("lfm3")
 }
 
-pub fn is_qwen4_loop_model(model_id: &str) -> bool {
+pub(crate) fn is_qwen4_loop_model(model_id: &str) -> bool {
     let lower = model_id.to_ascii_lowercase();
     lower.contains("qwen4exp") || lower.contains("pxa-loop")
 }
 
-pub fn is_inkling2_model(model_id: &str) -> bool {
+pub(crate) fn is_inkling2_model(model_id: &str) -> bool {
     let norm: String = model_id
         .chars()
         .filter(|c| !matches!(c, '-' | '_' | ' ' | '.'))
-        .flat_map(|c| c.to_lowercase())
+        .flat_map(char::to_lowercase)
         .collect();
     norm.contains("inkling2")
 }
 
-pub fn supports_looping(model_id: &str) -> bool {
+pub(crate) fn supports_looping(model_id: &str) -> bool {
     let lower = model_id.to_ascii_lowercase();
     is_inkling2_model(model_id)
         || is_qwen4_loop_model(model_id)
@@ -472,7 +460,7 @@ pub fn supports_looping(model_id: &str) -> bool {
         || lower.contains("loop-9b")
 }
 
-pub fn supported_loops_for_model(model_id: &str) -> Vec<u32> {
+pub(crate) fn supported_loops_for_model(model_id: &str) -> Vec<u32> {
     if supports_looping(model_id) {
         vec![1, 2, 3, 4, 5, 6]
     } else {
@@ -480,7 +468,7 @@ pub fn supported_loops_for_model(model_id: &str) -> Vec<u32> {
     }
 }
 
-pub fn default_loop_count_for_model(model_id: &str) -> Option<u32> {
+pub(crate) fn default_loop_count_for_model(model_id: &str) -> Option<u32> {
     if is_inkling2_model(model_id) {
         Some(3)
     } else if supports_looping(model_id) {
@@ -490,7 +478,7 @@ pub fn default_loop_count_for_model(model_id: &str) -> Option<u32> {
     }
 }
 
-pub fn supported_efforts_for_model(model_id: &str) -> Vec<&'static str> {
+pub(crate) fn supported_efforts_for_model(model_id: &str) -> Vec<&'static str> {
     if is_qwen4_model(model_id) {
         vec!["off", "low", "high", "xhigh"]
     } else if is_inkling2_model(model_id) {
@@ -500,14 +488,14 @@ pub fn supported_efforts_for_model(model_id: &str) -> Vec<&'static str> {
     }
 }
 
-pub fn normalize_effort_for_model(model_id: &str, effort: &str) -> String {
+pub(crate) fn normalize_effort_for_model(model_id: &str, effort: &str) -> String {
     let lower = effort.trim().to_ascii_lowercase();
     if is_qwen4_model(model_id) {
         match lower.as_str() {
             "off" | "none" | "0" => "off".to_string(),
             "minimal" | "low" => "low".to_string(),
-            "medium" | "med" | "high" => "high".to_string(),
             "xhigh" | "max" => "xhigh".to_string(),
+            // "medium" | "med" | "high" and unrecognized values map to "high"
             _ => "high".to_string(),
         }
     } else if is_inkling2_model(model_id) {
@@ -529,7 +517,7 @@ pub fn normalize_effort_for_model(model_id: &str, effort: &str) -> String {
     }
 }
 
-fn default_ctx_size() -> u32 {
+const fn default_ctx_size() -> u32 {
     8192
 }
 
@@ -541,18 +529,18 @@ fn default_host() -> String {
     "0.0.0.0".to_string()
 }
 
-fn default_port() -> u16 {
+const fn default_port() -> u16 {
     8080
 }
 
 fn default_threads() -> u32 {
-    std::thread::available_parallelism()
-        .map(|n| (n.get() / 2).max(1) as u32)
-        .unwrap_or(8)
+    std::thread::available_parallelism().map_or(8, |n| {
+        u32::try_from((n.get() / 2).max(1)).unwrap_or(u32::MAX)
+    })
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CobaltServerConfig {
+pub(crate) struct CobaltServerConfig {
     #[serde(default)]
     pub setup_complete: bool,
     pub engine: EngineKind,
@@ -661,25 +649,25 @@ impl Default for CobaltServerConfig {
     }
 }
 
-pub fn home_dir() -> PathBuf {
+pub(crate) fn home_dir() -> PathBuf {
     dirs::home_dir().unwrap_or_else(|| PathBuf::from("/tmp"))
 }
 
-pub fn config_path() -> PathBuf {
+pub(crate) fn config_path() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| home_dir().join(".config"))
         .join("cobalt-server")
         .join("config.toml")
 }
 
-pub fn state_dir() -> PathBuf {
+pub(crate) fn state_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| home_dir().join(".local/share"))
         .join("cobalt-server")
 }
 
 /// Default models directory starts at home: `~/cobalt-server/models/<engine>` (shared `image/` for Image Generation engines)
-pub fn default_models_dir_for_engine(engine: EngineKind) -> PathBuf {
+pub(crate) fn default_models_dir_for_engine(engine: EngineKind) -> PathBuf {
     let sub = if engine.category() == EngineCategory::Image {
         "image"
     } else {
@@ -688,7 +676,7 @@ pub fn default_models_dir_for_engine(engine: EngineKind) -> PathBuf {
     home_dir().join("cobalt-server").join("models").join(sub)
 }
 
-pub fn expand_tilde(raw: &str) -> PathBuf {
+pub(crate) fn expand_tilde(raw: &str) -> PathBuf {
     let trimmed = raw.trim();
     if trimmed == "~" {
         return home_dir();
@@ -700,19 +688,19 @@ pub fn expand_tilde(raw: &str) -> PathBuf {
 }
 
 impl CobaltServerConfig {
-    pub fn load() -> Result<Self> {
+    pub(crate) fn load() -> Result<Self> {
         let path = config_path();
         if !path.exists() {
             return Ok(Self::default());
         }
         let text = std::fs::read_to_string(&path)
             .with_context(|| format!("failed reading {}", path.display()))?;
-        let cfg: Self = toml::from_str(&text)
-            .with_context(|| format!("failed parsing {}", path.display()))?;
+        let cfg: Self =
+            toml::from_str(&text).with_context(|| format!("failed parsing {}", path.display()))?;
         Ok(cfg)
     }
 
-    pub fn save(&self) -> Result<()> {
+    pub(crate) fn save(&self) -> Result<()> {
         let path = config_path();
         if let Some(parent) = path.parent() {
             std::fs::create_dir_all(parent)?;
@@ -723,12 +711,12 @@ impl CobaltServerConfig {
         Ok(())
     }
 
-    pub fn ensure_models_dir(&self) -> Result<()> {
+    pub(crate) fn ensure_models_dir(&self) -> Result<()> {
         std::fs::create_dir_all(&self.models_dir)?;
         Ok(())
     }
 
-    pub fn search_dirs(&self) -> Vec<PathBuf> {
+    pub(crate) fn search_dirs(&self) -> Vec<PathBuf> {
         let mut dirs = vec![self.models_dir.clone()];
         for d in &self.extra_model_dirs {
             if !dirs.contains(d) {
@@ -761,9 +749,14 @@ impl CobaltServerConfig {
                 let subs: &[&str] = match self.engine {
                     EngineKind::Higgs => &["HIGGS", "higgs"],
                     EngineKind::Xtts => &["XTTS", "xtts"],
-                    EngineKind::AudioCpp => {
-                        &["AUDIOCPP", "audiocpp", "AUDIO.CPP", "audio.cpp", "AUDIO", "audio"]
-                    }
+                    EngineKind::AudioCpp => &[
+                        "AUDIOCPP",
+                        "audiocpp",
+                        "AUDIO.CPP",
+                        "audio.cpp",
+                        "AUDIO",
+                        "audio",
+                    ],
                     _ => &[],
                 };
                 for sub in subs {
@@ -793,7 +786,12 @@ impl CobaltServerConfig {
         dirs
     }
 
-    pub fn get_or_create_model_config(&self, model_id: &str, model_file: &Path, is_ngram_folder: bool) -> SavedModelConfig {
+    pub(crate) fn get_or_create_model_config(
+        &self,
+        model_id: &str,
+        model_file: &Path,
+        is_ngram_folder: bool,
+    ) -> SavedModelConfig {
         if let Some(existing) = self.models.get(model_id) {
             return existing.clone();
         }

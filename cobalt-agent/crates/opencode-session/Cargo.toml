@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+publish = false
 [dependencies]
 opencode-core = { path = "../opencode-core" }
 opencode-types = { path = "../opencode-types" }
@@ -40,3 +41,6 @@ futures = { workspace = true }
 tokio-util = { workspace = true }
 tokio = { workspace = true, features = ["full"] }
 async-trait = { workspace = true }
+
+[lints]
+workspace = true

@@ -10,27 +10,42 @@ use ratatui::{
 use crate::theme::Theme;
 
 #[derive(Clone, Debug)]
+/// Subagent info.
 pub struct SubagentInfo {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Category.
     pub category: String,
+    /// Messages.
     pub messages: Vec<SubagentMessage>,
 }
 
 #[derive(Clone, Debug)]
+/// Subagent message.
 pub struct SubagentMessage {
+    /// Ole.
     pub role: String,
+    /// Content.
     pub content: String,
 }
 
+/// Subagent dialog.
+#[derive(Debug)]
 pub struct SubagentDialog {
+    /// Subagent.
     pub subagent: Option<SubagentInfo>,
+    /// Open.
     pub open: bool,
+    /// Scroll offset.
     pub scroll_offset: u16,
 }
 
 impl SubagentDialog {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self {
             subagent: None,
             open: false,
@@ -38,41 +53,47 @@ impl SubagentDialog {
         }
     }
 
+    /// Open.
     pub fn open(&mut self, subagent: SubagentInfo) {
         self.subagent = Some(subagent);
         self.open = true;
         self.scroll_offset = 0;
     }
 
+    /// Close.
     pub fn close(&mut self) {
         self.open = false;
         self.subagent = None;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
-    pub fn scroll_up(&mut self) {
+    /// Scroll up.
+    pub const fn scroll_up(&mut self) {
         if self.scroll_offset > 0 {
             self.scroll_offset -= 1;
         }
     }
 
-    pub fn scroll_down(&mut self, max: u16) {
+    /// Scroll down.
+    pub const fn scroll_down(&mut self, max: u16) {
         if self.scroll_offset < max {
             self.scroll_offset += 1;
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
 
-        let subagent = match &self.subagent {
-            Some(s) => s,
-            None => return,
+        let Some(subagent) = &self.subagent else {
+            return;
         };
 
         let height = area.height.saturating_sub(4).min(20);

@@ -10,21 +10,33 @@ use ratatui::{
 use crate::theme::Theme;
 
 #[derive(Clone, Debug)]
+/// Session item.
 pub struct SessionItem {
+    /// Id.
     pub id: String,
+    /// Title.
     pub title: String,
+    /// Directory.
     pub directory: String,
+    /// Parent id.
     pub parent_id: Option<String>,
+    /// Updated at.
     pub updated_at: i64,
+    /// Is busy.
     pub is_busy: bool,
 }
 
 #[derive(Clone, Debug)]
+/// Delete state.
 pub enum DeleteState {
+    /// Armed variant.
     Armed(String),
+    /// Confirmed variant.
     Confirmed(String),
 }
 
+/// Session list dialog.
+#[derive(Debug)]
 pub struct SessionListDialog {
     sessions: Vec<SessionItem>,
     filtered: Vec<usize>,
@@ -38,6 +50,8 @@ pub struct SessionListDialog {
 }
 
 impl SessionListDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         let mut state = ListState::default();
         state.select(Some(0));
@@ -54,20 +68,22 @@ impl SessionListDialog {
         }
     }
 
+    /// Set sessions.
     pub fn set_sessions(&mut self, mut sessions: Vec<SessionItem>) {
         sessions.retain(|s| s.parent_id.is_none());
-        sessions.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+        sessions.sort_by_key(|s| std::cmp::Reverse(s.updated_at));
         self.sessions = sessions;
         self.filter();
     }
 
+    /// Open.
     pub fn open(&mut self, current_session_id: Option<&str>) {
         self.open = true;
         self.query.clear();
         self.pending_delete_session_id = None;
         self.rename_session_id = None;
         self.rename_input.clear();
-        self.active_session_id = current_session_id.map(|id| id.to_string());
+        self.active_session_id = current_session_id.map(ToString::to_string);
         self.filter();
 
         if let Some(current_id) = current_session_id {
@@ -81,6 +97,7 @@ impl SessionListDialog {
         }
     }
 
+    /// Close.
     pub fn close(&mut self) {
         self.open = false;
         self.pending_delete_session_id = None;
@@ -88,30 +105,39 @@ impl SessionListDialog {
         self.rename_input.clear();
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
-    pub fn is_renaming(&self) -> bool {
+    #[must_use]
+    /// Is renaming.
+    pub const fn is_renaming(&self) -> bool {
         self.rename_session_id.is_some()
     }
 
+    #[must_use]
+    /// Query.
     pub fn query(&self) -> &str {
         &self.query
     }
 
+    /// Handle input.
     pub fn handle_input(&mut self, c: char) {
         self.query.push(c);
         self.pending_delete_session_id = None;
         self.filter();
     }
 
+    /// Handle backspace.
     pub fn handle_backspace(&mut self) {
         self.query.pop();
         self.pending_delete_session_id = None;
         self.filter();
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected > 0 {
@@ -121,6 +147,7 @@ impl SessionListDialog {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected < self.filtered.len().saturating_sub(1) {
@@ -130,6 +157,8 @@ impl SessionListDialog {
         }
     }
 
+    #[must_use]
+    /// Selected session id.
     pub fn selected_session_id(&self) -> Option<String> {
         self.state
             .selected()
@@ -138,6 +167,7 @@ impl SessionListDialog {
             .map(|s| s.id.clone())
     }
 
+    /// Start rename selected.
     pub fn start_rename_selected(&mut self) -> bool {
         let Some(selected_id) = self.selected_session_id() else {
             return false;
@@ -155,19 +185,23 @@ impl SessionListDialog {
         true
     }
 
+    /// Cancel rename.
     pub fn cancel_rename(&mut self) {
         self.rename_session_id = None;
         self.rename_input.clear();
     }
 
+    /// Handle rename input.
     pub fn handle_rename_input(&mut self, c: char) {
         self.rename_input.push(c);
     }
 
+    /// Handle rename backspace.
     pub fn handle_rename_backspace(&mut self) {
         self.rename_input.pop();
     }
 
+    /// Confirm rename.
     pub fn confirm_rename(&mut self) -> Option<(String, String)> {
         let session_id = self.rename_session_id.clone()?;
         let title = self.rename_input.trim().to_string();
@@ -179,6 +213,7 @@ impl SessionListDialog {
         Some((session_id, title))
     }
 
+    /// Trigger delete selected.
     pub fn trigger_delete_selected(&mut self) -> Option<DeleteState> {
         let selected_id = self.selected_session_id()?;
         if self.pending_delete_session_id.as_deref() == Some(selected_id.as_str()) {
@@ -209,7 +244,12 @@ impl SessionListDialog {
         });
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single dialog render composing search, list, rename bar and footer"
+    )]
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -249,7 +289,7 @@ impl SessionListDialog {
             layout[0],
         );
 
-        let items: Vec<ListItem> = self
+        let items: Vec<ListItem<'_>> = self
             .filtered
             .iter()
             .filter_map(|idx| self.sessions.get(*idx))
@@ -352,7 +392,6 @@ impl Default for SessionListDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-
 
 fn format_session_time(updated_at_ms: i64) -> (String, String) {
     let Some(updated_local) = Local.timestamp_millis_opt(updated_at_ms).single() else {

@@ -16,9 +16,13 @@ const MAX_TAB_TITLE_CHARS: usize = 24;
 const MAX_VISIBLE_SESSION_TABS: usize = 4;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Tab action.
 pub enum TabAction {
+    /// Home variant.
     Home,
+    /// Select session variant.
     SelectSession(String),
+    /// New session variant.
     NewSession,
 }
 
@@ -29,15 +33,21 @@ struct TabHit {
 }
 
 #[derive(Default)]
+/// Tab bar.
+#[derive(Debug)]
 pub struct TabBar {
     hits: Vec<TabHit>,
 }
 
 impl TabBar {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self { hits: Vec::new() }
     }
 
+    #[must_use]
+    /// Hit test.
     pub fn hit_test(&self, col: u16, row: u16) -> Option<TabAction> {
         self.hits.iter().find_map(|hit| {
             let a = hit.area;
@@ -53,7 +63,16 @@ impl TabBar {
         })
     }
 
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, context: &Arc<AppContext>) {
+    /// Ender.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    pub fn render(&mut self, frame: &mut Frame<'_>, area: Rect, context: &Arc<AppContext>) {
         self.hits.clear();
         if area.width == 0 || area.height == 0 {
             return;
@@ -73,7 +92,13 @@ impl TabBar {
                 .sessions
                 .values()
                 .filter(|s| s.parent_id.is_none())
-                .map(|s| (s.id.clone(), s.title.clone(), s.updated_at.timestamp_millis()))
+                .map(|s| {
+                    (
+                        s.id.clone(),
+                        s.title.clone(),
+                        s.updated_at.timestamp_millis(),
+                    )
+                })
                 .collect()
         };
         sessions.sort_by(|a, b| b.2.cmp(&a.2).then_with(|| a.0.cmp(&b.0)));
@@ -91,8 +116,7 @@ impl TabBar {
                     .read()
                     .sessions
                     .get(active_id)
-                    .map(|s| s.title.clone())
-                    .unwrap_or_else(|| "Session".to_string());
+                    .map_or_else(|| "Session".to_string(), |s| s.title.clone());
                 if visible_sessions.len() >= MAX_VISIBLE_SESSION_TABS {
                     visible_sessions.pop();
                 }
@@ -199,6 +223,7 @@ impl TabBar {
         }
 
         let bar = Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.background));
+        drop(theme);
         frame.render_widget(bar, area);
     }
 }

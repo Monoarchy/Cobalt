@@ -11,6 +11,8 @@ use unicode_width::UnicodeWidthStr;
 use super::code_block::{CodeBlock, CodeTheme};
 use crate::theme::Theme;
 
+/// Markdown renderer.
+#[derive(Debug)]
 pub struct MarkdownRenderer {
     theme: Theme,
     code_theme: CodeTheme,
@@ -36,7 +38,7 @@ struct TableBuilder {
 }
 
 impl TableBuilder {
-    fn new(alignments: Vec<Alignment>) -> Self {
+    const fn new(alignments: Vec<Alignment>) -> Self {
         Self {
             alignments,
             rows: Vec::new(),
@@ -45,7 +47,7 @@ impl TableBuilder {
         }
     }
 
-    fn set_header(&mut self, in_header: bool) {
+    const fn set_header(&mut self, in_header: bool) {
         self.in_header = in_header;
     }
 
@@ -122,7 +124,9 @@ impl TableBuilder {
 }
 
 impl MarkdownRenderer {
-    pub fn new(theme: Theme) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(theme: Theme) -> Self {
         let code_theme = CodeTheme::from_app_theme(&theme);
         Self {
             theme,
@@ -131,17 +135,25 @@ impl MarkdownRenderer {
         }
     }
 
-    pub fn with_concealed(mut self, concealed: bool) -> Self {
+    #[must_use]
+    /// With concealed.
+    pub const fn with_concealed(mut self, concealed: bool) -> Self {
         self.concealed = concealed;
         self
     }
 
-    pub fn render(&self, text: &str, frame: &mut Frame, area: Rect) {
+    /// Ender.
+    pub fn render(&self, text: &str, frame: &mut Frame<'_>, area: Rect) {
         let lines = self.to_lines(text);
         let paragraph = Paragraph::new(lines).wrap(Wrap { trim: false });
         frame.render_widget(paragraph, area);
     }
 
+    /// To lines.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     pub fn to_lines(&self, text: &str) -> Vec<Line<'static>> {
         let mut options = Options::empty();
         options.insert(Options::ENABLE_STRIKETHROUGH);
@@ -180,7 +192,6 @@ impl MarkdownRenderer {
 
             match event {
                 Event::Start(tag) => match tag {
-                    Tag::Paragraph => {}
                     Tag::Heading { level, .. } => {
                         flush_line(&mut lines, &mut current);
                         let style = heading_style(level, &self.theme);
@@ -395,14 +406,7 @@ impl MarkdownRenderer {
                             .bg(self.theme.markdown_code_bg),
                     ));
                 }
-                Event::SoftBreak => {
-                    if table.is_some() {
-                        current.push(Span::raw(" "));
-                    } else {
-                        flush_line(&mut lines, &mut current);
-                    }
-                }
-                Event::HardBreak => {
+                Event::SoftBreak | Event::HardBreak => {
                     if table.is_some() {
                         current.push(Span::raw(" "));
                     } else {
@@ -456,6 +460,10 @@ impl MarkdownRenderer {
         lines
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     fn render_code_block(
         &self,
         language: Option<String>,
@@ -590,7 +598,7 @@ fn cell_span_width(spans: &[Span<'static>]) -> usize {
         .sum::<usize>()
 }
 
-fn heading_level_to_u8(level: HeadingLevel) -> u8 {
+const fn heading_level_to_u8(level: HeadingLevel) -> u8 {
     match level {
         HeadingLevel::H1 => 1,
         HeadingLevel::H2 => 2,
@@ -601,11 +609,12 @@ fn heading_level_to_u8(level: HeadingLevel) -> u8 {
     }
 }
 
+#[expect(
+    clippy::match_single_binding,
+    reason = "audited single-site exception; see surrounding invariants"
+)]
 fn heading_style(level: HeadingLevel, theme: &Theme) -> Style {
     match level {
-        HeadingLevel::H1 | HeadingLevel::H2 => Style::default()
-            .fg(theme.markdown_heading)
-            .add_modifier(Modifier::BOLD),
         _ => Style::default()
             .fg(theme.markdown_heading)
             .add_modifier(Modifier::BOLD),

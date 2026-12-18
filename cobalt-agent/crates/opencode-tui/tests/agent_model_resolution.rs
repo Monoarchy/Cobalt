@@ -8,8 +8,37 @@
 use opencode_agent::AgentRegistry;
 use opencode_config::load_config;
 
+const OMO_TEST_AGENTS: &str = r#"{
+  "gilfoyle": { "model": "opencode/space-bunny-free" },
+  "atlas": { "model": "opencode/space-bunny-free" },
+  "oracle": { "model": "opencode/space-bunny-free" },
+  "sisyphus": { "model": "opencode/space-bunny-free" }
+}"#;
+
+#[expect(clippy::expect_used, reason = "test fixture setup")]
+fn temp_home_with_omo_agents() -> std::path::PathBuf {
+    let unique = format!(
+        "cobalt-tui-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    let home = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(home.join(".omo")).expect("create temp .omo");
+    std::fs::write(
+        home.join(".omo/omo.jsonc"),
+        format!("{{ \"agents\": {OMO_TEST_AGENTS} }}"),
+    )
+    .expect("write temp omo.jsonc");
+    std::env::set_var("HOME", &home);
+    std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
+    home
+}
+
 #[test]
 fn configured_agent_models_reach_the_agent_registry() {
+    let _home = temp_home_with_omo_agents();
     let config = load_config(".").expect("load config");
     let registry = AgentRegistry::from_optional_config(Some(&config));
     let agents = registry.list();
@@ -32,7 +61,16 @@ fn configured_agent_models_reach_the_agent_registry() {
 }
 
 #[test]
+#[expect(
+    clippy::field_reassign_with_default,
+    reason = "field-by-field setup reads clearer with conditional defaults"
+)]
+#[expect(
+    clippy::iter_on_single_items,
+    reason = "single-element iteration mirrors general slice path"
+)]
 fn a_plugin_display_name_still_matches_the_configured_slug() {
+    let _home = temp_home_with_omo_agents();
     // Plugins register agents as `Atlas - Plan Executor`; omo.jsonc keys them as
     // `atlas`. An exact-key lookup misses and the model is lost.
     let mut config = opencode_config::Config::default();
@@ -69,6 +107,7 @@ fn a_plugin_display_name_still_matches_the_configured_slug() {
 
 #[test]
 fn a_plugin_rewritten_config_still_keeps_the_users_models() {
+    let _home = temp_home_with_omo_agents();
     let mut config = load_config(".").expect("load config");
     let registry = AgentRegistry::from_optional_config(Some(&config));
     let before = registry
@@ -108,7 +147,10 @@ fn a_plugin_rewritten_config_still_keeps_the_users_models() {
 #[test]
 fn an_agent_without_a_model_yields_to_one_that_has_one() {
     let mut models = std::collections::HashMap::new();
-    models.insert("sisyphus".to_string(), "opencode/space-bunny-free".to_string());
+    models.insert(
+        "sisyphus".to_string(),
+        "opencode/space-bunny-free".to_string(),
+    );
 
     assert_eq!(
         opencode_tui::app::agent_that_names_a_model(
@@ -123,13 +165,23 @@ fn an_agent_without_a_model_yields_to_one_that_has_one() {
 #[test]
 fn an_agent_that_already_names_a_model_is_kept() {
     let mut models = std::collections::HashMap::new();
-    models.insert("gilfoyle".to_string(), "opencode/space-bunny-free".to_string());
-    models.insert("sisyphus".to_string(), "opencode/space-bunny-free".to_string());
+    models.insert(
+        "gilfoyle".to_string(),
+        "opencode/space-bunny-free".to_string(),
+    );
+    models.insert(
+        "sisyphus".to_string(),
+        "opencode/space-bunny-free".to_string(),
+    );
 
     assert_eq!(
         opencode_tui::app::agent_that_names_a_model(
             "gilfoyle",
-            &["build".to_string(), "gilfoyle".to_string(), "sisyphus".to_string()],
+            &[
+                "build".to_string(),
+                "gilfoyle".to_string(),
+                "sisyphus".to_string()
+            ],
             &models
         ),
         "gilfoyle"

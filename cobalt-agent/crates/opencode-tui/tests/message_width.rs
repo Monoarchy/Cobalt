@@ -7,6 +7,7 @@
 //! silently drop out of the bubble and run edge to edge.
 
 use chrono::Utc;
+use opencode_tui::context::TokenUsage;
 use opencode_tui::context::{Message, MessagePart, MessageRole};
 use opencode_tui::{App, Route};
 use ratatui::{backend::TestBackend, Terminal};
@@ -14,7 +15,7 @@ use ratatui::{backend::TestBackend, Terminal};
 const WIDTH: u16 = 100;
 const HEIGHT: u16 = 40;
 
-/// render_main reserves 4 columns of breathing room and the block border takes 1.
+/// `render_main` reserves 4 columns of breathing room and the block border takes 1.
 const CONTENT_WIDTH_LIMIT: usize = (WIDTH - 4 - 1 - 1) as usize;
 
 fn assistant(id: &str, content: &str) -> Message {
@@ -30,7 +31,7 @@ fn assistant(id: &str, content: &str) -> Message {
         error: None,
         completed_at: None,
         cost: 0.0,
-        tokens: Default::default(),
+        tokens: TokenUsage::default(),
         parts: Vec::new(),
     }
 }
@@ -42,6 +43,10 @@ fn system(id: &str, content: &str) -> Message {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 fn render_session(messages: Vec<Message>) -> String {
     let mut app = App::new_for_test().expect("headless App should construct");
     app.navigate(Route::Session {
@@ -121,7 +126,10 @@ fn tool_call_output_does_not_span_the_full_width() {
     message.parts.push(MessagePart::ToolCall {
         id: "call_1".to_string(),
         name: "bash".to_string(),
-        arguments: format!("{{\"command\":\"{}\"}}", "rm -rf /tmp/scratch && ".repeat(20)),
+        arguments: format!(
+            "{{\"command\":\"{}\"}}",
+            "rm -rf /tmp/scratch && ".repeat(20)
+        ),
     });
     message.parts.push(MessagePart::ToolResult {
         id: "call_1".to_string(),
@@ -135,7 +143,11 @@ fn tool_call_output_does_not_span_the_full_width() {
     // wider than the bubble's content width. Unbounded output is one long line,
     // which ratatui clips at the buffer edge, silently losing the tail.
     let rows = message_rows(&rendered);
-    let widest = rows.iter().map(|row| row.chars().count()).max().unwrap_or(0);
+    let widest = rows
+        .iter()
+        .map(|row| row.chars().count())
+        .max()
+        .unwrap_or(0);
     assert!(
         widest <= CONTENT_WIDTH_LIMIT,
         "message rows must stay within the bubble content width ({CONTENT_WIDTH_LIMIT}), widest was {widest}, rendered:\n{}",

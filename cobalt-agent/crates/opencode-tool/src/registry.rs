@@ -12,12 +12,15 @@ const FILTERED_FROM_SUGGESTIONS: &[&str] = &["invalid", "patch", "batch"];
 /// the first prompt; the turn must reach the provider.
 const TOOL_DEFINITION_HOOK_BUDGET_MS: u64 = 1_500;
 
+/// Tool registry.
 pub struct ToolRegistry {
     tools: RwLock<HashMap<String, Arc<dyn Tool>>>,
     plugin_tools: RwLock<HashSet<String>>,
 }
 
 impl ToolRegistry {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             tools: RwLock::new(HashMap::new()),
@@ -25,6 +28,7 @@ impl ToolRegistry {
         }
     }
 
+    /// Egister.
     pub async fn register<T: Tool + 'static>(&self, tool: T) {
         let mut tools = self.tools.write().await;
         tools.insert(tool.id().to_string(), Arc::new(tool));
@@ -40,11 +44,13 @@ impl ToolRegistry {
         self.tools.write().await.insert(id, Arc::new(tool));
     }
 
+    /// Get.
     pub async fn get(&self, id: &str) -> Option<Arc<dyn Tool>> {
         let tools = self.tools.read().await;
         tools.get(id).cloned()
     }
 
+    /// List.
     pub async fn list(&self) -> Vec<Arc<dyn Tool>> {
         let tools = self.tools.read().await;
         tools.values().cloned().collect()
@@ -58,6 +64,10 @@ impl ToolRegistry {
 
     /// Given a tool name that was not found, returns a list of available tool names
     /// filtered to exclude tools in `FILTERED_FROM_SUGGESTIONS`.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
     pub async fn suggest_tools(&self, _requested: &str) -> Vec<String> {
         let tools = self.tools.read().await;
         let mut names: Vec<String> = tools
@@ -69,6 +79,7 @@ impl ToolRegistry {
         names
     }
 
+    /// List schemas.
     pub async fn list_schemas(&self) -> Vec<ToolSchema> {
         let from_plugin: HashSet<String> = self.plugin_tools.read().await.clone();
         let mut schemas: Vec<ToolSchema> = {
@@ -102,7 +113,8 @@ impl ToolRegistry {
             // host is wedged. With ~22 tools the first prompt stalled for minutes before the
             // provider was ever called. Bound the whole fan-out instead: a plugin that cannot
             // answer in time simply does not get to rewrite this schema.
-            let remaining = definition_deadline.saturating_duration_since(tokio::time::Instant::now());
+            let remaining =
+                definition_deadline.saturating_duration_since(tokio::time::Instant::now());
             if remaining.is_zero() {
                 continue;
             }
@@ -127,22 +139,30 @@ impl ToolRegistry {
         schemas
     }
 
+    /// Execute.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::manual_let_else,
+        reason = "explicit branch provides clearer control flow here"
+    )]
     pub async fn execute(
         &self,
         tool_id: &str,
         args: serde_json::Value,
         ctx: ToolContext,
     ) -> Result<ToolResult, ToolError> {
-        let tool = match self.get(tool_id).await {
-            Some(t) => t,
-            None => {
-                let suggestions = self.suggest_tools(tool_id).await;
-                return Err(ToolError::InvalidArguments(format!(
-                    "Tool '{}' not found in registry. Available tools: {}",
-                    tool_id,
-                    suggestions.join(", ")
-                )));
-            }
+        let tool = if let Some(t) = self.get(tool_id).await {
+            t
+        } else {
+            let suggestions = self.suggest_tools(tool_id).await;
+            return Err(ToolError::InvalidArguments(format!(
+                "Tool '{}' not found in registry. Available tools: {}",
+                tool_id,
+                suggestions.join(", ")
+            )));
         };
 
         let mut args = args;
@@ -197,7 +217,9 @@ impl ToolRegistry {
     }
 }
 
-fn hook_payload_object(payload: &serde_json::Value) -> Option<&serde_json::Map<String, serde_json::Value>> {
+fn hook_payload_object(
+    payload: &serde_json::Value,
+) -> Option<&serde_json::Map<String, serde_json::Value>> {
     payload
         .get("output")
         .and_then(|value| value.as_object())
@@ -255,12 +277,17 @@ impl Default for ToolRegistry {
 }
 
 #[derive(Debug, Clone, serde::Serialize)]
+/// Tool schema.
 pub struct ToolSchema {
+    /// Name.
     pub name: String,
+    /// Description.
     pub description: String,
+    /// Parameters.
     pub parameters: serde_json::Value,
 }
 
+/// Create default registry.
 pub async fn create_default_registry() -> ToolRegistry {
     let registry = ToolRegistry::new();
 
@@ -272,11 +299,14 @@ pub async fn create_default_registry() -> ToolRegistry {
     registry.register(crate::grep_tool::GrepTool::new()).await;
     registry.register(crate::ls::LsTool::new()).await;
     registry.register(crate::task::TaskTool::new()).await;
-    registry.register(crate::question::QuestionTool::new())
+    registry
+        .register(crate::question::QuestionTool::new())
         .await;
-    registry.register(crate::webfetch::WebFetchTool::new())
+    registry
+        .register(crate::webfetch::WebFetchTool::new())
         .await;
-    registry.register(crate::websearch::WebSearchTool::new())
+    registry
+        .register(crate::websearch::WebSearchTool::new())
         .await;
     registry.register(crate::todo::TodoReadTool).await;
     registry.register(crate::todo::TodoWriteTool).await;
@@ -320,10 +350,17 @@ pub type McpSource = Arc<
 
 static MCP_SOURCE: std::sync::OnceLock<McpSource> = std::sync::OnceLock::new();
 
+/// Set mcp source.
 pub fn set_mcp_source(source: McpSource) {
-    let _ = MCP_SOURCE.set(source);
+    let _unused = MCP_SOURCE.set(source);
 }
 
 pub(crate) fn take_mcp_source() -> Option<McpSource> {
     MCP_SOURCE.get().cloned()
+}
+
+impl std::fmt::Debug for ToolRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("ToolRegistry").finish_non_exhaustive()
+    }
 }

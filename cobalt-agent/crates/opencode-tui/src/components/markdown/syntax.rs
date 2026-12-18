@@ -1,4 +1,3 @@
-use once_cell::sync::Lazy;
 use ratatui::{
     style::{Color, Modifier, Style},
     text::Span,
@@ -12,14 +11,15 @@ use syntect::{
 
 use super::code_block::CodeTheme;
 
-static SYNTAX_SET: Lazy<SyntaxSet> = Lazy::new(SyntaxSet::load_defaults_newlines);
-static THEME_SET: Lazy<ThemeSet> = Lazy::new(ThemeSet::load_defaults);
+static SYNTAX_SET: std::sync::LazyLock<SyntaxSet> =
+    std::sync::LazyLock::new(SyntaxSet::load_defaults_newlines);
+static THEME_SET: std::sync::LazyLock<ThemeSet> = std::sync::LazyLock::new(ThemeSet::load_defaults);
 
 const DARK_THEME: &str = "base16-ocean.dark";
 const LIGHT_THEME: &str = "base16-ocean.light";
 const FALLBACK_THEME: &str = "InspiredGitHub";
 
-pub fn highlight_code(
+pub(super) fn highlight_code(
     code: &str,
     language: &str,
     code_theme: &CodeTheme,
@@ -117,6 +117,14 @@ fn syntect_style_to_ratatui(style: syntect::highlighting::Style) -> Style {
     out
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "value is non-negative by construction; cast is intentional"
+)]
 fn color_luminance(color: Color) -> u8 {
     match color {
         Color::Black => 0,
@@ -130,7 +138,10 @@ fn color_luminance(color: Color) -> u8 {
         Color::Magenta | Color::LightMagenta => 130,
         Color::Cyan | Color::LightCyan => 160,
         Color::Rgb(r, g, b) => {
-            let lum = 0.2126_f32 * r as f32 + 0.7152_f32 * g as f32 + 0.0722_f32 * b as f32;
+            let lum = 0.0722_f32.mul_add(
+                f32::from(b),
+                0.7152_f32.mul_add(f32::from(g), 0.2126_f32 * f32::from(r)),
+            );
             lum.round() as u8
         }
         Color::Indexed(_) | Color::Reset => 128,
@@ -149,11 +160,15 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        trivial_casts,
+        reason = "cast documents numeric/type intent explicitly"
+    )]
     fn highlight_code_rust_returns_spans() {
         let theme = CodeTheme::default();
         let output =
             highlight_code("fn main() {}\n", "rust", &theme).expect("rust syntax should exist");
-        assert!(!output.is_empty());
+        assert_ne!(output, [] as [Vec<Span<'_>>; 0]);
         assert!(output.iter().any(|line| !line.is_empty()));
     }
 }

@@ -5,11 +5,11 @@ use std::path::PathBuf;
 use crate::config::{home_dir, EngineKind, KvCacheType};
 use crate::engines::BackendState;
 
-pub const WEBAPP_PORT: u16 = 9090;
+pub(crate) const WEBAPP_PORT: u16 = 9090;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
-pub enum SessionScreen {
+pub(crate) enum SessionScreen {
     FirstTimeHardwareScan,
     SetupEngineCategory,
     SetupEngineInstall {
@@ -42,13 +42,13 @@ pub enum SessionScreen {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct BackendSlotSnapshot {
+pub(crate) struct BackendSlotSnapshot {
     pub state: BackendState,
     pub pid: Option<u32>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct SessionSnapshot {
+pub(crate) struct SessionSnapshot {
     pub screen: SessionScreen,
     pub selected_engine: EngineKind,
     pub selected_model_id: Option<String>,
@@ -81,37 +81,37 @@ pub struct SessionSnapshot {
     pub recent_logs: Vec<String>,
 }
 
-pub fn runtime_dir() -> PathBuf {
+pub(crate) fn runtime_dir() -> PathBuf {
     let base = dirs::data_local_dir().unwrap_or_else(|| home_dir().join(".local/share"));
     base.join("cobalt-server").join("runtime")
 }
 
-pub fn tls_dir() -> PathBuf {
+pub(crate) fn tls_dir() -> PathBuf {
     let base = dirs::data_local_dir().unwrap_or_else(|| home_dir().join(".local/share"));
     base.join("cobalt-server").join("tls")
 }
 
-pub fn webapp_pid_path() -> PathBuf {
+pub(crate) fn webapp_pid_path() -> PathBuf {
     runtime_dir().join("webapp.pid")
 }
 
-pub fn session_snapshot_path() -> PathBuf {
+pub(crate) fn session_snapshot_path() -> PathBuf {
     runtime_dir().join("session.json")
 }
 
-pub fn ensure_runtime_dir() -> Result<PathBuf> {
+pub(crate) fn ensure_runtime_dir() -> Result<PathBuf> {
     let dir = runtime_dir();
     std::fs::create_dir_all(&dir)?;
     Ok(dir)
 }
 
-pub fn write_webapp_pid(pid: u32) -> Result<()> {
+pub(crate) fn write_webapp_pid(pid: u32) -> Result<()> {
     ensure_runtime_dir()?;
     std::fs::write(webapp_pid_path(), pid.to_string())?;
     Ok(())
 }
 
-pub fn read_webapp_pid() -> Option<u32> {
+pub(crate) fn read_webapp_pid() -> Option<u32> {
     std::fs::read_to_string(webapp_pid_path())
         .ok()?
         .trim()
@@ -119,11 +119,11 @@ pub fn read_webapp_pid() -> Option<u32> {
         .ok()
 }
 
-pub fn remove_webapp_pid() {
-    let _ = std::fs::remove_file(webapp_pid_path());
+pub(crate) fn remove_webapp_pid() {
+    let _unused = std::fs::remove_file(webapp_pid_path());
 }
 
-pub fn save_session_snapshot(snapshot: &SessionSnapshot) -> Result<()> {
+pub(crate) fn save_session_snapshot(snapshot: &SessionSnapshot) -> Result<()> {
     ensure_runtime_dir()?;
     let json = serde_json::to_string_pretty(snapshot)?;
     let path = session_snapshot_path();
@@ -133,29 +133,29 @@ pub fn save_session_snapshot(snapshot: &SessionSnapshot) -> Result<()> {
     Ok(())
 }
 
-pub fn load_session_snapshot() -> Option<SessionSnapshot> {
+pub(crate) fn load_session_snapshot() -> Option<SessionSnapshot> {
     let raw = std::fs::read_to_string(session_snapshot_path()).ok()?;
     serde_json::from_str(&raw).ok()
 }
 
-pub fn clear_session_snapshot() {
-    let _ = std::fs::remove_file(session_snapshot_path());
+pub(crate) fn clear_session_snapshot() {
+    let _unused = std::fs::remove_file(session_snapshot_path());
 }
 
-pub fn is_pid_alive(pid: u32) -> bool {
+pub(crate) fn is_pid_alive(pid: u32) -> bool {
     if pid == 0 {
         return false;
     }
     #[cfg(target_os = "linux")]
     {
-        if std::path::Path::new(&format!("/proc/{}", pid)).exists() {
+        if std::path::Path::new(&format!("/proc/{pid}")).exists() {
             // Check not zombie
-            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{}/stat", pid)) {
-                if let Some(rparen) = stat.rfind(')') {
-                    let after = stat[rparen + 1..].trim_start();
-                    if after.starts_with('Z') {
-                        return false;
-                    }
+            if let Ok(stat) = std::fs::read_to_string(format!("/proc/{pid}/stat")) {
+                if stat
+                    .rsplit_once(')')
+                    .is_some_and(|(_, after)| after.trim_start().starts_with('Z'))
+                {
+                    return false;
                 }
             }
             return true;
@@ -174,11 +174,11 @@ pub fn is_pid_alive(pid: u32) -> bool {
     }
 }
 
-pub fn kill_pid_graceful(pid: u32) {
+pub(crate) fn kill_pid_graceful(pid: u32) {
     if !is_pid_alive(pid) {
         return;
     }
-    let _ = std::process::Command::new("kill")
+    let _unused = std::process::Command::new("kill")
         .args(["-TERM", &pid.to_string()])
         .stdout(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
@@ -190,7 +190,7 @@ pub fn kill_pid_graceful(pid: u32) {
         std::thread::sleep(std::time::Duration::from_millis(100));
     }
     if is_pid_alive(pid) {
-        let _ = std::process::Command::new("kill")
+        let _unused = std::process::Command::new("kill")
             .args(["-KILL", &pid.to_string()])
             .stdout(std::process::Stdio::null())
             .stderr(std::process::Stdio::null())
@@ -198,7 +198,7 @@ pub fn kill_pid_graceful(pid: u32) {
     }
 }
 
-pub fn active_webapp_pid() -> Option<u32> {
+pub(crate) fn active_webapp_pid() -> Option<u32> {
     let pid = read_webapp_pid()?;
     if is_pid_alive(pid) {
         Some(pid)

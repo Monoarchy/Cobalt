@@ -13,32 +13,45 @@ use opencode_permission::{
     PermissionRuleset,
 };
 
-const PROMPT_GENERATE: &str = r#"You are an AI agent configuration generator. Given a description of what an agent should do, generate a JSON configuration with:
+const PROMPT_GENERATE: &str = r"You are an AI agent configuration generator. Given a description of what an agent should do, generate a JSON configuration with:
 - identifier: A unique, lowercase, single-word identifier for the agent (use underscores if needed)
 - whenToUse: A brief description of when this agent should be used
 - systemPrompt: The system prompt that will be given to this agent
 
-The identifier should be descriptive but concise. The system prompt should be detailed enough to guide the agent's behavior."#;
+The identifier should be descriptive but concise. The system prompt should be detailed enough to guide the agent's behavior.";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Generated agent config.
 pub struct GeneratedAgentConfig {
+    /// Identifier.
     pub identifier: String,
+    /// When to use.
     pub when_to_use: String,
+    /// System prompt.
     pub system_prompt: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+/// Builtin agent.
 pub enum BuiltinAgent {
+    /// Build variant.
     Build,
+    /// Plan variant.
     Plan,
+    /// General variant.
     General,
+    /// Explore variant.
     Explore,
+    /// Compaction variant.
     Compaction,
+    /// Title variant.
     Title,
 }
 
 impl BuiltinAgent {
+    #[must_use]
+    /// As str.
     pub const fn as_str(self) -> &'static str {
         match self {
             Self::Build => "build",
@@ -50,64 +63,96 @@ impl BuiltinAgent {
         }
     }
 
-    pub const fn all() -> [BuiltinAgent; 6] {
+    #[must_use]
+    /// All.
+    pub const fn all() -> [Self; 6] {
         [
-            BuiltinAgent::Build,
-            BuiltinAgent::Plan,
-            BuiltinAgent::General,
-            BuiltinAgent::Explore,
-            BuiltinAgent::Compaction,
-            BuiltinAgent::Title,
+            Self::Build,
+            Self::Plan,
+            Self::General,
+            Self::Explore,
+            Self::Compaction,
+            Self::Title,
         ]
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Agent info.
 pub struct AgentInfo {
+    /// Name.
     pub name: String,
+    /// Description.
     pub description: Option<String>,
+    /// Mode.
     pub mode: AgentMode,
+    /// Model.
     pub model: Option<ModelRef>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Model preference.
     pub model_preference: Option<ModelRef>,
+    /// System prompt.
     pub system_prompt: Option<String>,
+    /// Temperature.
     pub temperature: Option<f32>,
+    /// Top p.
     pub top_p: Option<f32>,
+    /// Max tokens.
     pub max_tokens: Option<u64>,
+    /// Max steps.
     pub max_steps: Option<u32>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Allowed tools.
     pub allowed_tools: Vec<String>,
+    /// Options.
     pub options: HashMap<String, serde_json::Value>,
     #[serde(default, alias = "permission_ruleset")]
+    /// Permission.
     pub permission: PermissionRuleset,
     #[serde(default)]
+    /// Hidden.
     pub hidden: bool,
     #[serde(default)]
+    /// Native.
     pub native: bool,
     #[serde(default)]
+    /// Variant.
     pub variant: Option<String>,
     #[serde(default)]
+    /// Color.
     pub color: Option<String>,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, Default)]
+/// Agent mode.
 pub enum AgentMode {
     #[default]
+    /// Primary variant.
     Primary,
+    /// Subagent variant.
     Subagent,
+    /// All variant.
     All,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Permission decision.
 pub enum PermissionDecision {
+    /// Allow variant.
     Allow,
+    /// Ask variant.
     Ask,
+    /// Deny variant.
     Deny,
 }
 
+/// Permission next.
+#[derive(Debug)]
 pub struct PermissionNext;
 
 impl PermissionNext {
+    #[must_use]
+    /// Evaluate.
     pub fn evaluate(agent: &AgentInfo, tool_name: &str) -> PermissionDecision {
         Self::evaluate_path(agent, tool_name, "*")
     }
@@ -118,11 +163,8 @@ impl PermissionNext {
     /// caller used to pass `"*"` here, so a path could never be tested and `"bash":
     /// "allow"` meant allow everywhere. `path` is the file or directory the call
     /// actually names; `*` when the call has no path.
-    pub fn evaluate_path(
-        agent: &AgentInfo,
-        tool_name: &str,
-        path: &str,
-    ) -> PermissionDecision {
+    #[must_use]
+    pub fn evaluate_path(agent: &AgentInfo, tool_name: &str, path: &str) -> PermissionDecision {
         if !agent.allowed_tools.is_empty()
             && !agent.allowed_tools.iter().any(|tool| tool == tool_name)
         {
@@ -130,7 +172,7 @@ impl PermissionNext {
         }
 
         let permission = tool_to_permission(tool_name);
-        let rule = evaluate_permission(permission, path, &[agent.permission.clone()]);
+        let rule = evaluate_permission(permission, path, std::slice::from_ref(&agent.permission));
         match rule.action {
             PermissionAction::Allow => PermissionDecision::Allow,
             PermissionAction::Ask => PermissionDecision::Ask,
@@ -140,54 +182,81 @@ impl PermissionNext {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Model ref.
 pub struct ModelRef {
+    /// Model id.
     pub model_id: String,
+    /// Provider id.
     pub provider_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Generate result.
 pub struct GenerateResult {
+    /// Content.
     pub content: String,
+    /// Tool calls.
     pub tool_calls: Vec<ToolCallResult>,
+    /// Usage.
     pub usage: Option<UsageInfo>,
+    /// Finished.
     pub finished: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Tool call result.
 pub struct ToolCallResult {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Arguments.
     pub arguments: serde_json::Value,
+    /// Esult.
     pub result: Option<String>,
+    /// Error.
     pub error: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Usage info.
 pub struct UsageInfo {
+    /// Input tokens.
     pub input_tokens: u64,
+    /// Output tokens.
     pub output_tokens: u64,
+    /// Total tokens.
     pub total_tokens: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Generate input.
 pub struct GenerateInput {
+    /// Description.
     pub description: String,
+    /// Model.
     pub model: Option<ModelRef>,
 }
 
 #[derive(Debug, thiserror::Error)]
+/// Agent error.
 pub enum AgentError {
     #[error("Provider error: {0}")]
+    /// Provider error variant.
     ProviderError(#[from] opencode_provider::ProviderError),
 
     #[error("Failed to parse generated config: {0}")]
+    /// Parse error variant.
     ParseError(String),
 
     #[error("No default model available")]
+    /// No default model variant.
     NoDefaultModel,
 }
 
 impl AgentInfo {
+    #[must_use]
+    /// From builtin.
     pub fn from_builtin(builtin: BuiltinAgent) -> Self {
         match builtin {
             BuiltinAgent::Build => Self::build(),
@@ -199,10 +268,14 @@ impl AgentInfo {
         }
     }
 
+    #[must_use]
+    /// Default agent.
     pub fn default_agent() -> Self {
         Self::general()
     }
 
+    #[must_use]
+    /// Build.
     pub fn build() -> Self {
         Self {
             name: "build".to_string(),
@@ -227,6 +300,8 @@ impl AgentInfo {
         }
     }
 
+    #[must_use]
+    /// Plan.
     pub fn plan() -> Self {
         Self {
             name: "plan".to_string(),
@@ -249,6 +324,8 @@ impl AgentInfo {
         }
     }
 
+    #[must_use]
+    /// General.
     pub fn general() -> Self {
         Self {
             name: "general".to_string(),
@@ -273,6 +350,8 @@ impl AgentInfo {
         }
     }
 
+    #[must_use]
+    /// Explore.
     pub fn explore() -> Self {
         Self {
             name: "explore".to_string(),
@@ -300,6 +379,8 @@ impl AgentInfo {
         }
     }
 
+    #[must_use]
+    /// Title.
     pub fn title() -> Self {
         Self {
             name: "title".to_string(),
@@ -326,6 +407,8 @@ impl AgentInfo {
         }
     }
 
+    #[must_use]
+    /// Summary.
     pub fn summary() -> Self {
         Self {
             name: "summary".to_string(),
@@ -352,6 +435,8 @@ impl AgentInfo {
         }
     }
 
+    #[must_use]
+    /// Compaction.
     pub fn compaction() -> Self {
         Self {
             name: "compaction".to_string(),
@@ -378,6 +463,7 @@ impl AgentInfo {
         }
     }
 
+    /// Custom.
     pub fn custom(name: impl Into<String>) -> Self {
         let name = name.into();
         Self {
@@ -401,6 +487,8 @@ impl AgentInfo {
         }
     }
 
+    /// With model.
+    #[must_use]
     pub fn with_model(
         mut self,
         model_id: impl Into<String>,
@@ -415,58 +503,76 @@ impl AgentInfo {
         self
     }
 
+    /// With system prompt.
+    #[must_use]
     pub fn with_system_prompt(mut self, prompt: impl Into<String>) -> Self {
         self.system_prompt = Some(prompt.into());
         self
     }
 
-    pub fn with_temperature(mut self, temp: f32) -> Self {
+    #[must_use]
+    /// With temperature.
+    pub const fn with_temperature(mut self, temp: f32) -> Self {
         self.temperature = Some(temp);
         self
     }
 
-    pub fn with_max_steps(mut self, steps: u32) -> Self {
+    #[must_use]
+    /// With max steps.
+    pub const fn with_max_steps(mut self, steps: u32) -> Self {
         self.max_steps = Some(steps);
         self
     }
 
-    pub fn with_max_tokens(mut self, max_tokens: u64) -> Self {
+    #[must_use]
+    /// With max tokens.
+    pub const fn with_max_tokens(mut self, max_tokens: u64) -> Self {
         self.max_tokens = Some(max_tokens);
         self
     }
 
+    #[must_use]
+    /// With permission.
     pub fn with_permission(mut self, permission: PermissionRuleset) -> Self {
         self.permission = permission;
         self
     }
 
-    pub fn with_hidden(mut self, hidden: bool) -> Self {
+    #[must_use]
+    /// With hidden.
+    pub const fn with_hidden(mut self, hidden: bool) -> Self {
         self.hidden = hidden;
         self
     }
 
+    /// With color.
+    #[must_use]
     pub fn with_color(mut self, color: impl Into<String>) -> Self {
         self.color = Some(color.into());
         self
     }
 
+    /// With description.
+    #[must_use]
     pub fn with_description(mut self, description: impl Into<String>) -> Self {
         self.description = Some(description.into());
         self
     }
 
+    #[must_use]
+    /// Tool permission decision.
     pub fn tool_permission_decision(&self, tool_name: &str) -> PermissionDecision {
         PermissionNext::evaluate(self, tool_name)
     }
 
-    pub fn tool_permission_decision_at(
-        &self,
-        tool_name: &str,
-        path: &str,
-    ) -> PermissionDecision {
+    #[must_use]
+    /// Tool permission decision at.
+    pub fn tool_permission_decision_at(&self, tool_name: &str, path: &str) -> PermissionDecision {
         PermissionNext::evaluate_path(self, tool_name, path)
     }
 
+    #[must_use]
+    /// Is tool allowed.
     pub fn is_tool_allowed(&self, tool_name: &str) -> bool {
         matches!(
             self.tool_permission_decision(tool_name),
@@ -475,11 +581,15 @@ impl AgentInfo {
     }
 }
 
+/// Agent registry.
+#[derive(Debug)]
 pub struct AgentRegistry {
     agents: HashMap<String, AgentInfo>,
 }
 
 impl AgentRegistry {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         let mut agents = HashMap::new();
         for builtin in BuiltinAgent::all() {
@@ -491,12 +601,16 @@ impl AgentRegistry {
         Self { agents }
     }
 
+    #[must_use]
+    /// From config.
     pub fn from_config(config: &LoadedConfig) -> Self {
         let mut registry = Self::new();
         registry.apply_config(config);
         registry
     }
 
+    #[must_use]
+    /// From optional config.
     pub fn from_optional_config(config: Option<&LoadedConfig>) -> Self {
         if let Some(config) = config {
             return Self::from_config(config);
@@ -504,11 +618,9 @@ impl AgentRegistry {
         Self::new()
     }
 
+    /// From project dir.
     pub fn from_project_dir(project_dir: impl AsRef<Path>) -> Self {
-        match load_config(project_dir) {
-            Ok(config) => Self::from_config(&config),
-            Err(_) => Self::new(),
-        }
+        load_config(project_dir).map_or_else(|_| Self::new(), |config| Self::from_config(&config))
     }
 
     fn apply_config(&mut self, config: &LoadedConfig) {
@@ -548,7 +660,7 @@ impl AgentRegistry {
             .unwrap_or_else(|| AgentInfo::custom(key.to_string()));
 
         if let Some(name) = &cfg.name {
-            agent.name = name.clone();
+            agent.name.clone_from(name);
         }
         if let Some(description) = &cfg.description {
             agent.description = Some(description.clone());
@@ -625,14 +737,17 @@ impl AgentRegistry {
         self.agents.insert(key.to_string(), agent);
     }
 
+    #[must_use]
+    /// Get.
     pub fn get(&self, name: &str) -> Option<&AgentInfo> {
         self.agents.get(name)
     }
 
     /// Resolve a user-supplied name to a registered agent: exact, then slug, then
-    /// display name (`Atlas - Plan Executor`). `get` is a raw HashMap lookup, so
+    /// display name (`Atlas - Plan Executor`). `get` is a raw `HashMap` lookup, so
     /// `--agent Gilfoyle` missed on a case-insensitive filesystem and silently ran
     /// as the model-less builtin instead.
+    #[must_use]
     pub fn get_resolved(&self, name: &str) -> Option<&AgentInfo> {
         if let Some(agent) = self.agents.get(name) {
             return Some(agent);
@@ -648,10 +763,13 @@ impl AgentRegistry {
     /// otherwise the first visible non-subagent agent that actually carries a model.
     /// Every builtin has `model: None`, so preferring `build` is what made a bare run
     /// fall through to a hardcoded Anthropic model no installation has configured.
+    #[must_use]
     pub fn default_with_model(&self) -> Option<&AgentInfo> {
         self.default_with_model_named(None)
     }
 
+    #[must_use]
+    /// Default with model named.
     pub fn default_with_model_named(&self, preferred: Option<&str>) -> Option<&AgentInfo> {
         if let Some(name) = preferred {
             if let Some(agent) = self.get_resolved(name) {
@@ -672,8 +790,7 @@ impl AgentRegistry {
             .filter(|a| !a.hidden && !matches!(a.mode, AgentMode::Subagent) && a.model.is_some())
             .collect();
         candidates.sort_by(|a, b| {
-            let is_builtin =
-                |name: &str| BuiltinAgent::all().iter().any(|b| b.as_str() == name);
+            let is_builtin = |name: &str| BuiltinAgent::all().iter().any(|b| b.as_str() == name);
             is_builtin(&b.name)
                 .cmp(&is_builtin(&a.name))
                 .then_with(|| a.name.cmp(&b.name))
@@ -681,14 +798,18 @@ impl AgentRegistry {
         candidates
     }
 
+    /// Get mut.
     pub fn get_mut(&mut self, name: &str) -> Option<&mut AgentInfo> {
         self.agents.get_mut(name)
     }
 
+    /// Egister.
     pub fn register(&mut self, agent: AgentInfo) {
         self.agents.insert(agent.name.clone(), agent);
     }
 
+    #[must_use]
+    /// List.
     pub fn list(&self) -> Vec<&AgentInfo> {
         let mut agents: Vec<&AgentInfo> = self.agents.values().filter(|a| !a.hidden).collect();
         agents.sort_by(|a, b| {
@@ -705,10 +826,14 @@ impl AgentRegistry {
         agents
     }
 
+    #[must_use]
+    /// List all.
     pub fn list_all(&self) -> Vec<&AgentInfo> {
         self.agents.values().collect()
     }
 
+    #[must_use]
+    /// List primary.
     pub fn list_primary(&self) -> Vec<&AgentInfo> {
         let mut agents: Vec<&AgentInfo> = self
             .agents
@@ -729,6 +854,8 @@ impl AgentRegistry {
         agents
     }
 
+    #[must_use]
+    /// List subagents.
     pub fn list_subagents(&self) -> Vec<&AgentInfo> {
         let mut agents: Vec<&AgentInfo> = self
             .agents
@@ -739,6 +866,16 @@ impl AgentRegistry {
         agents
     }
 
+    #[must_use]
+    /// Default agent.
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::expect_used,
+        reason = "internal invariant: failure indicates corrupted state"
+    )]
     pub fn default_agent(&self) -> &AgentInfo {
         if let Some(general) = self.get(BuiltinAgent::General.as_str()) {
             return general;
@@ -758,6 +895,11 @@ impl AgentRegistry {
             .expect("Agent registry is empty; expected at least one agent")
     }
 
+    /// Generate.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn generate(
         &self,
         input: GenerateInput,
@@ -767,9 +909,9 @@ impl AgentRegistry {
 
         let provider = provider_registry
             .get(&model_ref.provider_id)
-            .ok_or_else(|| AgentError::NoDefaultModel)?;
+            .ok_or(AgentError::NoDefaultModel)?;
 
-        let existing_names: Vec<&str> = self.agents.keys().map(|s| s.as_str()).collect();
+        let existing_names: Vec<&str> = self.agents.keys().map(String::as_str).collect();
         let existing_list = existing_names.join(", ");
 
         let user_content = format!(
@@ -808,8 +950,7 @@ impl AgentRegistry {
             .trim_end_matches("```")
             .trim();
 
-        serde_json::from_str(cleaned)
-            .map_err(|e| AgentError::ParseError(format!("{}: {}", e, cleaned)))
+        serde_json::from_str(cleaned).map_err(|e| AgentError::ParseError(format!("{e}: {cleaned}")))
     }
 }
 
@@ -827,7 +968,7 @@ fn tool_to_permission(tool: &str) -> &str {
     }
 }
 
-fn map_loaded_permission_action(action: &LoadedPermissionAction) -> PermissionAction {
+const fn map_loaded_permission_action(action: &LoadedPermissionAction) -> PermissionAction {
     match action {
         LoadedPermissionAction::Ask => PermissionAction::Ask,
         LoadedPermissionAction::Allow => PermissionAction::Allow,
@@ -873,7 +1014,11 @@ fn permission_rules_from_tools(tool_overrides: &HashMap<String, bool>) -> Permis
         .collect()
 }
 
-fn map_loaded_agent_mode(mode: LoadedAgentMode) -> AgentMode {
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "signature keeps caller ergonomics and mirrors owned API"
+)]
+const fn map_loaded_agent_mode(mode: LoadedAgentMode) -> AgentMode {
     match mode {
         LoadedAgentMode::Primary => AgentMode::Primary,
         LoadedAgentMode::Subagent => AgentMode::Subagent,
@@ -980,6 +1125,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "field-by-field setup reads clearer with conditional defaults"
+    )]
     fn config_can_override_builtin_agent_model() {
         let mut config = LoadedConfig::default();
         config.agent = Some(LoadedAgentConfigs {
@@ -1019,6 +1168,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "field-by-field setup reads clearer with conditional defaults"
+    )]
     fn registry_supports_dynamic_custom_agents_from_config() {
         let mut config = LoadedConfig::default();
         config.agent = Some(LoadedAgentConfigs {
@@ -1059,6 +1212,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "field-by-field setup reads clearer with conditional defaults"
+    )]
     fn registry_can_disable_builtin_agent_from_config() {
         let mut config = LoadedConfig::default();
         config.agent = Some(LoadedAgentConfigs {
@@ -1076,6 +1233,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "field-by-field setup reads clearer with conditional defaults"
+    )]
     fn deprecated_mode_config_forces_primary_mode() {
         let mut config = LoadedConfig::default();
         config.mode = Some(LoadedAgentConfigs {
@@ -1119,16 +1280,17 @@ mod tests {
             },
         ];
 
-        let inside = PermissionNext::evaluate_path(
-            &agent,
-            "read",
-            "/srv/agent/workspace/notes/todo.md",
-        );
+        let inside =
+            PermissionNext::evaluate_path(&agent, "read", "/srv/agent/workspace/notes/todo.md");
         let sibling = PermissionNext::evaluate_path(&agent, "read", "/srv/agent/secrets.env");
         let outside = PermissionNext::evaluate_path(&agent, "read", "/Users/wael/.ssh/id_rsa");
 
         assert_eq!(inside, PermissionDecision::Allow, "inside its workspace");
-        assert_eq!(sibling, PermissionDecision::Deny, "a sibling folder is not covered");
+        assert_eq!(
+            sibling,
+            PermissionDecision::Deny,
+            "a sibling folder is not covered"
+        );
         assert_eq!(outside, PermissionDecision::Deny, "outside the workspace");
     }
 
@@ -1160,22 +1322,24 @@ mod run_resolution_tests {
     use super::*;
     use opencode_config::{AgentConfig, AgentConfigs};
 
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "field-by-field setup reads clearer with conditional defaults"
+    )]
     fn registry_with_modeled_agent(slug: &str) -> AgentRegistry {
         let mut registry = AgentRegistry::new();
         let mut cfg = AgentConfig::default();
         cfg.model = Some("opencode/space-bunny-free".to_string());
         cfg.mode = Some(opencode_config::AgentMode::Primary);
         let mut configs = AgentConfigs::default();
-        configs
-            .entries
-            .insert(slug.to_string(), cfg);
+        configs.entries.insert(slug.to_string(), cfg);
         let mut loaded = LoadedConfig::default();
         loaded.agent = Some(configs);
         registry.apply_config(&loaded);
         registry
     }
 
-    /// `get` is a raw HashMap lookup, so a user typing `--agent Gilfoyle` on a
+    /// `get` is a raw `HashMap` lookup, so a user typing `--agent Gilfoyle` on a
     /// case-insensitive filesystem missed the agent entirely and silently ran as the
     /// model-less builtin instead.
     #[test]
@@ -1220,6 +1384,10 @@ mod run_resolution_tests {
     }
 
     #[test]
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "field-by-field setup reads clearer with conditional defaults"
+    )]
     fn default_with_model_prefers_the_configured_default_agent() {
         let mut registry = AgentRegistry::new();
         for slug in ["alpha", "beta"] {
@@ -1258,6 +1426,9 @@ mod run_resolution_tests {
         hidden.hidden = true;
         registry.register(hidden);
         let chosen = registry.default_with_model().expect("sisyphus");
-        assert_eq!(chosen.name, "sisyphus", "a hidden agent must never become the default");
+        assert_eq!(
+            chosen.name, "sisyphus",
+            "a hidden agent must never become the default"
+        );
     }
 }

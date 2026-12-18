@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 
 use crate::{
     ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, StreamEvent, StreamResult,
@@ -9,16 +8,16 @@ use crate::{
 const DEEPINFRA_API_URL: &str = "https://api.deepinfra.com/v1/openai/chat/completions";
 
 #[derive(Debug)]
+/// Deep infra provider.
 pub struct DeepInfraProvider {
-    client: Client,
     api_key: String,
     models: Vec<ModelInfo>,
 }
 
 impl DeepInfraProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
             api_key: api_key.into(),
             models: vec![
                 ModelInfo {
@@ -36,7 +35,7 @@ impl DeepInfraProvider {
                     id: "meta-llama/Llama-3.3-70B-Instruct".to_string(),
                     name: "Llama 3.3 70B (DeepInfra)".to_string(),
                     provider: "deepinfra".to_string(),
-                    context_window: 128000,
+                    context_window: 128_000,
                     max_output_tokens: 8192,
                     supports_vision: false,
                     supports_tools: true,
@@ -72,11 +71,11 @@ impl DeepInfraProvider {
 
 #[async_trait]
 impl Provider for DeepInfraProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "deepinfra"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "DeepInfra"
     }
 
@@ -191,7 +190,7 @@ impl Provider for DeepInfraProvider {
                     Err(e) => vec![Err(ProviderError::StreamError(e.to_string()))],
                 }
             })
-            .flat_map(|events| futures::stream::iter(events));
+            .flat_map(futures::stream::iter);
 
         Ok(Box::pin(stream))
     }

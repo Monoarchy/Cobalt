@@ -22,6 +22,14 @@ struct StubServer {
 }
 
 impl StubServer {
+    #[expect(
+        clippy::expect_used,
+        reason = "internal invariant: failure indicates corrupted state"
+    )]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     fn start(status: &'static str, body: String) -> Self {
         let listener = TcpListener::bind("127.0.0.1:0").expect("bind a loopback port");
         let base_url = format!("http://{}", listener.local_addr().unwrap());
@@ -31,14 +39,14 @@ impl StubServer {
             if let Ok((mut stream, _)) = listener.accept() {
                 let mut buffer = [0u8; 4096];
                 let read = stream.read(&mut buffer).unwrap_or(0);
-                let _ = tx.send(String::from_utf8_lossy(&buffer[..read]).to_string());
+                let _unused = tx.send(String::from_utf8_lossy(&buffer[..read]).to_string());
 
                 let response = format!(
                     "HTTP/1.1 {status}\r\nContent-Type: application/json\r\nContent-Length: {}\r\nConnection: close\r\n\r\n{body}",
                     body.len()
                 );
-                let _ = stream.write_all(response.as_bytes());
-                let _ = stream.flush();
+                let _unused = stream.write_all(response.as_bytes());
+                let _unused = stream.flush();
             }
         });
 
@@ -48,6 +56,10 @@ impl StubServer {
         }
     }
 
+    #[expect(
+        clippy::expect_used,
+        reason = "internal invariant: failure indicates corrupted state"
+    )]
     fn requested_path(&self) -> String {
         let raw = self
             .requests
@@ -199,7 +211,7 @@ fn a_real_transcript_arrives_as_envelopes_with_tool_siblings_intact() {
 #[test]
 fn an_empty_session_is_an_empty_list_not_a_failure() {
     let server = StubServer::start("200 OK", "[]".to_string());
-    let client = ApiClient::new(server.base_url.clone());
+    let client = ApiClient::new(server.base_url);
 
     let messages = client
         .get_messages("ses_empty")

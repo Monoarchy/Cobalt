@@ -34,10 +34,10 @@ pub fn resolve_root(fallback: impl FnOnce() -> PathBuf) -> PathBuf {
     };
 
     let root = PathBuf::from(raw.trim());
-    match root.is_absolute() {
-        true => root,
-        // No cwd to anchor against: hand back what was asked for rather than invent a base.
-        false => std::env::current_dir().map_or_else(|_| root.clone(), |cwd| cwd.join(&root)),
+    if root.is_absolute() {
+        root
+    } else {
+        std::env::current_dir().map_or_else(|_| root.clone(), |cwd| cwd.join(&root))
     }
 }
 

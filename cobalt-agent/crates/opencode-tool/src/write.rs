@@ -1,4 +1,5 @@
 use async_trait::async_trait;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use tokio::fs;
 
@@ -9,11 +10,15 @@ const MAX_DIAGNOSTICS_PER_FILE: usize = 20;
 #[cfg(feature = "lsp")]
 const MAX_PROJECT_DIAGNOSTICS_FILES: usize = 5;
 
+/// Write tool.
+#[derive(Debug)]
 pub struct WriteTool {
     directory: PathBuf,
 }
 
 impl WriteTool {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             directory: std::env::current_dir().unwrap_or_default(),
@@ -29,11 +34,11 @@ impl Default for WriteTool {
 
 #[async_trait]
 impl Tool for WriteTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "write"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Writes content to a file on the local filesystem. Creates the file if it doesn't exist, overwrites if it does."
     }
 
@@ -86,12 +91,11 @@ impl Tool for WriteTool {
         if ctx.is_external_path(&path_str) {
             let parent = path
                 .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| path_str.clone());
+                .map_or_else(|| path_str.clone(), |p| p.to_string_lossy().to_string());
 
             ctx.ask_permission(
                 crate::PermissionRequest::new("external_directory")
-                    .with_pattern(format!("{}/*", parent))
+                    .with_pattern(format!("{parent}/*"))
                     .with_metadata("filepath", serde_json::json!(&path_str))
                     .with_metadata("parentDir", serde_json::json!(parent)),
             )
@@ -123,13 +127,13 @@ impl Tool for WriteTool {
 
         if let Some(parent) = path.parent() {
             fs::create_dir_all(parent).await.map_err(|e| {
-                ToolError::ExecutionError(format!("Failed to create directory: {}", e))
+                ToolError::ExecutionError(format!("Failed to create directory: {e}"))
             })?;
         }
 
         fs::write(&path, &content)
             .await
-            .map_err(|e| ToolError::ExecutionError(format!("Failed to write file: {}", e)))?;
+            .map_err(|e| ToolError::ExecutionError(format!("Failed to write file: {e}")))?;
 
         ctx.do_publish_bus(
             "file.edited",
@@ -190,28 +194,32 @@ impl Tool for WriteTool {
     }
 }
 
+#[expect(
+    clippy::write_with_newline,
+    reason = "write! macro call keeps existing formatting structure"
+)]
 fn create_diff(filepath: &str, old_content: &str, new_content: &str) -> String {
     let old_lines: Vec<&str> = old_content.lines().collect();
     let new_lines: Vec<&str> = new_content.lines().collect();
 
-    let mut diff = format!("--- {}\n+++ {}\n", filepath, filepath);
+    let mut diff = format!("--- {filepath}\n+++ {filepath}\n");
 
     let mut old_idx = 0;
     let mut new_idx = 0;
 
     while old_idx < old_lines.len() || new_idx < new_lines.len() {
         if old_idx >= old_lines.len() {
-            diff.push_str(&format!("+{}\n", new_lines[new_idx]));
+            let _ = write!(diff, "+{}\n", new_lines[new_idx]);
             new_idx += 1;
         } else if new_idx >= new_lines.len() {
-            diff.push_str(&format!("-{}\n", old_lines[old_idx]));
+            let _ = write!(diff, "-{}\n", old_lines[old_idx]);
             old_idx += 1;
         } else if old_lines[old_idx] == new_lines[new_idx] {
             old_idx += 1;
             new_idx += 1;
         } else {
-            diff.push_str(&format!("-{}\n", old_lines[old_idx]));
-            diff.push_str(&format!("+{}\n", new_lines[new_idx]));
+            let _ = write!(diff, "-{}\n", old_lines[old_idx]);
+            let _ = write!(diff, "+{}\n", new_lines[new_idx]);
             old_idx += 1;
             new_idx += 1;
         }
@@ -220,6 +228,10 @@ fn create_diff(filepath: &str, old_content: &str, new_content: &str) -> String {
     diff
 }
 
+#[expect(
+    clippy::unused_async,
+    reason = "async signature required by trait or caller compatibility"
+)]
 async fn get_lsp_diagnostics(path: &Path, ctx: &ToolContext) -> String {
     #[cfg(feature = "lsp")]
     {

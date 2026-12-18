@@ -15,7 +15,7 @@ fn serial() -> MutexGuard<'static, ()> {
     static LOCK: OnceLock<Mutex<()>> = OnceLock::new();
     LOCK.get_or_init(|| Mutex::new(()))
         .lock()
-        .unwrap_or_else(|poisoned| poisoned.into_inner())
+        .unwrap_or_else(std::sync::PoisonError::into_inner)
 }
 
 /// Writes `ROOT_ENV` and puts the previous value back on drop, so a failing assertion
@@ -101,12 +101,12 @@ fn derived_paths_keep_the_opencode_two_suffix_shape() {
     let root = Path::new(ABS_ROOT);
     assert_eq!(
         provider_auth_dir(fallback),
-        root.join("opencode").join("data")
+        root.join("cobalt").join("data")
     );
-    assert_eq!(db_file(fallback), root.join("opencode").join("opencode.db"));
+    assert_eq!(db_file(fallback), root.join("cobalt").join("cobalt.db"));
     assert_eq!(
         data_file(fallback, "mcp-auth.json"),
-        root.join("opencode").join("mcp-auth.json")
+        root.join("cobalt").join("mcp-auth.json")
     );
 
     // The override is only half the contract: without it the caller's own base still wins,
@@ -115,11 +115,11 @@ fn derived_paths_keep_the_opencode_two_suffix_shape() {
     let base = fallback();
     assert_eq!(
         provider_auth_dir(fallback),
-        base.join("opencode").join("data")
+        base.join("cobalt").join("data")
     );
-    assert_eq!(db_file(fallback), base.join("opencode").join("opencode.db"));
+    assert_eq!(db_file(fallback), base.join("cobalt").join("cobalt.db"));
     assert_eq!(
         data_file(fallback, "auth.json"),
-        base.join("opencode").join("auth.json")
+        base.join("cobalt").join("auth.json")
     );
 }

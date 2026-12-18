@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+publish = false
 [dependencies]
 rand = { workspace = true }
 opencode-core = { path = "../opencode-core" }
@@ -31,3 +32,6 @@ regex = { workspace = true }
 once_cell = { workspace = true }
 parking_lot = { workspace = true }
 url = { workspace = true }
+
+[lints]
+workspace = true

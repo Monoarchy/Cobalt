@@ -2,14 +2,18 @@ use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Config.
 pub struct Config {
     #[serde(rename = "$schema", skip_serializing_if = "Option::is_none")]
+    /// Schema.
     pub schema: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Theme.
     pub theme: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Keybinds.
     pub keybinds: Option<KeybindsConfig>,
 
     #[serde(
@@ -17,483 +21,693 @@ pub struct Config {
         alias = "log_level",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Log level.
     pub log_level: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Tui.
     pub tui: Option<TuiConfig>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Server.
     pub server: Option<ServerConfig>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Command.
     pub command: Option<HashMap<String, CommandConfig>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Skills.
     pub skills: Option<SkillsConfig>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Watcher.
     pub watcher: Option<WatcherConfig>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Plugin.
     pub plugin: Vec<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Snapshot.
     pub snapshot: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Share.
     pub share: Option<ShareMode>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Autoshare.
     pub autoshare: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Autoupdate.
     pub autoupdate: Option<AutoUpdateMode>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Disabled providers.
     pub disabled_providers: Vec<String>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Enabled providers.
     pub enabled_providers: Vec<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model.
     pub model: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Small model.
     pub small_model: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Default agent.
     pub default_agent: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Username.
     pub username: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Mode.
     pub mode: Option<AgentConfigs>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Agent.
     pub agent: Option<AgentConfigs>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Provider.
     pub provider: Option<HashMap<String, ProviderConfig>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Mcp.
     pub mcp: Option<HashMap<String, McpServerConfig>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Formatter.
     pub formatter: Option<FormatterConfig>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Lsp.
     pub lsp: Option<LspConfig>,
 
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Instructions.
     pub instructions: Vec<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Layout.
     pub layout: Option<LayoutMode>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Permission.
     pub permission: Option<PermissionConfig>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Tools.
     pub tools: Option<HashMap<String, bool>>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Enterprise.
     pub enterprise: Option<EnterpriseConfig>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Compaction.
     pub compaction: Option<CompactionConfig>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Experimental.
     pub experimental: Option<ExperimentalConfig>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Env.
     pub env: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+/// Share mode.
 pub enum ShareMode {
+    /// Manual variant.
     Manual,
+    /// Auto variant.
     Auto,
+    /// Disabled variant.
     Disabled,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+/// Auto update mode.
 pub enum AutoUpdateMode {
+    /// Boolean variant.
     Boolean(bool),
+    /// Notify variant.
     Notify(String),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Keybinds config.
 pub struct KeybindsConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Leader.
     pub leader: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// App exit.
     pub app_exit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Editor open.
     pub editor_open: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Theme list.
     pub theme_list: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Sidebar toggle.
     pub sidebar_toggle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Scrollbar toggle.
     pub scrollbar_toggle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Username toggle.
     pub username_toggle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Status view.
     pub status_view: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session export.
     pub session_export: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session new.
     pub session_new: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session list.
     pub session_list: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session timeline.
     pub session_timeline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session fork.
     pub session_fork: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session rename.
     pub session_rename: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session delete.
     pub session_delete: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Stash delete.
     pub stash_delete: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model provider list.
     pub model_provider_list: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model favorite toggle.
     pub model_favorite_toggle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session share.
     pub session_share: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session unshare.
     pub session_unshare: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session interrupt.
     pub session_interrupt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session compact.
     pub session_compact: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages page up.
     pub messages_page_up: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages page down.
     pub messages_page_down: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages line up.
     pub messages_line_up: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages line down.
     pub messages_line_down: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages half page up.
     pub messages_half_page_up: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages half page down.
     pub messages_half_page_down: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages first.
     pub messages_first: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages last.
     pub messages_last: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages next.
     pub messages_next: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages previous.
     pub messages_previous: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages last user.
     pub messages_last_user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages copy.
     pub messages_copy: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages undo.
     pub messages_undo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages redo.
     pub messages_redo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Messages toggle conceal.
     pub messages_toggle_conceal: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Tool details.
     pub tool_details: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model list.
     pub model_list: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model cycle recent.
     pub model_cycle_recent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model cycle recent reverse.
     pub model_cycle_recent_reverse: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model cycle favorite.
     pub model_cycle_favorite: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model cycle favorite reverse.
     pub model_cycle_favorite_reverse: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Command list.
     pub command_list: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Agent list.
     pub agent_list: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Agent cycle.
     pub agent_cycle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Agent cycle reverse.
     pub agent_cycle_reverse: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Variant cycle.
     pub variant_cycle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input clear.
     pub input_clear: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input paste.
     pub input_paste: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input submit.
     pub input_submit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input newline.
     pub input_newline: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input move left.
     pub input_move_left: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input move right.
     pub input_move_right: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input move up.
     pub input_move_up: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input move down.
     pub input_move_down: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select left.
     pub input_select_left: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select right.
     pub input_select_right: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select up.
     pub input_select_up: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select down.
     pub input_select_down: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input line home.
     pub input_line_home: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input line end.
     pub input_line_end: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select line home.
     pub input_select_line_home: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select line end.
     pub input_select_line_end: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input visual line home.
     pub input_visual_line_home: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input visual line end.
     pub input_visual_line_end: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select visual line home.
     pub input_select_visual_line_home: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select visual line end.
     pub input_select_visual_line_end: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input buffer home.
     pub input_buffer_home: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input buffer end.
     pub input_buffer_end: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select buffer home.
     pub input_select_buffer_home: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select buffer end.
     pub input_select_buffer_end: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input delete line.
     pub input_delete_line: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input delete to line end.
     pub input_delete_to_line_end: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input delete to line start.
     pub input_delete_to_line_start: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input backspace.
     pub input_backspace: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input delete.
     pub input_delete: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input undo.
     pub input_undo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input redo.
     pub input_redo: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input word forward.
     pub input_word_forward: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input word backward.
     pub input_word_backward: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select word forward.
     pub input_select_word_forward: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input select word backward.
     pub input_select_word_backward: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input delete word forward.
     pub input_delete_word_forward: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input delete word backward.
     pub input_delete_word_backward: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// History previous.
     pub history_previous: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// History next.
     pub history_next: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session child cycle.
     pub session_child_cycle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session child cycle reverse.
     pub session_child_cycle_reverse: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Session parent.
     pub session_parent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Terminal suspend.
     pub terminal_suspend: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Terminal title toggle.
     pub terminal_title_toggle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Tips toggle.
     pub tips_toggle: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Display thinking.
     pub display_thinking: Option<String>,
 
     // Legacy fields kept for backward compatibility
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Submit.
     pub submit: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Cancel.
     pub cancel: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Interrupt.
     pub interrupt: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Tui config.
 pub struct TuiConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Mode.
     pub mode: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Sidebar.
     pub sidebar: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Scroll speed.
     pub scroll_speed: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Scroll acceleration.
     pub scroll_acceleration: Option<ScrollAccelerationConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Diff style.
     pub diff_style: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Scroll acceleration config.
 pub struct ScrollAccelerationConfig {
+    /// Enabled.
     pub enabled: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Server config.
 pub struct ServerConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Port.
     pub port: Option<u16>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Hostname.
     pub hostname: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Mdns.
     pub mdns: Option<bool>,
     #[serde(
         rename = "mdnsDomain",
         alias = "mdns_domain",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Mdns domain.
     pub mdns_domain: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Cors.
     pub cors: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Command config.
 pub struct CommandConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Name.
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Description.
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Template.
     pub template: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model.
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Agent.
     pub agent: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Subtask.
     pub subtask: Option<bool>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Skills config.
 pub struct SkillsConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Paths.
     pub paths: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Urls.
     pub urls: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Watcher config.
 pub struct WatcherConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Ignore.
     pub ignore: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Agent configs.
 pub struct AgentConfigs {
     #[serde(flatten)]
+    /// Entries.
     pub entries: HashMap<String, AgentConfig>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Agent config.
 pub struct AgentConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Name.
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model.
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Variant.
     pub variant: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Temperature.
     pub temperature: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Top p.
     pub top_p: Option<f32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Prompt.
     pub prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Disable.
     pub disable: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Description.
     pub description: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Mode.
     pub mode: Option<AgentMode>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Hidden.
     pub hidden: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Options.
     pub options: Option<HashMap<String, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Color.
     pub color: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Steps.
     pub steps: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none", alias = "maxSteps")]
+    /// Max steps.
     pub max_steps: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Max tokens.
     pub max_tokens: Option<u64>,
     // `permissions` is the key every agent file in config-home/agents actually uses. Without
-// this alias it deserialised into nothing and every rule in those files was discarded —
-// an agent asking for bash then had it, with no denial ever recorded.
-#[serde(alias = "permissions", skip_serializing_if = "Option::is_none")]
+    // this alias it deserialised into nothing and every rule in those files was discarded —
+    // an agent asking for bash then had it, with no denial ever recorded.
+    #[serde(alias = "permissions", skip_serializing_if = "Option::is_none")]
+    /// Permission.
     pub permission: Option<PermissionConfig>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Tools.
     pub tools: Option<HashMap<String, bool>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
+/// Agent mode.
 pub enum AgentMode {
+    /// Primary variant.
     Primary,
+    /// Subagent variant.
     Subagent,
+    /// All variant.
     All,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Provider config.
 pub struct ProviderConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Name.
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Api key.
     pub api_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Base url.
     pub base_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Models.
     pub models: Option<HashMap<String, ModelConfig>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Options.
     pub options: Option<HashMap<String, serde_json::Value>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Npm.
     pub npm: Option<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Whitelist.
     pub whitelist: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Blacklist.
     pub blacklist: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Model config.
 pub struct ModelConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Name.
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model.
     pub model: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Api key.
     pub api_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Base url.
     pub base_url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Variants.
     pub variants: Option<HashMap<String, ModelVariantConfig>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Model variant config.
 pub struct ModelVariantConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Disabled.
     pub disabled: Option<bool>,
     #[serde(flatten)]
+    /// Extra.
     pub extra: HashMap<String, serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize)]
 #[serde(untagged)]
+/// Mcp server config.
 pub enum McpServerConfig {
-    Enabled { enabled: bool },
-    Full(McpServer),
+    /// Enabled variant.
+    Enabled {
+        /// Whether this server is enabled.
+        enabled: bool,
+    },
+    /// Full variant.
+    Full(Box<McpServer>),
 }
 
 /// `{"enabled": …}` is a toggle; anything carrying `type`, `command` or `url` is a real
@@ -504,21 +718,25 @@ impl<'de> Deserialize<'de> for McpServerConfig {
         let value = serde_json::Value::deserialize(d)?;
         let is_toggle = value
             .as_object()
-            .map(|o| o.keys().all(|k| k == "enabled"))
-            .unwrap_or(false);
+            .is_some_and(|o| o.keys().all(|k| k == "enabled"));
         if is_toggle {
-            let enabled = value.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
-            return Ok(McpServerConfig::Enabled { enabled });
+            let enabled = value
+                .get("enabled")
+                .and_then(serde_json::Value::as_bool)
+                .unwrap_or(true);
+            return Ok(Self::Enabled { enabled });
         }
         serde_json::from_value(value)
-            .map(McpServerConfig::Full)
+            .map(|server| Self::Full(Box::new(server)))
             .map_err(serde::de::Error::custom)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Mcp server.
 pub struct McpServer {
     #[serde(rename = "type", skip_serializing_if = "Option::is_none")]
+    /// Server type.
     pub server_type: Option<String>,
 
     /// For local: command array; for remote: unused
@@ -534,9 +752,11 @@ pub struct McpServer {
     pub url: Option<String>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Enabled.
     pub enabled: Option<bool>,
 
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Timeout.
     pub timeout: Option<u64>,
 
     /// For remote: headers to send
@@ -549,12 +769,16 @@ pub struct McpServer {
 
     // Legacy fields kept for backward compatibility
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Args.
     pub args: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Env.
     pub env: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Client id.
     pub client_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Authorization url.
     pub authorization_url: Option<String>,
 }
 
@@ -563,73 +787,98 @@ pub struct McpServer {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum McpOAuthConfig {
+    /// Disabled variant.
     Disabled(bool),
+    /// Config variant.
     Config(McpOAuth),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Mcp o auth.
 pub struct McpOAuth {
     #[serde(
         rename = "clientId",
         alias = "client_id",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Client id.
     pub client_id: Option<String>,
     #[serde(
         rename = "clientSecret",
         alias = "client_secret",
         skip_serializing_if = "Option::is_none"
     )]
+    /// Client secret.
     pub client_secret: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Scope.
     pub scope: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+/// Formatter config.
 pub enum FormatterConfig {
+    /// Disabled variant.
     Disabled(bool),
+    /// Enabled variant.
     Enabled(HashMap<String, FormatterEntry>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Formatter entry.
 pub struct FormatterEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Disabled.
     pub disabled: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Command.
     pub command: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Environment.
     pub environment: Option<HashMap<String, String>>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Extensions.
     pub extensions: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+/// Lsp config.
 pub enum LspConfig {
+    /// Disabled variant.
     Disabled(bool),
+    /// Enabled variant.
     Enabled(HashMap<String, LspServerConfig>),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Lsp server config.
 pub struct LspServerConfig {
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Command.
     pub command: Vec<String>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Extensions.
     pub extensions: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Disabled.
     pub disabled: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Env.
     pub env: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Initialization.
     pub initialization: Option<HashMap<String, serde_json::Value>>,
 }
 
-/// Layout mode: "auto" or "stretch" (TS: z.enum(["auto", "stretch"]))
+/// Layout mode: `"auto"` or `"stretch"` (TS: `z.enum(["auto", "stretch"])`)
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum LayoutMode {
+    /// Auto variant.
     Auto,
+    /// Stretch variant.
     Stretch,
 }
 
@@ -639,6 +888,7 @@ pub enum LayoutMode {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PermissionConfig {
     #[serde(flatten)]
+    /// Ules.
     pub rules: HashMap<String, PermissionRule>,
 }
 
@@ -646,7 +896,9 @@ pub struct PermissionConfig {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum PermissionRule {
+    /// Action variant.
     Action(PermissionAction),
+    /// Object variant.
     Object(HashMap<String, PermissionAction>),
 }
 
@@ -654,42 +906,59 @@ pub enum PermissionRule {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum PermissionAction {
+    /// Ask variant.
     Ask,
+    /// Allow variant.
     Allow,
+    /// Deny variant.
     Deny,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Enterprise config.
 pub struct EnterpriseConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Url.
     pub url: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Managed config dir.
     pub managed_config_dir: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Compaction config.
 pub struct CompactionConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Auto.
     pub auto: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Prune.
     pub prune: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Eserved.
     pub reserved: Option<u64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Experimental config.
 pub struct ExperimentalConfig {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Disable paste summary.
     pub disable_paste_summary: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Batch tool.
     pub batch_tool: Option<bool>,
     #[serde(alias = "openTelemetry", skip_serializing_if = "Option::is_none")]
+    /// Open telemetry.
     pub open_telemetry: Option<bool>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Primary tools.
     pub primary_tools: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Continue loop on deny.
     pub continue_loop_on_deny: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Mcp timeout.
     pub mcp_timeout: Option<u64>,
 }
 
@@ -797,6 +1066,10 @@ fn append_unique_keep_order(target: &mut Vec<String>, source: Vec<String>) {
 }
 
 impl DeepMerge for KeybindsConfig {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "flat key-by-key merge of every keybinding is clearer kept together"
+    )]
     fn deep_merge(&mut self, other: Self) {
         merge_option_replace(&mut self.leader, other.leader);
         merge_option_replace(&mut self.app_exit, other.app_exit);
@@ -1089,19 +1362,19 @@ impl DeepMerge for McpServer {
 impl DeepMerge for McpServerConfig {
     fn deep_merge(&mut self, other: Self) {
         match other {
-            McpServerConfig::Enabled { enabled } => match self {
-                McpServerConfig::Enabled {
+            Self::Enabled { enabled } => match self {
+                Self::Enabled {
                     enabled: target_enabled,
                 } => *target_enabled = enabled,
-                McpServerConfig::Full(target_server) => target_server.enabled = Some(enabled),
+                Self::Full(target_server) => target_server.enabled = Some(enabled),
             },
-            McpServerConfig::Full(mut source_server) => match self {
-                McpServerConfig::Full(target_server) => target_server.deep_merge(source_server),
-                McpServerConfig::Enabled { enabled } => {
+            Self::Full(mut source_server) => match self {
+                Self::Full(target_server) => target_server.deep_merge(*source_server),
+                Self::Enabled { enabled } => {
                     if source_server.enabled.is_none() {
                         source_server.enabled = Some(*enabled);
                     }
-                    *self = McpServerConfig::Full(source_server);
+                    *self = Self::Full(source_server);
                 }
             },
         }
@@ -1124,10 +1397,10 @@ impl DeepMerge for FormatterEntry {
 impl DeepMerge for FormatterConfig {
     fn deep_merge(&mut self, other: Self) {
         match other {
-            FormatterConfig::Disabled(value) => *self = FormatterConfig::Disabled(value),
-            FormatterConfig::Enabled(source_map) => match self {
-                FormatterConfig::Disabled(_) => *self = FormatterConfig::Enabled(source_map),
-                FormatterConfig::Enabled(target_map) => {
+            Self::Disabled(value) => *self = Self::Disabled(value),
+            Self::Enabled(source_map) => match self {
+                Self::Disabled(_) => *self = Self::Enabled(source_map),
+                Self::Enabled(target_map) => {
                     merge_map_deep_values(target_map, source_map);
                 }
             },
@@ -1152,10 +1425,10 @@ impl DeepMerge for LspServerConfig {
 impl DeepMerge for LspConfig {
     fn deep_merge(&mut self, other: Self) {
         match other {
-            LspConfig::Disabled(value) => *self = LspConfig::Disabled(value),
-            LspConfig::Enabled(source_map) => match self {
-                LspConfig::Disabled(_) => *self = LspConfig::Enabled(source_map),
-                LspConfig::Enabled(target_map) => {
+            Self::Disabled(value) => *self = Self::Disabled(value),
+            Self::Enabled(source_map) => match self {
+                Self::Disabled(_) => *self = Self::Enabled(source_map),
+                Self::Enabled(target_map) => {
                     merge_map_deep_values(target_map, source_map);
                 }
             },
@@ -1200,7 +1473,8 @@ impl DeepMerge for ExperimentalConfig {
 }
 
 impl Config {
-    pub fn merge(&mut self, other: Config) {
+    /// Merge.
+    pub fn merge(&mut self, other: Self) {
         merge_option_replace(&mut self.schema, other.schema);
         merge_option_replace(&mut self.theme, other.theme);
         merge_option_deep(&mut self.keybinds, other.keybinds);
@@ -1372,11 +1646,11 @@ mod tests {
         let mut base = Config {
             mcp: Some(HashMap::from([(
                 "repo".to_string(),
-                McpServerConfig::Full(McpServer {
+                McpServerConfig::Full(Box::new(McpServer {
                     command: vec!["node".to_string(), "mcp.js".to_string()],
                     timeout: Some(3000),
                     ..Default::default()
-                }),
+                })),
             )])),
             ..Default::default()
         };
@@ -1447,7 +1721,7 @@ mod tests {
         base.merge(overlay);
 
         let agents = base.agent.unwrap().entries;
-        let reviewer = agents.get("reviewer").unwrap();
+        let reviewer = &agents["reviewer"];
         assert_eq!(reviewer.prompt.as_deref(), Some("new prompt"));
         let options = reviewer.options.as_ref().unwrap();
         assert_eq!(options.get("a"), Some(&serde_json::json!(1)));

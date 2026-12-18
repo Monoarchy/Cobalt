@@ -21,35 +21,42 @@ pub static SESSION_IDLE_EVENT: BusEventDef = BusEventDef::new("session.idle");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
+#[derive(Default)]
+/// Session status info.
 pub enum SessionStatusInfo {
     #[serde(rename = "idle")]
+    #[default]
+    /// Idle variant.
     Idle,
     #[serde(rename = "retry")]
+    /// Retry variant.
     Retry {
+        /// Attempt.
         attempt: u32,
+        /// Message.
         message: String,
+        /// Next.
         next: u64,
     },
     #[serde(rename = "busy")]
+    /// Busy variant.
     Busy,
-}
-
-impl Default for SessionStatusInfo {
-    fn default() -> Self {
-        Self::Idle
-    }
 }
 
 // ============================================================================
 // Status manager (matches TS SessionStatus namespace)
 // ============================================================================
 
+/// Session status manager.
+#[derive(Debug)]
 pub struct SessionStatusManager {
     state: Arc<RwLock<HashMap<String, SessionStatusInfo>>>,
     bus: Option<Arc<Bus>>,
 }
 
 impl SessionStatusManager {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             state: Arc::new(RwLock::new(HashMap::new())),
@@ -58,6 +65,7 @@ impl SessionStatusManager {
     }
 
     /// Create a status manager with bus event publishing.
+    #[must_use]
     pub fn with_bus(bus: Arc<Bus>) -> Self {
         Self {
             state: Arc::new(RwLock::new(HashMap::new())),
@@ -184,7 +192,7 @@ mod tests {
     #[tokio::test]
     async fn test_set_retry() {
         let mgr = SessionStatusManager::new();
-        mgr.set_retry("ses_123", 2, "Rate limited".to_string(), 1700000000000)
+        mgr.set_retry("ses_123", 2, "Rate limited".to_string(), 1_700_000_000_000)
             .await;
         let status = mgr.get("ses_123").await;
         match status {
@@ -195,7 +203,7 @@ mod tests {
             } => {
                 assert_eq!(attempt, 2);
                 assert_eq!(message, "Rate limited");
-                assert_eq!(next, 1700000000000);
+                assert_eq!(next, 1_700_000_000_000);
             }
             _ => panic!("Expected Retry status"),
         }

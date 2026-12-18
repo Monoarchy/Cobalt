@@ -3,6 +3,8 @@ name = "opencode-command"
 version = "0.1.0"
 edition = "2021"
 
+license.workspace = true
+publish = false
 [dependencies]
 opencode-plugin = { path = "../opencode-plugin" }
 serde = { version = "1.0", features = ["derive"] }
@@ -13,3 +15,6 @@ anyhow = "1.0"
 regex = "1.10"
 tracing = "0.1"
 glob = "0.3"
+
+[lints]
+workspace = true

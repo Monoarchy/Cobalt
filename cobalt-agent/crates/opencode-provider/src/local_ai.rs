@@ -8,11 +8,17 @@ use std::time::Duration;
 use crate::openai::{OpenAIConfig, OpenAIProvider};
 use crate::{ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, StreamResult};
 
+/// Local ai provider id constant.
 pub const LOCAL_AI_PROVIDER_ID: &str = "local-ai";
+/// Local ai provider name constant.
 pub const LOCAL_AI_PROVIDER_NAME: &str = "Cobalt Server (Local)";
+/// Default local ai host constant.
 pub const DEFAULT_LOCAL_AI_HOST: &str = "debian.local";
+/// Default local ai url constant.
 pub const DEFAULT_LOCAL_AI_URL: &str = "http://debian.local:8080/v1";
+/// Default local ai port constant.
 pub const DEFAULT_LOCAL_AI_PORT: u16 = 8080;
+/// Default local ai api key constant.
 pub const DEFAULT_LOCAL_AI_API_KEY: &str = "not-needed";
 
 /// Normalize a user-supplied IP, hostname, or URL into an OpenAI-compatible `/v1` base URL.
@@ -24,6 +30,7 @@ pub const DEFAULT_LOCAL_AI_API_KEY: &str = "not-needed";
 /// - `"192.168.12.67:8080"` -> `"http://192.168.12.67:8080/v1"`
 /// - `"http://192.168.12.67:8080"` -> `"http://192.168.12.67:8080/v1"`
 /// - `"http://192.168.12.67:8080/v1/"` -> `"http://192.168.12.67:8080/v1"`
+#[must_use]
 pub fn normalize_local_ai_url(input: &str) -> String {
     let trimmed = input.trim();
     if trimmed.is_empty() {
@@ -33,7 +40,7 @@ pub fn normalize_local_ai_url(input: &str) -> String {
     let with_scheme = if trimmed.starts_with("http://") || trimmed.starts_with("https://") {
         trimmed.to_string()
     } else {
-        format!("http://{}", trimmed)
+        format!("http://{trimmed}")
     };
 
     if let Ok(mut parsed) = url::Url::parse(&with_scheme) {
@@ -44,7 +51,7 @@ pub fn normalize_local_ai_url(input: &str) -> String {
         if path.is_empty() {
             parsed.set_path("/v1");
         } else if let Some(stripped) = path.strip_suffix("/v1/chat/completions") {
-            parsed.set_path(&format!("{}/v1", stripped));
+            parsed.set_path(&format!("{stripped}/v1"));
         } else if let Some(stripped) = path.strip_suffix("/chat/completions") {
             parsed.set_path(if stripped.is_empty() { "/v1" } else { stripped });
         } else {
@@ -57,11 +64,12 @@ pub fn normalize_local_ai_url(input: &str) -> String {
     if cleaned.ends_with("/v1") {
         cleaned.to_string()
     } else {
-        format!("{}/v1", cleaned)
+        format!("{cleaned}/v1")
     }
 }
 
 /// Split an optional `endpoint|api_key` string into `(normalized_base_url, optional_api_key)`.
+#[must_use]
 pub fn parse_endpoint_and_key(input: &str) -> (String, Option<String>) {
     if let Some((raw_url, raw_key)) = input.split_once('|') {
         let key = raw_key.trim();
@@ -80,18 +88,23 @@ pub fn parse_endpoint_and_key(input: &str) -> (String, Option<String>) {
 
 /// Derive the server origin (without trailing `/v1`) for non-v1 llama.cpp/llmserve endpoints
 /// like `/props`, `/slots`, `/health`, and `/v1/context/clear`.
+#[must_use]
 pub fn server_origin_from_base_url(base_url: &str) -> String {
     let trimmed = base_url.trim().trim_end_matches('/');
-    if let Some(stripped) = trimmed.strip_suffix("/v1") {
-        stripped.trim_end_matches('/').to_string()
-    } else {
-        trimmed.to_string()
-    }
+    trimmed.strip_suffix("/v1").map_or_else(
+        || trimmed.to_string(),
+        |stripped| stripped.trim_end_matches('/').to_string(),
+    )
 }
 
 /// Clean a raw model ID returned by llama-server / pxa-server (which may be a full
 /// filesystem path like `/home/albert/Models/PXA/Inkling-2-Mini-UD-Q2_K_XL.gguf`)
 /// into a clean, slash-free model identifier for OPR (`Inkling-2-Mini-UD-Q2_K_XL`).
+#[must_use]
+#[expect(
+    clippy::too_long_first_doc_paragraph,
+    reason = "summary paragraph intentionally carries full context"
+)]
 pub fn clean_model_id(raw_id: &str) -> String {
     let trimmed = raw_id.trim();
     let base = trimmed
@@ -120,6 +133,10 @@ pub struct LocalAIProvider {
     switch_client: Client,
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "Debug representation deliberately omits internal fields"
+)]
 impl std::fmt::Debug for LocalAIProvider {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("LocalAIProvider")
@@ -130,6 +147,8 @@ impl std::fmt::Debug for LocalAIProvider {
 }
 
 impl LocalAIProvider {
+    #[must_use]
+    /// New.
     pub fn new(base_url: Option<String>, api_key: Option<String>) -> Self {
         let raw_url = base_url
             .or_else(|| std::env::var("LOCAL_AI_URL").ok())
@@ -169,10 +188,12 @@ impl LocalAIProvider {
         }
     }
 
+    /// Current base url.
     pub fn current_base_url(&self) -> String {
         self.base_url.read().clone()
     }
 
+    /// Current origin.
     pub fn current_origin(&self) -> String {
         server_origin_from_base_url(&self.current_base_url())
     }
@@ -200,7 +221,7 @@ impl LocalAIProvider {
         if key.is_empty() || key == DEFAULT_LOCAL_AI_API_KEY {
             None
         } else {
-            Some(format!("Bearer {}", key))
+            Some(format!("Bearer {key}"))
         }
     }
 
@@ -221,12 +242,12 @@ impl LocalAIProvider {
         }
         resp.json::<Value>()
             .await
-            .map_err(|e| ProviderError::ApiError(format!("Invalid JSON from {}: {}", url, e)))
+            .map_err(|e| ProviderError::ApiError(format!("Invalid JSON from {url}: {e}")))
     }
 
     /// Query `/props` and `/slots` to determine the exact loaded `n_ctx` on llmserve.
     async fn detect_loaded_context_window(&self, origin: &str) -> Option<u64> {
-        if let Ok(props) = self.fetch_json(&format!("{}/props", origin)).await {
+        if let Ok(props) = self.fetch_json(&format!("{origin}/props")).await {
             if let Some(n_ctx) = props
                 .pointer("/default_generation_settings/n_ctx")
                 .and_then(Value::as_u64)
@@ -234,12 +255,16 @@ impl LocalAIProvider {
             {
                 return Some(n_ctx);
             }
-            if let Some(n_ctx) = props.get("n_ctx").and_then(Value::as_u64).filter(|&v| v > 0) {
+            if let Some(n_ctx) = props
+                .get("n_ctx")
+                .and_then(Value::as_u64)
+                .filter(|&v| v > 0)
+            {
                 return Some(n_ctx);
             }
         }
 
-        if let Ok(slots) = self.fetch_json(&format!("{}/slots", origin)).await {
+        if let Ok(slots) = self.fetch_json(&format!("{origin}/slots")).await {
             if let Some(n_ctx) = slots
                 .as_array()
                 .and_then(|arr| arr.first())
@@ -256,14 +281,22 @@ impl LocalAIProvider {
 
     /// Query `cobalt-server` (`/api/v1/cobalt/status` + `/api/v1/cobalt/models`),
     /// falling back to `/v1/models` + `/props`/`/slots`, and update the live model catalog.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     pub async fn discover_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
         let base_url = self.current_base_url();
         let origin = server_origin_from_base_url(&base_url);
 
         // Prefer Cobalt Server's native remote management API so we see the active engine,
         // running model, and ALL loadable models on the server.
-        let status_url = format!("{}/api/v1/cobalt/status", origin);
-        let cobalt_models_url = format!("{}/api/v1/cobalt/models", origin);
+        let status_url = format!("{origin}/api/v1/cobalt/status");
+        let cobalt_models_url = format!("{origin}/api/v1/cobalt/models");
 
         if let Ok(cobalt_models) = self.fetch_json(&cobalt_models_url).await {
             let status_json = self.fetch_json(&status_url).await.ok();
@@ -303,7 +336,7 @@ impl LocalAIProvider {
 
             *self.backend_running.write() = backend_running;
             *self.running_engine.write() = engine;
-            *self.active_model_id.write() = active_model.clone();
+            (*self.active_model_id.write()).clone_from(&active_model);
 
             let loaded_ctx = self.detect_loaded_context_window(&origin).await;
             let mut discovered = Vec::new();
@@ -360,7 +393,7 @@ impl LocalAIProvider {
             }
 
             *self.wire_model_ids.write() = wire_ids;
-            *self.models.write() = discovered.clone();
+            (*self.models.write()).clone_from(&discovered);
             return Ok(discovered);
         }
 
@@ -418,8 +451,7 @@ impl LocalAIProvider {
                     .get("name")
                     .and_then(Value::as_str)
                     .filter(|s| !s.trim().is_empty())
-                    .map(clean_model_id)
-                    .unwrap_or_else(|| id.clone());
+                    .map_or_else(|| id.clone(), clean_model_id);
 
                 discovered.push(ModelInfo {
                     id,
@@ -438,16 +470,20 @@ impl LocalAIProvider {
         *self.backend_running.write() = !discovered.is_empty();
         *self.active_model_id.write() = discovered.first().map(|m| m.id.clone());
         *self.wire_model_ids.write() = wire_ids;
-        *self.models.write() = discovered.clone();
+        (*self.models.write()).clone_from(&discovered);
         Ok(discovered)
     }
 
     /// Fetch full live Cobalt Server status (engine, running state, active model, and all loadable models).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn fetch_cobalt_status(&self) -> Result<Value, ProviderError> {
         let base_url = self.current_base_url();
         let origin = server_origin_from_base_url(&base_url);
-        let status_url = format!("{}/api/v1/cobalt/status", origin);
-        let models_url = format!("{}/api/v1/cobalt/models", origin);
+        let status_url = format!("{origin}/api/v1/cobalt/status");
+        let models_url = format!("{origin}/api/v1/cobalt/models");
 
         let status_json = self.fetch_json(&status_url).await?;
         let models_json = self.fetch_json(&models_url).await.ok();
@@ -483,7 +519,7 @@ impl LocalAIProvider {
 
         *self.backend_running.write() = running;
         *self.running_engine.write() = Some(engine.clone());
-        *self.active_model_id.write() = active_model.clone();
+        (*self.active_model_id.write()).clone_from(&active_model);
 
         let loaded_ctx = self.detect_loaded_context_window(&origin).await;
         let mut models_out = Vec::new();
@@ -528,7 +564,7 @@ impl LocalAIProvider {
         }
 
         // Refresh internal catalog too
-        let _ = self.discover_models().await;
+        let _unused = self.discover_models().await;
 
         Ok(serde_json::json!({
             "connected": true,
@@ -543,9 +579,13 @@ impl LocalAIProvider {
     }
 
     /// Ask `cobalt-server` to switch to a different model (`POST /api/v1/cobalt/switch`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn switch_remote_model(&self, model_id: &str) -> Result<Value, ProviderError> {
         let origin = self.current_origin();
-        let url = format!("{}/api/v1/cobalt/switch", origin);
+        let url = format!("{origin}/api/v1/cobalt/switch");
         let wire_id = self
             .wire_model_ids
             .read()
@@ -568,8 +608,8 @@ impl LocalAIProvider {
 
         let status = resp.status();
         let text = resp.text().await.unwrap_or_default();
-        let parsed: Value = serde_json::from_str(&text)
-            .unwrap_or_else(|_| serde_json::json!({ "raw": text }));
+        let parsed: Value =
+            serde_json::from_str(&text).unwrap_or_else(|_| serde_json::json!({ "raw": text }));
 
         if !status.is_success() {
             let msg = parsed
@@ -584,20 +624,39 @@ impl LocalAIProvider {
 
         *self.active_model_id.write() = Some(model_id.to_string());
         *self.backend_running.write() = true;
-        let _ = self.discover_models().await;
+        let _unused = self.discover_models().await;
 
         Ok(parsed)
     }
 
-    pub async fn clear_remote_context(&self, session_id: Option<&str>) -> Result<(), ProviderError> {
+    /// Clear remote context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    pub async fn clear_remote_context(
+        &self,
+        session_id: Option<&str>,
+        save: bool,
+        delete_cache: bool,
+    ) -> Result<(), ProviderError> {
         let origin = self.current_origin();
-        let url = format!("{}/v1/context/clear", origin);
-        let body = match session_id.filter(|s| !s.trim().is_empty()) {
-            Some(sid) => serde_json::json!({ "session_id": sid }),
-            None => serde_json::json!({}),
-        };
+        let url = format!("{origin}/v1/context/clear");
+        let mut body = serde_json::json!({
+            "save": save,
+            "delete_cache": delete_cache,
+        });
+        if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
+            body["session_id"] = serde_json::json!(sid);
+        }
 
-        let mut req = self.discovery_client.post(&url).json(&body);
+        // Use `switch_client` (30s timeout) when saving KV snapshot to disk; fast `discovery_client` otherwise.
+        let client = if save {
+            &self.switch_client
+        } else {
+            &self.discovery_client
+        };
+        let mut req = client.post(&url).json(&body);
         if let Some(auth) = self.auth_header() {
             req = req.header("Authorization", auth);
         }
@@ -614,7 +673,45 @@ impl LocalAIProvider {
             tracing::debug!(
                 url = %url,
                 status = %resp.status(),
-                "llmserve context clear returned non-success status"
+                "cobalt-server context clear returned non-success status"
+            );
+        }
+        Ok(())
+    }
+
+    /// Estore remote context.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    pub async fn restore_remote_context(&self, session_id: &str) -> Result<(), ProviderError> {
+        let sid = session_id.trim();
+        if sid.is_empty() {
+            return Ok(());
+        }
+        let origin = self.current_origin();
+        let url = format!("{origin}/v1/context/restore");
+        let body = serde_json::json!({
+            "session_id": sid,
+            "save_previous": true,
+        });
+
+        let mut req = self.switch_client.post(&url).json(&body);
+        if let Some(auth) = self.auth_header() {
+            req = req.header("Authorization", auth);
+        }
+        req = req.header("X-Session-ID", sid);
+
+        let resp = req
+            .send()
+            .await
+            .map_err(|e| ProviderError::NetworkError(e.to_string()))?;
+
+        if !resp.status().is_success() {
+            tracing::debug!(
+                url = %url,
+                status = %resp.status(),
+                "cobalt-server context restore returned non-success status"
             );
         }
         Ok(())
@@ -656,7 +753,7 @@ impl Provider for LocalAIProvider {
     }
 
     async fn refresh_models(&self) -> Result<(), ProviderError> {
-        let _ = self.discover_models().await?;
+        let _unused = self.discover_models().await?;
         Ok(())
     }
 
@@ -670,7 +767,21 @@ impl Provider for LocalAIProvider {
     }
 
     async fn clear_context(&self, session_id: Option<&str>) -> Result<(), ProviderError> {
-        self.clear_remote_context(session_id).await
+        self.clear_remote_context(session_id, false, false).await
+    }
+
+    async fn clear_context_with_options(
+        &self,
+        session_id: Option<&str>,
+        save: bool,
+        delete_cache: bool,
+    ) -> Result<(), ProviderError> {
+        self.clear_remote_context(session_id, save, delete_cache)
+            .await
+    }
+
+    async fn restore_context(&self, session_id: &str) -> Result<(), ProviderError> {
+        self.restore_remote_context(session_id).await
     }
 
     fn endpoint(&self) -> Option<String> {
@@ -687,7 +798,8 @@ impl Provider for LocalAIProvider {
     }
 
     async fn chat(&self, mut request: ChatRequest) -> Result<ChatResponse, ProviderError> {
-        if let Some(wire_id) = self.wire_model_ids.read().get(&request.model).cloned() {
+        let value = self.wire_model_ids.read().get(&request.model).cloned();
+        if let Some(wire_id) = value {
             request.model = wire_id;
         }
         let client = self.build_openai_client(request.session_id.as_deref());
@@ -695,7 +807,8 @@ impl Provider for LocalAIProvider {
     }
 
     async fn chat_stream(&self, mut request: ChatRequest) -> Result<StreamResult, ProviderError> {
-        if let Some(wire_id) = self.wire_model_ids.read().get(&request.model).cloned() {
+        let value = self.wire_model_ids.read().get(&request.model).cloned();
+        if let Some(wire_id) = value {
             request.model = wire_id;
         }
         let client = self.build_openai_client(request.session_id.as_deref());

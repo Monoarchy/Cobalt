@@ -41,7 +41,10 @@ fn a_missing_session_is_not_busy() {
 #[test]
 fn a_malformed_body_is_not_busy() {
     assert!(!is_busy(&serde_json::json!(null), "ses_a"));
-    assert!(!is_busy(&serde_json::json!({ "ses_a": "nonsense" }), "ses_a"));
+    assert!(!is_busy(
+        &serde_json::json!({ "ses_a": "nonsense" }),
+        "ses_a"
+    ));
 }
 
 #[tokio::test]

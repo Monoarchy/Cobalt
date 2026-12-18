@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+publish = false
 [dependencies]
 opencode-core = { path = "../opencode-core" }
 opencode-plugin = { path = "../opencode-plugin" }
@@ -16,3 +17,6 @@ serde_json = { workspace = true }
 dirs = { workspace = true }
 lazy_static = { workspace = true }
 tokio = { workspace = true }
+
+[lints]
+workspace = true

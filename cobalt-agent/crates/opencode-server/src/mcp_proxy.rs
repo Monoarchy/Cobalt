@@ -4,11 +4,14 @@
 //! `ToolRegistry`. Without this bridge an MCP tool would be advertised to the
 //! model and then fail on execution as "not found in registry".
 
+use std::fmt::Write as _;
 use std::sync::Arc;
 
 use opencode_mcp::{McpClient, McpClientRegistry};
 use opencode_tool::{Tool, ToolContext, ToolError, ToolResult};
 
+/// Mcp proxy tool.
+#[derive(Debug)]
 pub struct McpProxyTool {
     schema: opencode_provider::ToolDefinition,
     registry: Arc<McpClientRegistry>,
@@ -17,7 +20,8 @@ pub struct McpProxyTool {
 }
 
 impl McpProxyTool {
-    pub fn new(
+    /// New.
+    pub const fn new(
         schema: opencode_provider::ToolDefinition,
         registry: Arc<McpClientRegistry>,
         server_name: String,
@@ -51,14 +55,21 @@ impl Tool for McpProxyTool {
         args: serde_json::Value,
         _ctx: ToolContext,
     ) -> Result<ToolResult, ToolError> {
-        let client: Arc<McpClient> = self.registry.client(&self.server_name).await.ok_or_else(
-            || ToolError::ExecutionError(format!("MCP server '{}' is not connected", self.server_name)),
-        )?;
+        let client: Arc<McpClient> =
+            self.registry
+                .client(&self.server_name)
+                .await
+                .ok_or_else(|| {
+                    ToolError::ExecutionError(format!(
+                        "MCP server '{}' is not connected",
+                        self.server_name
+                    ))
+                })?;
 
         let result = client
             .call_tool(&self.bare_name, Some(args))
             .await
-            .map_err(|e| ToolError::ExecutionError(format!("MCP call failed: {}", e)))?;
+            .map_err(|e| ToolError::ExecutionError(format!("MCP call failed: {e}")))?;
 
         Ok(ToolResult {
             title: self.schema.name.clone(),
@@ -73,11 +84,15 @@ fn render_content(result: &opencode_mcp::CallToolResult) -> String {
     let mut out = String::new();
     for part in &result.content {
         match part {
-            opencode_mcp::ContentBlock { text: Some(text), .. } => {
+            opencode_mcp::ContentBlock {
+                text: Some(text), ..
+            } => {
                 out.push_str(text);
                 out.push('\n');
             }
-            other => out.push_str(&format!("{:?}\n", other)),
+            other => {
+                let _ = writeln!(out, "{other:?}");
+            }
         }
     }
     if out.trim().is_empty() {
@@ -106,7 +121,7 @@ pub async fn proxy_tools() -> Vec<McpProxyTool> {
                 schema,
                 registry.clone(),
                 tool.server_name.clone(),
-                tool.name.clone(),
+                tool.name,
             )
         })
         .collect()

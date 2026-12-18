@@ -30,6 +30,7 @@ pub struct PartIndex {
 
 impl PartIndex {
     /// Build an index from a session snapshot.
+    #[must_use]
     pub fn from_session(session: &Session) -> Self {
         let mut parts: HashMap<String, HashMap<String, PartType>> = HashMap::new();
         for message in &session.messages {
@@ -55,6 +56,11 @@ fn index_message(message: &opencode_session::SessionMessage) -> HashMap<String, 
 ///
 /// The reference server always frames `event: message` with this shape, and clients select
 /// on `type` rather than on the SSE event name.
+#[must_use]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "signature keeps caller ergonomics and mirrors owned API"
+)]
 pub fn envelope(event_type: &str, properties: Value) -> Value {
     serde_json::json!({
         "id": format!("evt_{}", uuid::Uuid::new_v4()),
@@ -73,11 +79,8 @@ pub fn envelope(event_type: &str, properties: Value) -> Value {
 ///
 /// An unchanged session produces **zero** events — that is the property which makes this a
 /// real differ rather than a snapshot echo, and it is asserted by the test suite.
-pub fn diff_parts(
-    prev: Option<&PartIndex>,
-    next: &Session,
-    now_ms: i64,
-) -> Vec<(String, Value)> {
+#[must_use]
+pub fn diff_parts(prev: Option<&PartIndex>, next: &Session, now_ms: i64) -> Vec<(String, Value)> {
     let mut events = Vec::new();
     let session_id = next.id.clone();
 
@@ -96,12 +99,7 @@ pub fn diff_parts(
                         if !delta.is_empty() {
                             events.push((
                                 EVENT_PART_DELTA.to_string(),
-                                part_delta_props(
-                                    &session_id,
-                                    &message.id,
-                                    &part.id,
-                                    &delta,
-                                ),
+                                part_delta_props(&session_id, &message.id, &part.id, &delta),
                             ));
                             continue;
                         }
@@ -127,17 +125,18 @@ pub fn diff_parts(
 /// that would corrupt the client's accumulated text.
 fn appended_suffix(old: &PartType, new: &PartType) -> Option<String> {
     match (old, new) {
-        (
-            PartType::Text { text: o, .. },
-            PartType::Text { text: n, .. },
-        ) => suffix_if_appended(o, n),
-        (PartType::Reasoning { text: o }, PartType::Reasoning { text: n }) => {
+        (PartType::Text { text: o, .. }, PartType::Text { text: n, .. })
+        | (PartType::Reasoning { text: o }, PartType::Reasoning { text: n }) => {
             suffix_if_appended(o, n)
         }
         _ => None,
     }
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 fn suffix_if_appended(old: &str, new: &str) -> Option<String> {
     if new.len() > old.len() && new.starts_with(old) {
         Some(new[old.len()..].to_string())
@@ -162,7 +161,7 @@ fn part_updated_props(
 ) -> Value {
     let mut part_json = part_to_ts_json(part, session_id);
     if let Some(obj) = part_json.as_object_mut() {
-        if obj.get("messageID").map(|v| v.is_null()).unwrap_or(true) {
+        if obj.get("messageID").is_none_or(Value::is_null) {
             obj.insert(
                 "messageID".to_string(),
                 Value::String(message_id.to_string()),
@@ -176,12 +175,7 @@ fn part_updated_props(
     })
 }
 
-fn part_delta_props(
-    session_id: &str,
-    message_id: &str,
-    part_id: &str,
-    delta: &str,
-) -> Value {
+fn part_delta_props(session_id: &str, message_id: &str, part_id: &str, delta: &str) -> Value {
     serde_json::json!({
         "sessionID": session_id,
         "messageID": message_id,
@@ -197,12 +191,7 @@ pub fn message_to_ts_json(message: &opencode_session::SessionMessage, session_id
     let input_tokens = usage
         .and_then(|u| u.get("prompt_tokens").or_else(|| u.get("input")))
         .and_then(Value::as_u64)
-        .or_else(|| {
-            message
-                .metadata
-                .get("tokens_input")
-                .and_then(Value::as_u64)
-        })
+        .or_else(|| message.metadata.get("tokens_input").and_then(Value::as_u64))
         .unwrap_or(0);
     let output_tokens = usage
         .and_then(|u| u.get("completion_tokens").or_else(|| u.get("output")))
@@ -225,7 +214,10 @@ pub fn message_to_ts_json(message: &opencode_session::SessionMessage, session_id
         })
         .unwrap_or(0);
     let cache_read_tokens = usage
-        .and_then(|u| u.get("cache_read_input_tokens").or_else(|| u.get("cache_read")))
+        .and_then(|u| {
+            u.get("cache_read_input_tokens")
+                .or_else(|| u.get("cache_read"))
+        })
         .and_then(Value::as_u64)
         .or_else(|| {
             message
@@ -274,6 +266,7 @@ pub fn message_to_ts_json(message: &opencode_session::SessionMessage, session_id
 }
 
 /// Serialize every message of a session, preserving order.
+#[must_use]
 pub fn messages_to_ts_json(session: &Session) -> Vec<Value> {
     session
         .messages
@@ -282,7 +275,7 @@ pub fn messages_to_ts_json(session: &Session) -> Vec<Value> {
         .collect()
 }
 
-fn role_name(role: &opencode_session::MessageRole) -> &'static str {
+const fn role_name(role: &opencode_session::MessageRole) -> &'static str {
     use opencode_session::MessageRole;
     match role {
         MessageRole::User => "user",
@@ -298,6 +291,11 @@ fn role_name(role: &opencode_session::MessageRole) -> &'static str {
 /// models a tool call and its result as two sibling parts. The reference server uses kebab
 /// discriminants (`step-start`) and a single `tool` part carrying `state`. This is the one
 /// place that reconciliation happens.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 pub fn part_to_ts_json(part: &MessagePart, session_id: &str) -> Value {
     let base = serde_json::json!({
         "id": part.id,
@@ -307,7 +305,11 @@ pub fn part_to_ts_json(part: &MessagePart, session_id: &str) -> Value {
     let start = part.created_at.timestamp_millis();
 
     let body = match &part.part_type {
-        PartType::Text { text, synthetic, ignored } => serde_json::json!({
+        PartType::Text {
+            text,
+            synthetic,
+            ignored,
+        } => serde_json::json!({
             "type": "text",
             "text": text,
             "synthetic": synthetic,
@@ -328,7 +330,11 @@ pub fn part_to_ts_json(part: &MessagePart, session_id: &str) -> Value {
             "state": { "status": "pending", "input": input, "raw": "" },
             "time": { "start": start, "end": null },
         }),
-        PartType::ToolResult { tool_call_id, content, is_error } => serde_json::json!({
+        PartType::ToolResult {
+            tool_call_id,
+            content,
+            is_error,
+        } => serde_json::json!({
             "type": "tool",
             "callID": tool_call_id,
             "state": {
@@ -337,7 +343,11 @@ pub fn part_to_ts_json(part: &MessagePart, session_id: &str) -> Value {
             },
             "time": { "start": start, "end": null },
         }),
-        PartType::File { url, filename, mime } => serde_json::json!({
+        PartType::File {
+            url,
+            filename,
+            mime,
+        } => serde_json::json!({
             "type": "file",
             "url": url,
             "filename": filename,
@@ -362,7 +372,11 @@ pub fn part_to_ts_json(part: &MessagePart, session_id: &str) -> Value {
             "type": "snapshot",
             "snapshot": content,
         }),
-        PartType::Patch { old_string, new_string, filepath } => serde_json::json!({
+        PartType::Patch {
+            old_string,
+            new_string,
+            filepath,
+        } => serde_json::json!({
             "type": "patch",
             "oldString": old_string,
             "newString": new_string,
@@ -373,7 +387,11 @@ pub fn part_to_ts_json(part: &MessagePart, session_id: &str) -> Value {
             "name": name,
             "status": status,
         }),
-        PartType::Subtask { id, description, status } => serde_json::json!({
+        PartType::Subtask {
+            id,
+            description,
+            status,
+        } => serde_json::json!({
             "type": "subtask",
             "id": id,
             "description": description,
@@ -421,6 +439,8 @@ pub struct StreamTracker {
 }
 
 impl StreamTracker {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self::default()
     }
@@ -436,14 +456,7 @@ impl StreamTracker {
         let session_id = session.id.as_str();
         let mut events = Vec::new();
 
-        if self.message_id.as_deref() != Some(message.id.as_str()) {
-            for part in &message.parts {
-                events.push((
-                    EVENT_PART_UPDATED.to_string(),
-                    part_updated_props(session_id, &message.id, part, now_ms),
-                ));
-            }
-        } else {
+        if self.message_id.as_deref() == Some(message.id.as_str()) {
             for part in &message.parts {
                 match self.parts.get(&part.id) {
                     None => events.push((
@@ -455,12 +468,7 @@ impl StreamTracker {
                             if !delta.is_empty() {
                                 events.push((
                                     EVENT_PART_DELTA.to_string(),
-                                    part_delta_props(
-                                        session_id,
-                                        &message.id,
-                                        &part.id,
-                                        &delta,
-                                    ),
+                                    part_delta_props(session_id, &message.id, &part.id, &delta),
                                 ));
                             }
                         } else if !same_part(old, &part.part_type) {
@@ -471,6 +479,13 @@ impl StreamTracker {
                         }
                     }
                 }
+            }
+        } else {
+            for part in &message.parts {
+                events.push((
+                    EVENT_PART_UPDATED.to_string(),
+                    part_updated_props(session_id, &message.id, part, now_ms),
+                ));
             }
         }
 

@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use glob::Pattern;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
@@ -35,10 +36,14 @@ const IGNORE_PATTERNS: &[&str] = &[
 
 const LIMIT: usize = 100;
 
+/// Ls tool.
+#[derive(Debug)]
 pub struct LsTool {}
 
 impl LsTool {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self {}
     }
 }
@@ -61,13 +66,17 @@ fn has_glob_meta(pattern: &str) -> bool {
         .any(|ch| matches!(ch, '*' | '?' | '[' | ']' | '{' | '}'))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 #[async_trait]
 impl Tool for LsTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "ls"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Lists files and directories in a given path."
     }
 
@@ -89,6 +98,10 @@ impl Tool for LsTool {
         })
     }
 
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
     async fn execute(
         &self,
         args: serde_json::Value,
@@ -156,7 +169,7 @@ impl Tool for LsTool {
         for entry in WalkDir::new(&base_dir)
             .follow_links(true)
             .into_iter()
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
         {
             let rel_path = entry.path().strip_prefix(&base_dir).unwrap_or(entry.path());
             let rel_str = rel_path.to_string_lossy().replace('\\', "/");
@@ -186,8 +199,7 @@ impl Tool for LsTool {
         for file in &files {
             let dir = Path::new(file)
                 .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| ".".to_string());
+                .map_or_else(|| ".".to_string(), |p| p.to_string_lossy().to_string());
 
             let parts: Vec<&str> = if dir == "." {
                 vec![]
@@ -206,12 +218,23 @@ impl Tool for LsTool {
 
             let file_name = Path::new(file)
                 .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_else(|| file.clone());
+                .map_or_else(|| file.clone(), |n| n.to_string_lossy().to_string());
 
             files_by_dir.entry(dir).or_default().push(file_name);
         }
 
+        #[expect(
+            clippy::items_after_statements,
+            reason = "local helper kept near usage for readability"
+        )]
+        #[expect(
+            clippy::write_with_newline,
+            reason = "write! macro call keeps existing formatting structure"
+        )]
+        #[expect(
+            clippy::string_slice,
+            reason = "boundaries derived from checked delimiters or ASCII positions"
+        )]
         fn render_dir(
             dir_path: &str,
             depth: usize,
@@ -224,9 +247,8 @@ impl Tool for LsTool {
             if depth > 0 {
                 let name = Path::new(dir_path)
                     .file_name()
-                    .map(|n| n.to_string_lossy().to_string())
-                    .unwrap_or_else(|| dir_path.to_string());
-                output.push_str(&format!("{}{}/\n", indent, name));
+                    .map_or_else(|| dir_path.to_string(), |n| n.to_string_lossy().to_string());
+                let _ = write!(output, "{indent}{name}/\n");
             }
 
             let child_indent = "  ".repeat(depth + 1);
@@ -234,7 +256,7 @@ impl Tool for LsTool {
             let parent_prefix = if dir_path == "." {
                 String::new()
             } else {
-                format!("{}/", dir_path)
+                format!("{dir_path}/")
             };
 
             let mut children: Vec<String> = dirs
@@ -262,7 +284,7 @@ impl Tool for LsTool {
             let mut files = files_by_dir.get(dir_path).cloned().unwrap_or_default();
             files.sort();
             for file in files {
-                output.push_str(&format!("{}{}\n", child_indent, file));
+                let _ = write!(output, "{child_indent}{file}\n");
             }
 
             output

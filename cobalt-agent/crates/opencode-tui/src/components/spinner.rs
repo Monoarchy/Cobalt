@@ -15,18 +15,27 @@ const BRAILLE_FRAME_INTERVAL_MS: u64 = 80;
 const BRAILLE_FRAMES: [&str; 10] = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Task kind.
 pub enum TaskKind {
     #[default]
+    /// Llm request variant.
     LlmRequest,
+    /// Llm response variant.
     LlmResponse,
+    /// File read variant.
     FileRead,
+    /// File write variant.
     FileWrite,
+    /// Command exec variant.
     CommandExec,
+    /// Tool call variant.
     ToolCall,
 }
 
 impl TaskKind {
-    pub fn shape(self) -> &'static str {
+    #[must_use]
+    /// Shape.
+    pub const fn shape(self) -> &'static str {
         match self {
             Self::LlmRequest => "◆",
             Self::LlmResponse => "▶",
@@ -37,15 +46,20 @@ impl TaskKind {
         }
     }
 
-    pub fn inactive_shape() -> &'static str {
+    #[must_use]
+    /// Inactive shape.
+    pub const fn inactive_shape() -> &'static str {
         "·"
     }
 }
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+/// Spinner mode.
 pub enum SpinnerMode {
     #[default]
+    /// Braille variant.
     Braille,
+    /// Knight rider variant.
     KnightRider,
 }
 
@@ -58,6 +72,7 @@ struct ScannerState {
 }
 
 #[derive(Clone, Debug)]
+/// Knight rider spinner.
 pub struct KnightRiderSpinner {
     width: usize,
     frame_index: usize,
@@ -74,13 +89,18 @@ pub struct KnightRiderSpinner {
     tick_accumulator_ms: u64,
 }
 
+/// Spinner type alias.
 pub type Spinner = KnightRiderSpinner;
 
 impl KnightRiderSpinner {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self::with_color(Color::Rgb(255, 0, 0))
     }
 
+    #[must_use]
+    /// With color.
     pub fn with_color(base_color: Color) -> Self {
         let hold_start = DEFAULT_HOLD_START;
         let hold_end = DEFAULT_HOLD_END;
@@ -106,22 +126,29 @@ impl KnightRiderSpinner {
         }
     }
 
-    pub fn set_active(&mut self, active: bool) {
+    /// Set active.
+    pub const fn set_active(&mut self, active: bool) {
         self.active = active;
     }
 
-    pub fn is_active(&self) -> bool {
+    #[must_use]
+    /// Is active.
+    pub const fn is_active(&self) -> bool {
         self.active
     }
 
-    pub fn set_task_kind(&mut self, task_kind: TaskKind) {
+    /// Set task kind.
+    pub const fn set_task_kind(&mut self, task_kind: TaskKind) {
         self.task_kind = task_kind;
     }
 
-    pub fn task_kind(&self) -> TaskKind {
+    #[must_use]
+    /// Task kind.
+    pub const fn task_kind(&self) -> TaskKind {
         self.task_kind
     }
 
+    /// Set mode.
     pub fn set_mode(&mut self, mode: SpinnerMode) {
         if self.mode == mode {
             return;
@@ -135,10 +162,13 @@ impl KnightRiderSpinner {
         };
     }
 
-    pub fn mode(&self) -> SpinnerMode {
+    #[must_use]
+    /// Mode.
+    pub const fn mode(&self) -> SpinnerMode {
         self.mode
     }
 
+    /// Set color.
     pub fn set_color(&mut self, color: Color) {
         if self.base_color == color {
             return;
@@ -148,10 +178,12 @@ impl KnightRiderSpinner {
         self.inactive_color = derive_inactive_color(color, 0.6);
     }
 
+    /// Set frame interval ms.
     pub fn set_frame_interval_ms(&mut self, interval_ms: u64) {
         self.frame_interval_ms = interval_ms.max(1);
     }
 
+    /// Tick.
     pub fn tick(&mut self) -> bool {
         let prev = self.frame_index;
         let total = match self.mode {
@@ -162,6 +194,7 @@ impl KnightRiderSpinner {
         self.frame_index != prev
     }
 
+    /// Advance.
     pub fn advance(&mut self, delta_ms: u64) -> bool {
         if !self.active || delta_ms == 0 {
             return false;
@@ -176,9 +209,10 @@ impl KnightRiderSpinner {
         changed
     }
 
+    /// Ender.
     pub fn render(
         &self,
-        frame: &mut Frame,
+        frame: &mut Frame<'_>,
         area: Rect,
         animations_enabled: bool,
         background: Color,
@@ -244,7 +278,7 @@ impl KnightRiderSpinner {
 
     fn render_braille(
         &self,
-        frame: &mut Frame,
+        frame: &mut Frame<'_>,
         area: Rect,
         animations_enabled: bool,
         base_style: Style,
@@ -318,6 +352,14 @@ impl KnightRiderSpinner {
         }
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "value is bounded and fits target signed range; cast is intentional"
+    )]
     fn color_index(&self, char_index: usize, scanner: ScannerState) -> Option<usize> {
         let directional_distance = if scanner.is_moving_forward {
             scanner.active_position as i32 - char_index as i32
@@ -348,6 +390,14 @@ impl Default for KnightRiderSpinner {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
+#[expect(
+    clippy::cast_possible_wrap,
+    reason = "value is bounded and fits target signed range; cast is intentional"
+)]
 fn derive_trail_colors(base: Color, steps: usize) -> Vec<Color> {
     (0..steps)
         .map(|idx| {
@@ -366,26 +416,42 @@ fn derive_inactive_color(base: Color, factor: f64) -> Color {
     blend_alpha(base, factor)
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "value is non-negative by construction; cast is intentional"
+)]
 fn apply_brightness(color: Color, factor: f64) -> Color {
     let (r, g, b) = color_to_rgb(color);
     Color::Rgb(
-        ((r as f64) * factor).round().clamp(0.0, 255.0) as u8,
-        ((g as f64) * factor).round().clamp(0.0, 255.0) as u8,
-        ((b as f64) * factor).round().clamp(0.0, 255.0) as u8,
+        (f64::from(r) * factor).round().clamp(0.0, 255.0) as u8,
+        (f64::from(g) * factor).round().clamp(0.0, 255.0) as u8,
+        (f64::from(b) * factor).round().clamp(0.0, 255.0) as u8,
     )
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "value is non-negative by construction; cast is intentional"
+)]
 fn blend_alpha(color: Color, alpha: f64) -> Color {
     let (r, g, b) = color_to_rgb(color);
     let a = alpha.clamp(0.0, 1.0);
     Color::Rgb(
-        ((r as f64) * a).round().clamp(0.0, 255.0) as u8,
-        ((g as f64) * a).round().clamp(0.0, 255.0) as u8,
-        ((b as f64) * a).round().clamp(0.0, 255.0) as u8,
+        (f64::from(r) * a).round().clamp(0.0, 255.0) as u8,
+        (f64::from(g) * a).round().clamp(0.0, 255.0) as u8,
+        (f64::from(b) * a).round().clamp(0.0, 255.0) as u8,
     )
 }
 
-fn color_to_rgb(color: Color) -> (u8, u8, u8) {
+const fn color_to_rgb(color: Color) -> (u8, u8, u8) {
     match color {
         Color::Rgb(r, g, b) => (r, g, b),
         Color::Black => (0, 0, 0),

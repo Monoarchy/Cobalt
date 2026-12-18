@@ -13,9 +13,13 @@ use crate::McpClientError;
 // ---------------------------------------------------------------------------
 
 #[async_trait]
+/// Mcp transport trait.
 pub trait McpTransport: Send + Sync {
+    /// Send.
     async fn send(&self, request: &JsonRpcRequest) -> Result<(), McpClientError>;
+    /// Eceive.
     async fn receive(&self) -> Result<Option<JsonRpcMessage>, McpClientError>;
+    /// Close.
     async fn close(&self) -> Result<(), McpClientError>;
 }
 
@@ -23,13 +27,25 @@ pub trait McpTransport: Send + Sync {
 // StdioTransport
 // ---------------------------------------------------------------------------
 
+/// Stdio transport.
 pub struct StdioTransport {
     process: Mutex<Option<Child>>,
     stdin: Mutex<Option<ChildStdin>>,
 }
 
+impl std::fmt::Debug for StdioTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("StdioTransport").finish_non_exhaustive()
+    }
+}
+
 impl StdioTransport {
-    pub async fn new(
+    /// New.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    pub fn new(
         command: &str,
         args: &[String],
         env: Option<Vec<(String, String)>>,
@@ -46,9 +62,9 @@ impl StdioTransport {
                 cmd.env(key, value);
             }
         }
-        let mut child = cmd.spawn().map_err(|e| {
-            McpClientError::TransportError(format!("Failed to spawn process: {}", e))
-        })?;
+        let mut child = cmd
+            .spawn()
+            .map_err(|e| McpClientError::TransportError(format!("Failed to spawn process: {e}")))?;
 
         let stdin = child
             .stdin
@@ -71,26 +87,31 @@ impl McpTransport for StdioTransport {
             .ok_or_else(|| McpClientError::TransportError("Process not running".to_string()))?;
 
         let content = serde_json::to_string(request).map_err(|e| {
-            McpClientError::ProtocolError(format!("Failed to serialize request: {}", e))
+            McpClientError::ProtocolError(format!("Failed to serialize request: {e}"))
         })?;
 
         // MCP stdio is newline-delimited JSON. Sending LSP's `Content-Length` header made
         // every server ignore our bytes, so the handshake never completed and boot timed out.
-        let message = format!("{}\n", content);
+        let message = format!("{content}\n");
 
         stdin
             .write_all(message.as_bytes())
             .await
-            .map_err(|e| McpClientError::TransportError(format!("Failed to write: {}", e)))?;
+            .map_err(|e| McpClientError::TransportError(format!("Failed to write: {e}")))?;
 
         stdin
             .flush()
             .await
-            .map_err(|e| McpClientError::TransportError(format!("Failed to flush: {}", e)))?;
+            .map_err(|e| McpClientError::TransportError(format!("Failed to flush: {e}")))?;
+        drop(stdin_guard);
 
         Ok(())
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "the child process guard must stay locked while borrowing its stdout reader"
+    )]
     async fn receive(&self) -> Result<Option<JsonRpcMessage>, McpClientError> {
         let mut process_guard = self.process.lock().await;
         let child = process_guard
@@ -107,7 +128,7 @@ impl McpTransport for StdioTransport {
         loop {
             line.clear();
             let bytes_read = reader.read_line(&mut line).await.map_err(|e| {
-                McpClientError::TransportError(format!("Failed to read message: {}", e))
+                McpClientError::TransportError(format!("Failed to read message: {e}"))
             })?;
 
             if bytes_read == 0 {
@@ -122,22 +143,23 @@ impl McpTransport for StdioTransport {
             // Older builds spoke LSP framing, so tolerate a Content-Length header instead of
             // discarding the message the way the header-parsing loop did.
             if let Some(rest) = trimmed.strip_prefix("Content-Length:") {
-                let content_length: usize = rest
-                    .trim()
-                    .parse()
-                    .map_err(|e| McpClientError::ProtocolError(format!("Invalid content length: {}", e)))?;
+                let content_length: usize = rest.trim().parse().map_err(|e| {
+                    McpClientError::ProtocolError(format!("Invalid content length: {e}"))
+                })?;
                 let mut content_buf = vec![0u8; content_length];
                 reader.read_exact(&mut content_buf).await.map_err(|e| {
-                    McpClientError::TransportError(format!("Failed to read content: {}", e))
+                    McpClientError::TransportError(format!("Failed to read content: {e}"))
                 })?;
                 return JsonRpcMessage::from_str(&String::from_utf8_lossy(&content_buf))
                     .map(Some)
-                    .map_err(|e| McpClientError::ProtocolError(format!("Failed to parse message: {}", e)));
+                    .map_err(|e| {
+                        McpClientError::ProtocolError(format!("Failed to parse message: {e}"))
+                    });
             }
 
-            return JsonRpcMessage::from_str(trimmed)
-                .map(Some)
-                .map_err(|e| McpClientError::ProtocolError(format!("Failed to parse message: {}", e)));
+            return JsonRpcMessage::from_str(trimmed).map(Some).map_err(|e| {
+                McpClientError::ProtocolError(format!("Failed to parse message: {e}"))
+            });
         }
     }
 
@@ -145,11 +167,13 @@ impl McpTransport for StdioTransport {
         let mut process_guard = self.process.lock().await;
         if let Some(mut child) = process_guard.take() {
             child.kill().await.map_err(|e| {
-                McpClientError::TransportError(format!("Failed to kill process: {}", e))
+                McpClientError::TransportError(format!("Failed to kill process: {e}"))
             })?;
         }
+        drop(process_guard);
         let mut stdin_guard = self.stdin.lock().await;
         *stdin_guard = None;
+        drop(stdin_guard);
         Ok(())
     }
 }
@@ -169,7 +193,17 @@ pub struct HttpTransport {
     response_tx: tokio::sync::mpsc::UnboundedSender<JsonRpcMessage>,
 }
 
+impl std::fmt::Debug for HttpTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("HttpTransport")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
 impl HttpTransport {
+    #[must_use]
+    /// New.
     pub fn new(url: String, headers: Option<HashMap<String, String>>) -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
@@ -196,13 +230,14 @@ impl McpTransport for HttpTransport {
         }
 
         let body = serde_json::to_string(request).map_err(|e| {
-            McpClientError::ProtocolError(format!("Failed to serialize request: {}", e))
+            McpClientError::ProtocolError(format!("Failed to serialize request: {e}"))
         })?;
 
-        let resp =
-            builder.body(body).send().await.map_err(|e| {
-                McpClientError::TransportError(format!("HTTP request failed: {}", e))
-            })?;
+        let resp = builder
+            .body(body)
+            .send()
+            .await
+            .map_err(|e| McpClientError::TransportError(format!("HTTP request failed: {e}")))?;
 
         if !resp.status().is_success() {
             return Err(McpClientError::TransportError(format!(
@@ -221,7 +256,7 @@ impl McpTransport for HttpTransport {
         if content_type.contains("text/event-stream") {
             // Server chose to stream the response via SSE inside the POST response.
             let text = resp.text().await.map_err(|e| {
-                McpClientError::TransportError(format!("Failed to read SSE body: {}", e))
+                McpClientError::TransportError(format!("Failed to read SSE body: {e}"))
             })?;
             for line in text.lines() {
                 let line = line.trim();
@@ -231,20 +266,20 @@ impl McpTransport for HttpTransport {
                         continue;
                     }
                     if let Ok(message) = JsonRpcMessage::from_str(data) {
-                        let _ = self.response_tx.send(message);
+                        let _unused = self.response_tx.send(message);
                     }
                 }
             }
         } else {
             // Plain JSON response.
             let text = resp.text().await.map_err(|e| {
-                McpClientError::TransportError(format!("Failed to read response body: {}", e))
+                McpClientError::TransportError(format!("Failed to read response body: {e}"))
             })?;
             if !text.is_empty() {
                 let message = JsonRpcMessage::from_str(&text).map_err(|e| {
-                    McpClientError::ProtocolError(format!("Failed to parse response: {}", e))
+                    McpClientError::ProtocolError(format!("Failed to parse response: {e}"))
                 })?;
-                let _ = self.response_tx.send(message);
+                let _unused = self.response_tx.send(message);
             }
         }
 
@@ -253,10 +288,7 @@ impl McpTransport for HttpTransport {
 
     async fn receive(&self) -> Result<Option<JsonRpcMessage>, McpClientError> {
         let mut rx = self.response_rx.lock().await;
-        match rx.recv().await {
-            Some(msg) => Ok(Some(msg)),
-            None => Ok(None),
-        }
+        Ok(rx.recv().await)
     }
 
     async fn close(&self) -> Result<(), McpClientError> {
@@ -282,7 +314,17 @@ pub struct SseTransport {
     sse_task: Mutex<Option<tokio::task::JoinHandle<()>>>,
 }
 
+impl std::fmt::Debug for SseTransport {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SseTransport")
+            .field("url", &self.url)
+            .finish_non_exhaustive()
+    }
+}
+
 impl SseTransport {
+    #[must_use]
+    /// New.
     pub fn new(url: String, headers: Option<HashMap<String, String>>) -> Self {
         let (tx, rx) = tokio::sync::mpsc::unbounded_channel();
         Self {
@@ -296,6 +338,10 @@ impl SseTransport {
     }
 
     /// Start the background SSE listener. Must be called before `send`/`receive`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn connect(&self) -> Result<(), McpClientError> {
         use futures::StreamExt;
         use reqwest_eventsource::{Event, EventSource};
@@ -307,7 +353,7 @@ impl SseTransport {
         }
 
         let mut es = EventSource::new(builder).map_err(|e| {
-            McpClientError::TransportError(format!("Failed to create SSE connection: {}", e))
+            McpClientError::TransportError(format!("Failed to create SSE connection: {e}"))
         })?;
 
         let tx = self.response_tx.clone();
@@ -344,6 +390,7 @@ impl SseTransport {
 
         let mut task = self.sse_task.lock().await;
         *task = Some(handle);
+        drop(task);
 
         Ok(())
     }
@@ -362,14 +409,14 @@ impl McpTransport for SseTransport {
         }
 
         let body = serde_json::to_string(request).map_err(|e| {
-            McpClientError::ProtocolError(format!("Failed to serialize request: {}", e))
+            McpClientError::ProtocolError(format!("Failed to serialize request: {e}"))
         })?;
 
         let resp = builder
             .body(body)
             .send()
             .await
-            .map_err(|e| McpClientError::TransportError(format!("HTTP POST failed: {}", e)))?;
+            .map_err(|e| McpClientError::TransportError(format!("HTTP POST failed: {e}")))?;
 
         if !resp.status().is_success() {
             return Err(McpClientError::TransportError(format!(
@@ -383,10 +430,7 @@ impl McpTransport for SseTransport {
 
     async fn receive(&self) -> Result<Option<JsonRpcMessage>, McpClientError> {
         let mut rx = self.response_rx.lock().await;
-        match rx.recv().await {
-            Some(msg) => Ok(Some(msg)),
-            None => Ok(None),
-        }
+        Ok(rx.recv().await)
     }
 
     async fn close(&self) -> Result<(), McpClientError> {
@@ -394,6 +438,7 @@ impl McpTransport for SseTransport {
         if let Some(handle) = task.take() {
             handle.abort();
         }
+        drop(task);
         Ok(())
     }
 }

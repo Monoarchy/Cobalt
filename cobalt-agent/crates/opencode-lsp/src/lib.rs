@@ -1,3 +1,5 @@
+//! Opencode lsp crate.
+
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -6,8 +8,9 @@ use std::sync::Arc;
 
 use lsp_types::{
     ClientCapabilities, Diagnostic, DidChangeTextDocumentParams, DidOpenTextDocumentParams,
-    InitializeParams, Range, TextDocumentContentChangeEvent, TextDocumentIdentifier,
-    TextDocumentItem, VersionedTextDocumentIdentifier, WorkspaceFolder,
+    InitializeParams, PartialResultParams, Range, TextDocumentContentChangeEvent,
+    TextDocumentIdentifier, TextDocumentItem, VersionedTextDocumentIdentifier,
+    WorkDoneProgressParams, WorkspaceFolder,
 };
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
@@ -19,63 +22,101 @@ use tracing::{debug, error};
 use url::Url;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Call hierarchy item.
 pub struct CallHierarchyItem {
+    /// Name.
     pub name: String,
+    /// Kind.
     pub kind: lsp_types::SymbolKind,
     #[serde(default)]
+    /// Tags.
     pub tags: Option<Vec<lsp_types::SymbolTag>>,
     #[serde(default)]
+    /// Detail.
     pub detail: Option<String>,
+    /// Uri.
     pub uri: lsp_types::Uri,
+    /// Ange.
     pub range: Range,
+    /// Selection range.
     pub selection_range: Range,
     #[serde(default)]
+    /// Data.
     pub data: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Call hierarchy prepare params.
+#[expect(
+    unused_qualifications,
+    reason = "qualified path clarifies which module item is referenced"
+)]
 pub struct CallHierarchyPrepareParams {
     #[serde(flatten)]
+    /// Text document position params.
     pub text_document_position_params: lsp_types::TextDocumentPositionParams,
     #[serde(flatten)]
+    /// Work done progress params.
     pub work_done_progress_params: lsp_types::WorkDoneProgressParams,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Call hierarchy incoming calls params.
+#[expect(
+    unused_qualifications,
+    reason = "qualified path clarifies which module item is referenced"
+)]
 pub struct CallHierarchyIncomingCallsParams {
+    /// Item.
     pub item: CallHierarchyItem,
     #[serde(flatten)]
+    /// Work done progress params.
     pub work_done_progress_params: lsp_types::WorkDoneProgressParams,
     #[serde(flatten)]
+    /// Partial result params.
     pub partial_result_params: lsp_types::PartialResultParams,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Call hierarchy outgoing calls params.
+#[expect(
+    unused_qualifications,
+    reason = "qualified path clarifies which module item is referenced"
+)]
 pub struct CallHierarchyOutgoingCallsParams {
+    /// Item.
     pub item: CallHierarchyItem,
     #[serde(flatten)]
+    /// Work done progress params.
     pub work_done_progress_params: lsp_types::WorkDoneProgressParams,
     #[serde(flatten)]
+    /// Partial result params.
     pub partial_result_params: lsp_types::PartialResultParams,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Call hierarchy incoming call.
 pub struct CallHierarchyIncomingCall {
+    /// From.
     pub from: CallHierarchyItem,
+    /// From ranges.
     pub from_ranges: Vec<Range>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Call hierarchy outgoing call.
 pub struct CallHierarchyOutgoingCall {
+    /// To.
     pub to: CallHierarchyItem,
+    /// From ranges.
     pub from_ranges: Vec<Range>,
 }
 
 fn path_to_uri(path: &Path) -> Result<lsp_types::Uri, LspError> {
     let url = Url::from_file_path(path)
-        .map_err(|_| LspError::InitializeError("Invalid file path".to_string()))?;
+        .map_err(|()| LspError::InitializeError("Invalid file path".to_string()))?;
     lsp_types::Uri::from_str(url.as_str())
-        .map_err(|e| LspError::InitializeError(format!("Invalid URI: {}", e)))
+        .map_err(|e| LspError::InitializeError(format!("Invalid URI: {e}")))
 }
 
 fn uri_to_path(uri: &lsp_types::Uri) -> PathBuf {
@@ -86,66 +127,104 @@ fn uri_to_path(uri: &lsp_types::Uri) -> PathBuf {
 }
 
 #[derive(Debug, Error)]
+/// Lsp error.
 pub enum LspError {
     #[error("Failed to start LSP server: {0}")]
+    /// Server start error variant.
     ServerStartError(String),
 
     #[error("Failed to initialize LSP: {0}")]
+    /// Initialize error variant.
     InitializeError(String),
 
     #[error("JSON-RPC error: {0}")]
+    /// Json rpc error variant.
     JsonRpcError(String),
 
     #[error("IO error: {0}")]
+    /// Io error variant.
     IoError(#[from] std::io::Error),
 
     #[error("Serialization error: {0}")]
+    /// Serialization error variant.
     SerializationError(#[from] serde_json::Error),
 
     #[error("Server not initialized")]
+    /// Not initialized variant.
     NotInitialized,
 
     #[error("Timeout waiting for response")]
+    /// Timeout variant.
     Timeout,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Json rpc request.
 pub struct JsonRpcRequest {
+    /// Jsonrpc.
     pub jsonrpc: String,
+    /// Id.
     pub id: u64,
+    /// Method.
     pub method: String,
+    /// Params.
     pub params: Value,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Json rpc response.
 pub struct JsonRpcResponse {
+    /// Jsonrpc.
     pub jsonrpc: String,
+    /// Id.
     pub id: u64,
+    /// Esult.
     pub result: Option<Value>,
+    /// Error.
     pub error: Option<JsonRpcError>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Json rpc notification.
 pub struct JsonRpcNotification {
+    /// Jsonrpc.
     pub jsonrpc: String,
+    /// Method.
     pub method: String,
+    /// Params.
     pub params: Option<Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Json rpc error.
 pub struct JsonRpcError {
+    /// Code.
     pub code: i32,
+    /// Message.
     pub message: String,
+    /// Data.
     pub data: Option<Value>,
 }
 
+/// Lsp server config.
+#[derive(Debug)]
 pub struct LspServerConfig {
+    /// Id.
     pub id: String,
+    /// Command.
     pub command: String,
+    /// Args.
     pub args: Vec<String>,
+    /// Initialization options.
     pub initialization_options: Option<Value>,
 }
 
+/// Lsp client.
+#[derive(Debug)]
+#[expect(
+    clippy::type_complexity,
+    reason = "nested type mirrors external JSON/RPC schema"
+)]
 pub struct LspClient {
     root: PathBuf,
     stdin: Arc<Mutex<ChildStdin>>,
@@ -158,11 +237,27 @@ pub struct LspClient {
 }
 
 #[derive(Debug, Clone)]
+/// Lsp event.
+#[expect(
+    clippy::doc_markdown,
+    reason = "documentation wording mirrors parameter names"
+)]
 pub enum LspEvent {
-    Diagnostics { path: PathBuf, server_id: String },
+    /// Diagnostics variant.
+    Diagnostics {
+        /// path.
+        path: PathBuf,
+        /// server_id.
+        server_id: String,
+    },
 }
 
 impl LspClient {
+    /// Start.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn start(config: LspServerConfig, root: PathBuf) -> Result<Self, LspError> {
         let mut child = Command::new(&config.command)
             .args(&config.args)
@@ -221,7 +316,7 @@ impl LspClient {
                                     .await
                                     .insert(path.clone(), diag_params.diagnostics);
 
-                                let _ = event_tx_clone.send(LspEvent::Diagnostics {
+                                let _unused = event_tx_clone.send(LspEvent::Diagnostics {
                                     path,
                                     server_id: server_id.clone(),
                                 });
@@ -229,13 +324,14 @@ impl LspClient {
                         }
                     }
                 } else if let Ok(response) = serde_json::from_str::<JsonRpcResponse>(&line) {
-                    if let Some(sender) = pending.write().await.remove(&response.id) {
+                    let value = pending.write().await.remove(&response.id);
+                    if let Some(sender) = value {
                         let result = if let Some(error) = response.error {
                             Err(LspError::JsonRpcError(error.message))
                         } else {
                             Ok(response.result.unwrap_or(Value::Null))
                         };
-                        let _ = sender.send(result);
+                        let _unused = sender.send(result);
                     }
                 }
             }
@@ -247,6 +343,10 @@ impl LspClient {
         Ok(client)
     }
 
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "signature mirrors trait or upstream API mutability"
+    )]
     async fn initialize(&mut self, initialization_options: Option<Value>) -> Result<(), LspError> {
         let workspace_uri = path_to_uri(&self.root)?;
 
@@ -276,6 +376,11 @@ impl LspClient {
         *id
     }
 
+    /// Equest.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn request(&self, method: &str, params: Value) -> Result<Value, LspError> {
         let id = self.next_id().await;
         let (tx, rx) = tokio::sync::oneshot::channel();
@@ -295,10 +400,16 @@ impl LspClient {
         let mut stdin = self.stdin.lock().await;
         stdin.write_all(message.as_bytes()).await?;
         stdin.flush().await?;
+        drop(stdin);
 
         rx.await.map_err(|_| LspError::Timeout)?
     }
 
+    /// Notify.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn notify(&self, method: &str, params: Value) -> Result<(), LspError> {
         let notification = JsonRpcNotification {
             jsonrpc: "2.0".to_string(),
@@ -312,10 +423,16 @@ impl LspClient {
         let mut stdin = self.stdin.lock().await;
         stdin.write_all(message.as_bytes()).await?;
         stdin.flush().await?;
+        drop(stdin);
 
         Ok(())
     }
 
+    /// Open document.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn open_document(
         &self,
         path: &Path,
@@ -340,7 +457,7 @@ impl LspClient {
             let params = DidChangeTextDocumentParams {
                 text_document: VersionedTextDocumentIdentifier {
                     uri,
-                    version: next_version as i32,
+                    version: next_version.cast_signed(),
                 },
                 content_changes: vec![TextDocumentContentChangeEvent {
                     range: None,
@@ -374,6 +491,7 @@ impl LspClient {
         Ok(())
     }
 
+    /// Get diagnostics.
     pub async fn get_diagnostics(&self, path: &Path) -> Vec<Diagnostic> {
         self.diagnostics
             .read()
@@ -388,10 +506,17 @@ impl LspClient {
         self.diagnostics.read().await.clone()
     }
 
+    #[must_use]
+    /// Subscribe.
     pub fn subscribe(&self) -> broadcast::Receiver<LspEvent> {
         self.event_tx.subscribe()
     }
 
+    /// Goto definition.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn goto_definition(
         &self,
         path: &Path,
@@ -405,8 +530,8 @@ impl LspClient {
                 text_document: TextDocumentIdentifier { uri },
                 position: lsp_types::Position { line, character },
             },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
         };
 
         let result = self
@@ -430,6 +555,11 @@ impl LspClient {
         }
     }
 
+    /// Completion.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn completion(
         &self,
         path: &Path,
@@ -443,8 +573,8 @@ impl LspClient {
                 text_document: TextDocumentIdentifier { uri },
                 position: lsp_types::Position { line, character },
             },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
             context: None,
         };
 
@@ -463,6 +593,11 @@ impl LspClient {
         }))
     }
 
+    /// Eferences.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn references(
         &self,
         path: &Path,
@@ -476,8 +611,8 @@ impl LspClient {
                 text_document: TextDocumentIdentifier { uri },
                 position: lsp_types::Position { line, character },
             },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
             context: lsp_types::ReferenceContext {
                 include_declaration: true,
             },
@@ -495,6 +630,11 @@ impl LspClient {
         Ok(locations)
     }
 
+    /// Hover.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn hover(
         &self,
         path: &Path,
@@ -508,7 +648,7 @@ impl LspClient {
                 text_document: TextDocumentIdentifier { uri },
                 position: lsp_types::Position { line, character },
             },
-            work_done_progress_params: Default::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
         };
 
         let result = self
@@ -523,6 +663,11 @@ impl LspClient {
         Ok(Some(hover))
     }
 
+    /// Document symbol.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn document_symbol(
         &self,
         path: &Path,
@@ -531,8 +676,8 @@ impl LspClient {
 
         let params = lsp_types::DocumentSymbolParams {
             text_document: TextDocumentIdentifier { uri },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
         };
 
         let result = self
@@ -553,14 +698,19 @@ impl LspClient {
         })
     }
 
+    /// Workspace symbol.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn workspace_symbol(
         &self,
         query: &str,
     ) -> Result<Vec<lsp_types::SymbolInformation>, LspError> {
         let params = lsp_types::WorkspaceSymbolParams {
             query: query.to_string(),
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
         };
 
         let result = self
@@ -575,6 +725,11 @@ impl LspClient {
         Ok(symbols)
     }
 
+    /// Goto implementation.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn goto_implementation(
         &self,
         path: &Path,
@@ -588,8 +743,8 @@ impl LspClient {
                 text_document: TextDocumentIdentifier { uri },
                 position: lsp_types::Position { line, character },
             },
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
         };
 
         let result = self
@@ -614,6 +769,11 @@ impl LspClient {
         })
     }
 
+    /// Type definition.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn type_definition(
         &self,
         path: &Path,
@@ -649,6 +809,11 @@ impl LspClient {
         })
     }
 
+    /// Ename.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn rename(
         &self,
         path: &Path,
@@ -664,7 +829,7 @@ impl LspClient {
                 position: lsp_types::Position { line, character },
             },
             new_name: new_name.to_string(),
-            work_done_progress_params: Default::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
         };
 
         let result = self
@@ -679,6 +844,11 @@ impl LspClient {
         Ok(Some(edit))
     }
 
+    /// Prepare call hierarchy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn prepare_call_hierarchy(
         &self,
         path: &Path,
@@ -692,7 +862,7 @@ impl LspClient {
                 text_document: TextDocumentIdentifier { uri },
                 position: lsp_types::Position { line, character },
             },
-            work_done_progress_params: Default::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
         };
 
         let result = self
@@ -710,6 +880,11 @@ impl LspClient {
         Ok(items)
     }
 
+    /// Incoming calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn incoming_calls(
         &self,
         path: &Path,
@@ -725,8 +900,8 @@ impl LspClient {
         let item = &items[0];
         let params = CallHierarchyIncomingCallsParams {
             item: item.clone(),
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
         };
 
         let result = self
@@ -741,6 +916,11 @@ impl LspClient {
         Ok(calls)
     }
 
+    /// Outgoing calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn outgoing_calls(
         &self,
         path: &Path,
@@ -756,8 +936,8 @@ impl LspClient {
         let item = &items[0];
         let params = CallHierarchyOutgoingCallsParams {
             item: item.clone(),
-            work_done_progress_params: Default::default(),
-            partial_result_params: Default::default(),
+            work_done_progress_params: WorkDoneProgressParams::default(),
+            partial_result_params: PartialResultParams::default(),
         };
 
         let result = self
@@ -773,7 +953,11 @@ impl LspClient {
     }
 }
 
-#[allow(deprecated)]
+#[allow(deprecated, reason = "deprecated upstream API kept for compatibility")]
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 fn flatten_document_symbol(
     symbol: &lsp_types::DocumentSymbol,
 ) -> Vec<lsp_types::SymbolInformation> {
@@ -785,7 +969,7 @@ fn flatten_document_symbol(
         tags: symbol.tags.clone(),
         deprecated: symbol.deprecated,
         location: lsp_types::Location {
-            uri: path_to_uri(&std::path::PathBuf::new())
+            uri: path_to_uri(&PathBuf::new())
                 .unwrap_or_else(|_| lsp_types::Uri::from_str("file:///").unwrap()),
             range: symbol.selection_range,
         },
@@ -801,25 +985,32 @@ fn flatten_document_symbol(
     result
 }
 
+/// Lsp client registry.
+#[derive(Debug)]
 pub struct LspClientRegistry {
     clients: RwLock<HashMap<String, Arc<LspClient>>>,
 }
 
 impl LspClientRegistry {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             clients: RwLock::new(HashMap::new()),
         }
     }
 
+    /// Egister.
     pub async fn register(&self, id: String, client: Arc<LspClient>) {
         self.clients.write().await.insert(id, client);
     }
 
+    /// Get.
     pub async fn get(&self, id: &str) -> Option<Arc<LspClient>> {
         self.clients.read().await.get(id).cloned()
     }
 
+    /// List.
     pub async fn list(&self) -> Vec<(String, Arc<LspClient>)> {
         self.clients
             .read()
@@ -849,6 +1040,10 @@ impl LspClientRegistry {
     /// - For each registered client whose id matches the file's language,
     ///   calls `open_document` (which internally handles didOpen vs didChange)
     /// - If `wait_for_diagnostics` is true, waits briefly for diagnostics to arrive
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn touch_file(
         &self,
         path: &Path,
@@ -857,7 +1052,7 @@ impl LspClientRegistry {
         let language = detect_language(path);
         let content = tokio::fs::read_to_string(path)
             .await
-            .map_err(|e| LspError::IoError(e))?;
+            .map_err(LspError::IoError)?;
 
         let clients = self.clients.read().await;
         let matching: Vec<Arc<LspClient>> = clients
@@ -892,6 +1087,12 @@ impl Default for LspClientRegistry {
     }
 }
 
+#[must_use]
+/// Detect language.
+#[expect(
+    clippy::unnested_or_patterns,
+    reason = "nested pattern documents structure"
+)]
 pub fn detect_language(path: &Path) -> &'static str {
     match path.extension().and_then(|e| e.to_str()) {
         Some("rs") => "rust",
@@ -903,8 +1104,7 @@ pub fn detect_language(path: &Path) -> &'static str {
         Some("go") => "go",
         Some("java") => "java",
         Some("c") => "c",
-        Some("cpp") | Some("cc") | Some("cxx") => "cpp",
-        Some("h") | Some("hpp") => "cpp",
+        Some("cpp" | "cc" | "cxx") | Some("h" | "hpp") => "cpp",
         Some("rb") => "ruby",
         Some("php") => "php",
         Some("swift") => "swift",
@@ -912,7 +1112,7 @@ pub fn detect_language(path: &Path) -> &'static str {
         Some("scala") => "scala",
         Some("lua") => "lua",
         Some("json") => "json",
-        Some("yaml") | Some("yml") => "yaml",
+        Some("yaml" | "yml") => "yaml",
         Some("toml") => "toml",
         Some("md") => "markdown",
         Some("html") => "html",

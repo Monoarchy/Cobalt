@@ -9,21 +9,34 @@ use ratatui::{
 use crate::theme::Theme;
 
 #[derive(Clone, Debug)]
+/// Model.
 pub struct Model {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Provider.
     pub provider: String,
+    /// Context window.
     pub context_window: u64,
+    /// Is running.
     pub is_running: bool,
+    /// Engine.
     pub engine: Option<String>,
 }
 
 #[derive(Clone, Debug, Default)]
+/// Cobalt server header.
 pub struct CobaltServerHeader {
+    /// Connected.
     pub connected: bool,
+    /// Origin.
     pub origin: Option<String>,
+    /// Engine.
     pub engine: Option<String>,
+    /// Unning.
     pub running: bool,
+    /// Active model.
     pub active_model: Option<String>,
 }
 
@@ -34,6 +47,8 @@ enum DisplayRow {
     Model(usize),
 }
 
+/// Model select dialog.
+#[derive(Debug)]
 pub struct ModelSelectDialog {
     models: Vec<Model>,
     rows: Vec<DisplayRow>,
@@ -44,6 +59,8 @@ pub struct ModelSelectDialog {
 }
 
 impl ModelSelectDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             models: Vec::new(),
@@ -55,39 +72,48 @@ impl ModelSelectDialog {
         }
     }
 
+    /// Set cobalt header.
     pub fn set_cobalt_header(&mut self, header: CobaltServerHeader) {
         self.cobalt = header;
     }
 
+    /// Set models.
     pub fn set_models(&mut self, models: Vec<Model>) {
         self.models = models;
         self.rebuild_rows();
     }
 
+    /// Open.
     pub fn open(&mut self) {
         self.open = true;
         self.query.clear();
         self.rebuild_rows();
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Handle input.
     pub fn handle_input(&mut self, c: char) {
         self.query.push(c);
         self.rebuild_rows();
     }
 
+    /// Handle backspace.
     pub fn handle_backspace(&mut self) {
         self.query.pop();
         self.rebuild_rows();
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         let Some(current) = self.state.selected() else {
             self.select_first_model();
@@ -101,6 +127,7 @@ impl ModelSelectDialog {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         let Some(current) = self.state.selected() else {
             self.select_first_model();
@@ -114,6 +141,8 @@ impl ModelSelectDialog {
         }
     }
 
+    #[must_use]
+    /// Selected model.
     pub fn selected_model(&self) -> Option<&Model> {
         self.state
             .selected()
@@ -141,8 +170,7 @@ impl ModelSelectDialog {
                 || m.id.to_lowercase().contains(&query_lower)
                 || m.engine
                     .as_deref()
-                    .map(|e| e.to_lowercase().contains(&query_lower))
-                    .unwrap_or(false)
+                    .is_some_and(|e| e.to_lowercase().contains(&query_lower))
         };
 
         let mut running_local: Vec<usize> = Vec::new();
@@ -210,15 +238,22 @@ impl ModelSelectDialog {
         self.select_first_model();
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single dialog render composing status, search, list and footer in one layout"
+    )]
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
 
         let dialog_width = 72u16.min(area.width.saturating_sub(4)).max(44);
-        let dialog_height = (self.rows.len() as u16 + 8)
-            .clamp(12, area.height.saturating_sub(4).max(12))
-            .min(24);
+        let dialog_height = (u16::try_from(self.rows.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(8))
+        .clamp(12, area.height.saturating_sub(4).max(12))
+        .min(24);
         let dialog_area = centered_rect(dialog_width, dialog_height, area);
 
         frame.render_widget(Clear, dialog_area);
@@ -249,12 +284,12 @@ impl ModelSelectDialog {
             .split(inner_area);
 
         // Status banner showing engine & connection state
+        let origin = self
+            .cobalt
+            .origin
+            .as_deref()
+            .unwrap_or("http://debian.local:8080");
         let status_line = if self.cobalt.connected {
-            let origin = self
-                .cobalt
-                .origin
-                .as_deref()
-                .unwrap_or("http://debian.local:8080");
             let engine = self.cobalt.engine.as_deref().unwrap_or("unknown");
             let state_label = if self.cobalt.running {
                 "running"
@@ -269,7 +304,7 @@ impl ModelSelectDialog {
             Line::from(vec![
                 Span::styled("● ", Style::default().fg(theme.success)),
                 Span::styled(
-                    format!("Cobalt Server ({})  ", origin),
+                    format!("Cobalt Server ({origin})  "),
                     Style::default().fg(theme.text),
                 ),
                 Span::styled("Engine: ", Style::default().fg(theme.text_muted)),
@@ -280,20 +315,15 @@ impl ModelSelectDialog {
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    format!(" ({})", state_label),
+                    format!(" ({state_label})"),
                     Style::default().fg(state_color),
                 ),
             ])
         } else {
-            let origin = self
-                .cobalt
-                .origin
-                .as_deref()
-                .unwrap_or("http://debian.local:8080");
             Line::from(vec![
                 Span::styled("◯ ", Style::default().fg(theme.text_muted)),
                 Span::styled(
-                    format!("Cobalt Server ({}) — disconnected  ", origin),
+                    format!("Cobalt Server ({origin}) — disconnected  "),
                     Style::default().fg(theme.text_muted),
                 ),
                 Span::styled("/connect", Style::default().fg(theme.primary)),
@@ -309,7 +339,7 @@ impl ModelSelectDialog {
         frame.render_widget(Paragraph::new(search_line), chunks[1]);
 
         let selected_row = self.state.selected();
-        let items: Vec<ListItem> = self
+        let items: Vec<ListItem<'_>> = self
             .rows
             .iter()
             .enumerate()
@@ -390,7 +420,10 @@ impl ModelSelectDialog {
 
         let footer = Paragraph::new(Line::from(vec![
             Span::styled("[↑↓] Select  ", Style::default().fg(theme.text_muted)),
-            Span::styled("[Enter] Load / Switch  ", Style::default().fg(theme.success)),
+            Span::styled(
+                "[Enter] Load / Switch  ",
+                Style::default().fg(theme.success),
+            ),
             Span::styled("[Esc] Close", Style::default().fg(theme.text_muted)),
         ]));
         frame.render_widget(footer, chunks[4]);

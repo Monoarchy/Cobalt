@@ -8,6 +8,8 @@ use ratatui::{
 
 use crate::theme::Theme;
 
+/// Confirm dialog.
+#[derive(Debug)]
 pub struct ConfirmDialog {
     title: String,
     message: String,
@@ -18,6 +20,8 @@ pub struct ConfirmDialog {
 }
 
 impl ConfirmDialog {
+    #[must_use]
+    /// New.
     pub fn new(title: &str, message: &str) -> Self {
         Self {
             title: title.to_string(),
@@ -29,36 +33,46 @@ impl ConfirmDialog {
         }
     }
 
-    pub fn open(&mut self) {
+    /// Open.
+    pub const fn open(&mut self) {
         self.open = true;
         self.focused = false;
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
-    pub fn toggle_focus(&mut self) {
+    /// Toggle focus.
+    pub const fn toggle_focus(&mut self) {
         self.focused = !self.focused;
     }
 
-    pub fn is_confirm(&self) -> bool {
+    #[must_use]
+    /// Is confirm.
+    pub const fn is_confirm(&self) -> bool {
         self.focused
     }
 
-    pub fn handle_left(&mut self) {
+    /// Handle left.
+    pub const fn handle_left(&mut self) {
         self.focused = false;
     }
 
-    pub fn handle_right(&mut self) {
+    /// Handle right.
+    pub const fn handle_right(&mut self) {
         self.focused = true;
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -133,4 +147,3 @@ impl Default for ConfirmDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

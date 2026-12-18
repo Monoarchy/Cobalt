@@ -1,7 +1,7 @@
-//! Identifier generation matching OpenCode's own wire format.
+//! Identifier generation matching `OpenCode`'s own wire format.
 //!
-//! The upstream gateway validates these ids as if they came from OpenCode, so the bytes
-//! are part of the contract, not an internal detail. OpenCode emits a 26-character suffix
+//! The upstream gateway validates these ids as if they came from `OpenCode`, so the bytes
+//! are part of the contract, not an internal detail. `OpenCode` emits a 26-character suffix
 //! whose first 12 characters are a *timestamp*, not noise — see
 //! `packages/schema/src/identifier.ts` upstream:
 //!
@@ -12,7 +12,7 @@
 //! tail    = 14 random bytes, each mapped through a base62 alphabet
 //! ```
 //!
-//! Random ids of the correct *length* are refused with FreeTierError exactly like no
+//! Random ids of the correct *length* are refused with `FreeTierError` exactly like no
 //! fingerprint at all, so the timestamp half must be reproduced, not just its width.
 //! Sessions are descending, messages and parts ascending.
 
@@ -20,6 +20,7 @@ use std::sync::Mutex;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use rand::Rng;
+use std::fmt::Write as _;
 
 const ALPHABET: &[u8; 62] = b"0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
@@ -30,12 +31,13 @@ static CLOCK: Mutex<(u64, u64)> = Mutex::new((0, 0));
 fn now_millis() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_millis() as u64)
-        .unwrap_or(0)
+        .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX))
 }
 
 fn next_counter(timestamp: u64) -> u64 {
-    let mut clock = CLOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+    let mut clock = CLOCK
+        .lock()
+        .unwrap_or_else(std::sync::PoisonError::into_inner);
     if clock.0 != timestamp {
         clock.0 = timestamp;
         clock.1 = 0;
@@ -44,30 +46,46 @@ fn next_counter(timestamp: u64) -> u64 {
     clock.1
 }
 
+fn hex_timestamp(value: u128) -> String {
+    let mut time = String::with_capacity(12);
+    for index in 0..6 {
+        let byte = u8::try_from((value >> (40 - 8 * index)) & 0xff).unwrap_or(0);
+        let _ = write!(&mut time, "{byte:02x}");
+    }
+    time
+}
+
 fn suffix(descending: bool) -> String {
     let timestamp = now_millis();
-    let current = (timestamp as u128) * 0x1000 + next_counter(timestamp) as u128;
+    let current = u128::from(timestamp) * 0x1000 + u128::from(next_counter(timestamp));
     let value = if descending { !current } else { current };
-    let time: String = (0..6)
-        .map(|index| format!("{:02x}", ((value >> (40 - 8 * index)) & 0xff) as u8))
-        .collect();
+    let time = hex_timestamp(value);
 
     let mut rng = rand::thread_rng();
     let tail: String = (0..14)
-        .map(|_| ALPHABET[(rng.gen::<u8>() % ALPHABET.len() as u8) as usize] as char)
+        .map(|_| {
+            let index = rng.gen_range(0..ALPHABET.len());
+            char::from(ALPHABET.get(index).copied().unwrap_or(b'0'))
+        })
         .collect();
 
     format!("{time}{tail}")
 }
 
+#[must_use]
+/// Message id.
 pub fn message_id() -> String {
     format!("msg_{}", suffix(false))
 }
 
+#[must_use]
+/// Part id.
 pub fn part_id() -> String {
     format!("prt_{}", suffix(false))
 }
 
+#[must_use]
+/// Session id.
 pub fn session_id() -> String {
     format!("ses_{}", suffix(true))
 }
@@ -90,8 +108,11 @@ mod tests {
     #[test]
     fn suffix_shape_matches_the_capture() {
         let body = suffix(false);
-        assert!(body[..12].chars().all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
-        assert!(body[12..].chars().all(|c| ALPHABET.contains(&(c as u8))));
+        let (head, tail) = body.split_at(12);
+        assert!(head
+            .chars()
+            .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()));
+        assert!(tail.chars().all(|c| ALPHABET.contains(&(c as u8))));
     }
 
     #[test]
@@ -104,15 +125,9 @@ mod tests {
     fn head_encodes_the_current_clock() {
         let head = |descending: bool| -> u128 {
             let timestamp = now_millis();
-            let current = (timestamp as u128) * 0x1000 + 1;
+            let current = u128::from(timestamp) * 0x1000 + 1;
             let value = if descending { !current } else { current };
-            u128::from_str_radix(
-                &(0..6)
-                    .map(|i| format!("{:02x}", ((value >> (40 - 8 * i)) & 0xff) as u8))
-                    .collect::<String>(),
-                16,
-            )
-            .unwrap()
+            u128::from_str_radix(&hex_timestamp(value), 16).unwrap()
         };
         assert!(head(false) > 1 << 40, "ascending head must be clock-shaped");
         assert!(head(true) > 1 << 40, "descending head must be clock-shaped");
@@ -124,6 +139,10 @@ mod tests {
         let a = message_id();
         let b = message_id();
         assert_ne!(a, b);
-        assert_eq!(&a[..12], &b[..12], "same millisecond keeps the same head");
+        assert_eq!(
+            a.get(..12),
+            b.get(..12),
+            "same millisecond keeps the same head"
+        );
     }
 }

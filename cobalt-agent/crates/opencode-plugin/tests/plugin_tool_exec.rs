@@ -86,15 +86,27 @@ export default async () => ({
 
     // INVOKE: the round-trip that has never been observed end-to-end.
     let out = client
-        .tool_execute("probe_echo", serde_json::json!({ "value": "hello" }), serde_json::json!({}))
+        .tool_execute(
+            "probe_echo",
+            serde_json::json!({ "value": "hello" }),
+            serde_json::json!({}),
+        )
         .await
         .expect("tool.execute RPC");
-    assert_eq!(out["output"], serde_json::json!("ECHO:hello"), "raw: {out:?}");
+    assert_eq!(
+        out["output"],
+        serde_json::json!("ECHO:hello"),
+        "raw: {out:?}"
+    );
 
-    let _ = client.shutdown().await;
-    let _ = std::fs::remove_dir_all(&dir);
+    let _unused = client.shutdown().await;
+    let _unused = std::fs::remove_dir_all(&dir);
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 fn uuid_like() -> u128 {
     std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)

@@ -11,25 +11,32 @@ use tokio::fs;
 /// OAuth tokens obtained from the authorization server.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OAuthTokens {
+    /// Access token.
     pub access_token: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Efresh token.
     pub refresh_token: Option<String>,
     /// Unix timestamp (seconds) at which the access token expires.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub expires_at: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Scope.
     pub scope: Option<String>,
 }
 
 /// Dynamically-registered (or pre-configured) client information.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct OAuthClientInfo {
+    /// Client id.
     pub client_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Client secret.
     pub client_secret: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Client id issued at.
     pub client_id_issued_at: Option<f64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Client secret expires at.
     pub client_secret_expires_at: Option<f64>,
 }
 
@@ -37,12 +44,16 @@ pub struct OAuthClientInfo {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct AuthEntry {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Tokens.
     pub tokens: Option<OAuthTokens>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Client info.
     pub client_info: Option<OAuthClientInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Code verifier.
     pub code_verifier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Oauth state.
     pub oauth_state: Option<String>,
     /// The server URL these credentials belong to – invalidated on URL change.
     #[serde(skip_serializing_if = "Option::is_none")]
@@ -59,10 +70,10 @@ fn auth_file_path() -> PathBuf {
 /// Read the entire auth store from disk.
 async fn read_all() -> HashMap<String, AuthEntry> {
     let path = auth_file_path();
-    match fs::read_to_string(&path).await {
-        Ok(contents) => serde_json::from_str(&contents).unwrap_or_default(),
-        Err(_) => HashMap::new(),
-    }
+    fs::read_to_string(&path).await.map_or_else(
+        |_| HashMap::new(),
+        |contents| serde_json::from_str(&contents).unwrap_or_default(),
+    )
 }
 
 /// Write the entire auth store to disk (creates parent dirs as needed).
@@ -71,8 +82,7 @@ async fn write_all(data: &HashMap<String, AuthEntry>) -> Result<(), std::io::Err
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent).await?;
     }
-    let json = serde_json::to_string_pretty(data)
-        .map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))?;
+    let json = serde_json::to_string_pretty(data).map_err(std::io::Error::other)?;
     fs::write(&path, json).await
 }
 
@@ -95,6 +105,10 @@ pub async fn get_for_url(mcp_name: &str, server_url: &str) -> Option<AuthEntry> 
     }
 }
 /// Persist an auth entry (optionally updating the server URL).
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn set(
     mcp_name: &str,
     entry: AuthEntry,
@@ -110,6 +124,10 @@ pub async fn set(
 }
 
 /// Remove all stored auth data for a server.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn remove(mcp_name: &str) -> Result<(), std::io::Error> {
     let mut data = read_all().await;
     data.remove(mcp_name);
@@ -117,6 +135,10 @@ pub async fn remove(mcp_name: &str) -> Result<(), std::io::Error> {
 }
 
 /// Update only the tokens portion of an entry.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn update_tokens(
     mcp_name: &str,
     tokens: OAuthTokens,
@@ -128,6 +150,10 @@ pub async fn update_tokens(
 }
 
 /// Update only the client info portion of an entry.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn update_client_info(
     mcp_name: &str,
     info: OAuthClientInfo,
@@ -139,6 +165,10 @@ pub async fn update_client_info(
 }
 
 /// Store the PKCE code verifier.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn update_code_verifier(
     mcp_name: &str,
     code_verifier: &str,
@@ -149,6 +179,10 @@ pub async fn update_code_verifier(
 }
 
 /// Clear the stored code verifier.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn clear_code_verifier(mcp_name: &str) -> Result<(), std::io::Error> {
     if let Some(mut entry) = get(mcp_name).await {
         entry.code_verifier = None;
@@ -157,6 +191,10 @@ pub async fn clear_code_verifier(mcp_name: &str) -> Result<(), std::io::Error> {
     Ok(())
 }
 /// Store the OAuth state parameter.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn update_oauth_state(mcp_name: &str, state: &str) -> Result<(), std::io::Error> {
     let mut entry = get(mcp_name).await.unwrap_or_default();
     entry.oauth_state = Some(state.to_string());
@@ -169,6 +207,10 @@ pub async fn get_oauth_state(mcp_name: &str) -> Option<String> {
 }
 
 /// Clear the stored OAuth state.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn clear_oauth_state(mcp_name: &str) -> Result<(), std::io::Error> {
     if let Some(mut entry) = get(mcp_name).await {
         entry.oauth_state = None;
@@ -180,16 +222,14 @@ pub async fn clear_oauth_state(mcp_name: &str) -> Result<(), std::io::Error> {
 /// Check whether stored tokens are expired.
 /// Returns `None` if no tokens exist, `Some(false)` if not expired (or no
 /// expiry set), `Some(true)` if expired.
+#[must_use]
 pub fn is_token_expired(entry: &AuthEntry) -> Option<bool> {
     let tokens = entry.tokens.as_ref()?;
-    match tokens.expires_at {
-        Some(exp) => {
-            let now = std::time::SystemTime::now()
-                .duration_since(std::time::UNIX_EPOCH)
-                .unwrap_or_default()
-                .as_secs_f64();
-            Some(exp < now)
-        }
-        None => Some(false),
-    }
+    tokens.expires_at.map_or(Some(false), |exp| {
+        let now = std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .unwrap_or_default()
+            .as_secs_f64();
+        Some(exp < now)
+    })
 }

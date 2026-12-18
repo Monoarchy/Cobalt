@@ -9,20 +9,32 @@ use ratatui::{
 use crate::theme::Theme;
 
 #[derive(Clone, Debug)]
+/// Tag.
 pub struct Tag {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Color.
     pub color: Option<String>,
 }
 
+/// Tag dialog.
+#[derive(Debug)]
 pub struct TagDialog {
+    /// Tags.
     pub tags: Vec<Tag>,
+    /// Selected tags.
     pub selected_tags: Vec<String>,
+    /// State.
     pub state: ListState,
+    /// Open.
     pub open: bool,
 }
 
 impl TagDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             tags: Vec::new(),
@@ -32,23 +44,29 @@ impl TagDialog {
         }
     }
 
+    /// Open.
     pub fn open(&mut self) {
         self.open = true;
         self.state.select(Some(0));
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Set tags.
     pub fn set_tags(&mut self, tags: Vec<Tag>) {
         self.tags = tags;
     }
 
+    /// Toggle selection.
     pub fn toggle_selection(&mut self) {
         if let Some(selected) = self.state.selected() {
             if let Some(tag) = self.tags.get(selected) {
@@ -61,6 +79,7 @@ impl TagDialog {
         }
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         if let Some(selected) = self.state.selected() {
             let new = selected.saturating_sub(1);
@@ -68,6 +87,7 @@ impl TagDialog {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         if let Some(selected) = self.state.selected() {
             let new = (selected + 1).min(self.tags.len().saturating_sub(1));
@@ -75,16 +95,22 @@ impl TagDialog {
         }
     }
 
+    #[must_use]
+    /// Selected tags.
     pub fn selected_tags(&self) -> &[String] {
         &self.selected_tags
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open || self.tags.is_empty() {
             return;
         }
 
-        let height = (self.tags.len() as u16 + 2).min(15);
+        let height = u16::try_from(self.tags.len())
+            .unwrap_or(u16::MAX)
+            .saturating_add(2)
+            .min(15);
         let width = 40u16;
         let popup_area = super::centered_rect(width, height, area);
         frame.render_widget(Clear, popup_area);
@@ -95,7 +121,7 @@ impl TagDialog {
             .style(Style::default().bg(theme.background_panel));
         let content_area = super::dialog_inner(block.inner(popup_area));
 
-        let items: Vec<ListItem> = self
+        let items: Vec<ListItem<'_>> = self
             .tags
             .iter()
             .map(|tag| {

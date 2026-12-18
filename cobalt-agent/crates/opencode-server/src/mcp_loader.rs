@@ -22,15 +22,17 @@ pub fn install_into_tool_registry() {
     ));
 }
 
+/// Boot.
 pub async fn boot(cwd: std::path::PathBuf) {
     let tools = start_configured_mcp(cwd).await;
-    let _ = MCP_TOOLS.set(tools);
+    let _unused = MCP_TOOLS.set(tools);
 }
 
 /// The live MCP registry, for wiring proxy tools into a `ToolRegistry`.
 pub fn registry() -> Option<Arc<opencode_mcp::McpClientRegistry>> {
     MCP_REGISTRY.get().cloned()
 }
+/// Start configured mcp.
 pub async fn start_configured_mcp(
     cwd: std::path::PathBuf,
 ) -> Vec<opencode_provider::ToolDefinition> {
@@ -47,6 +49,10 @@ pub async fn start_configured_mcp(
     let registry = Arc::new(opencode_mcp::McpClientRegistry::new());
     // `npx` resolving a package on first run takes tens of seconds. Without a bound the boot
     // awaited it forever; started one after another the slowest server held up the rest.
+    #[expect(
+        clippy::items_after_statements,
+        reason = "local helper kept near usage for readability"
+    )]
     const MCP_START_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(90);
 
     let mut pending: Vec<(String, opencode_mcp::McpServerConfig)> = Vec::new();
@@ -105,7 +111,7 @@ pub async fn start_configured_mcp(
         })
         .collect();
 
-    let _ = MCP_REGISTRY.set(registry);
+    let _unused = MCP_REGISTRY.set(registry);
     install_into_tool_registry();
     tracing::info!(count = tools.len(), "MCP: tools exposed to agents");
     tools

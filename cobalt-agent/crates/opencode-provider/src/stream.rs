@@ -4,6 +4,7 @@ use serde::{Deserialize, Serialize};
 use std::pin::Pin;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Stream event.
 pub enum StreamEvent {
     /// Stream has started.
     Start,
@@ -15,76 +16,111 @@ pub enum StreamEvent {
     TextEnd,
     /// Start of a reasoning/thinking block.
     ReasoningStart {
+        /// Id.
         id: String,
     },
     /// Incremental reasoning text.
     ReasoningDelta {
+        /// Id.
         id: String,
+        /// Text.
         text: String,
     },
     /// End of a reasoning/thinking block.
     ReasoningEnd {
+        /// Id.
         id: String,
     },
     /// Start of tool input streaming (tool-input-start in TS).
     ToolInputStart {
+        /// Id.
         id: String,
+        /// Tool name.
         tool_name: String,
     },
     /// Incremental tool input JSON (tool-input-delta in TS).
     ToolInputDelta {
+        /// Id.
         id: String,
+        /// Delta.
         delta: String,
     },
     /// End of tool input streaming (tool-input-end in TS).
     ToolInputEnd {
+        /// Id.
         id: String,
     },
     /// Full tool call event (after input is fully assembled).
     ToolCallStart {
+        /// Id.
         id: String,
+        /// Name.
         name: String,
     },
+    /// Tool call delta variant.
     ToolCallDelta {
+        /// Id.
         id: String,
+        /// Input.
         input: String,
     },
+    /// Tool call end variant.
     ToolCallEnd {
+        /// Id.
         id: String,
+        /// Name.
         name: String,
+        /// Input.
         input: serde_json::Value,
     },
     /// Tool result received.
     ToolResult {
+        /// Tool call id.
         tool_call_id: String,
+        /// Tool name.
         tool_name: String,
+        /// Input.
         input: Option<serde_json::Value>,
+        /// Output.
         output: ToolResultOutput,
     },
     /// Tool error received.
     ToolError {
+        /// Tool call id.
         tool_call_id: String,
+        /// Tool name.
         tool_name: String,
+        /// Input.
         input: Option<serde_json::Value>,
+        /// Error.
         error: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
+        /// Kind.
         kind: Option<ToolErrorKind>,
     },
     /// Start of a processing step (maps to start-step in TS).
     StartStep,
     /// End of a processing step with usage info (maps to finish-step in TS).
     FinishStep {
+        /// Finish reason.
         finish_reason: Option<String>,
+        /// Usage.
         usage: StreamUsage,
+        /// Provider metadata.
         provider_metadata: Option<serde_json::Value>,
     },
+    /// Usage variant.
     Usage {
+        /// Prompt tokens.
         prompt_tokens: u64,
+        /// Completion tokens.
         completion_tokens: u64,
     },
     /// Stream finished (maps to "finish" in TS).
     Finish,
+    /// Done variant.
     Done,
+    /// Error variant.
     Error(String),
 }
 
@@ -92,79 +128,112 @@ pub enum StreamEvent {
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum ToolErrorKind {
+    /// Permission denied variant.
     PermissionDenied,
+    /// Question rejected variant.
     QuestionRejected,
+    /// Execution error variant.
     ExecutionError,
 }
 
 /// Output from a tool result event.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ToolResultOutput {
+    /// Output.
     pub output: String,
     #[serde(default)]
+    /// Title.
     pub title: String,
     #[serde(default)]
+    /// Metadata.
     pub metadata: std::collections::HashMap<String, serde_json::Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Attachments.
     pub attachments: Option<Vec<serde_json::Value>>,
 }
 
 /// Usage information from a step completion.
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct StreamUsage {
+    /// Prompt tokens.
     pub prompt_tokens: u64,
+    /// Completion tokens.
     pub completion_tokens: u64,
     #[serde(default)]
+    /// Easoning tokens.
     pub reasoning_tokens: u64,
     #[serde(default)]
+    /// Cache read tokens.
     pub cache_read_tokens: u64,
     #[serde(default)]
+    /// Cache write tokens.
     pub cache_write_tokens: u64,
 }
 
+/// Stream result type alias.
 pub type StreamResult = Pin<Box<dyn Stream<Item = Result<StreamEvent, ProviderError>> + Send>>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Open aiss event.
 pub struct OpenAISSEvent {
     #[serde(default)]
+    /// Choices.
     pub choices: Vec<OpenAIChoice>,
+    /// Usage.
     pub usage: Option<OpenAIUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Open ai choice.
 pub struct OpenAIChoice {
     #[serde(default)]
+    /// Delta.
     pub delta: Option<OpenAIDelta>,
+    /// Finish reason.
     pub finish_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Open ai delta.
 pub struct OpenAIDelta {
+    /// Content.
     pub content: Option<String>,
+    /// Tool calls.
     pub tool_calls: Option<Vec<OpenAIToolCall>>,
+    /// Easoning text.
     pub reasoning_text: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Open ai tool call.
 pub struct OpenAIToolCall {
     #[serde(default)]
+    /// Index.
     pub index: u32,
+    /// Id.
     pub id: Option<String>,
     #[serde(default)]
+    /// Function.
     pub function: Option<OpenAIFunction>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Open ai function.
 pub struct OpenAIFunction {
+    /// Name.
     pub name: Option<String>,
+    /// Arguments.
     pub arguments: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Open ai usage.
 pub struct OpenAIUsage {
     #[serde(default)]
+    /// Prompt tokens.
     pub prompt_tokens: u64,
     #[serde(default)]
+    /// Completion tokens.
     pub completion_tokens: u64,
 }
 
@@ -174,6 +243,8 @@ fn openai_tool_call_id(tc: &OpenAIToolCall) -> String {
         .unwrap_or_else(|| format!("tool-call-{}", tc.index))
 }
 
+#[must_use]
+/// Parse openai sse.
 pub fn parse_openai_sse(data: &str) -> Option<StreamEvent> {
     if data == "[DONE]" {
         return Some(StreamEvent::Done);
@@ -229,44 +300,67 @@ pub fn parse_openai_sse(data: &str) -> Option<StreamEvent> {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Anthropic event.
 pub struct AnthropicEvent {
     #[serde(rename = "type")]
+    /// Event type.
     pub event_type: String,
+    /// Index.
     pub index: Option<u32>,
+    /// Delta.
     pub delta: Option<AnthropicDelta>,
+    /// Content block.
     pub content_block: Option<AnthropicContentBlock>,
+    /// Message.
     pub message: Option<AnthropicMessage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Anthropic delta.
 pub struct AnthropicDelta {
     #[serde(rename = "type")]
+    /// Delta type.
     pub delta_type: Option<String>,
+    /// Text.
     pub text: Option<String>,
+    /// Partial json.
     pub partial_json: Option<String>,
+    /// Stop reason.
     pub stop_reason: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Anthropic content block.
 pub struct AnthropicContentBlock {
     #[serde(rename = "type")]
+    /// Block type.
     pub block_type: String,
+    /// Id.
     pub id: Option<String>,
+    /// Name.
     pub name: Option<String>,
+    /// Input.
     pub input: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Anthropic message.
 pub struct AnthropicMessage {
+    /// Usage.
     pub usage: Option<AnthropicUsage>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Anthropic usage.
 pub struct AnthropicUsage {
+    /// Input tokens.
     pub input_tokens: u64,
+    /// Output tokens.
     pub output_tokens: u64,
 }
 
+#[must_use]
+/// Parse anthropic sse.
 pub fn parse_anthropic_sse(data: &str) -> Option<StreamEvent> {
     let event: AnthropicEvent = serde_json::from_str(data).ok()?;
 
@@ -334,7 +428,7 @@ mod tests {
                 assert_eq!(id, "tool-call-2");
                 assert_eq!(name, "bash");
             }
-            other => panic!("unexpected event: {:?}", other),
+            other => panic!("unexpected event: {other:?}"),
         }
     }
 
@@ -347,7 +441,7 @@ mod tests {
                 assert_eq!(id, "tool-call-2");
                 assert_eq!(input, "{\"x\":1}");
             }
-            other => panic!("unexpected event: {:?}", other),
+            other => panic!("unexpected event: {other:?}"),
         }
     }
 }

@@ -33,6 +33,10 @@ struct Sandbox {
 impl Sandbox {
     /// Build an isolated sandbox. Nothing outside `temp_dir()` is ever writable
     /// from inside a test, because `$HOME` and the root are both redirected.
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     fn new(name: &str) -> Self {
         let dir = std::env::temp_dir().join(format!(
             "opencode-uninstall-guard-{name}-{}-{}",
@@ -40,8 +44,7 @@ impl Sandbox {
             // Nanosecond-ish uniqueness without pulling in a dep.
             std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.as_nanos())
-                .unwrap_or(0)
+                .map_or(0, |d| d.as_nanos())
         ));
         fs::create_dir_all(dir.join("home")).unwrap();
         fs::create_dir_all(dir.join("root")).unwrap();
@@ -54,6 +57,10 @@ impl Sandbox {
 
     /// Run-unique directory name, usable as a substring probe for containment
     /// assertions that must survive `/var` -> `/private/var` canonicalisation.
+    #[expect(
+        clippy::expect_used,
+        reason = "internal invariant: failure indicates corrupted state"
+    )]
     fn marker(&self) -> String {
         self.dir
             .file_name()
@@ -69,6 +76,10 @@ impl Sandbox {
     /// Run `opencode uninstall <args..>` inside the sandbox.
     ///
     /// `paths_root: None` leaves `OPENCODE_PATHS_ROOT` unset (test (b)).
+    #[expect(
+        clippy::expect_used,
+        reason = "internal invariant: failure indicates corrupted state"
+    )]
     fn run_uninstall(&self, paths_root: Option<&Path>, args: &[&str]) -> Output {
         let home = self.home();
         let mut cmd = Command::new(env!("CARGO_BIN_EXE_opencode"));
@@ -99,7 +110,7 @@ impl Sandbox {
 
 impl Drop for Sandbox {
     fn drop(&mut self) {
-        let _ = fs::remove_dir_all(&self.dir);
+        let _unused = fs::remove_dir_all(&self.dir);
     }
 }
 

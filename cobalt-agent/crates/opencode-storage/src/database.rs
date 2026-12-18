@@ -7,29 +7,42 @@ use thiserror::Error;
 use tracing::info;
 
 #[derive(Debug, Error)]
+/// Database error.
 pub enum DatabaseError {
     #[error("Database connection error: {0}")]
+    /// Connection error variant.
     ConnectionError(String),
 
     #[error("Migration error: {0}")]
+    /// Migration error variant.
     MigrationError(String),
 
     #[error("Query error: {0}")]
+    /// Query error variant.
     QueryError(String),
 
     #[error("Transaction error: {0}")]
+    /// Transaction error variant.
     TransactionError(String),
 }
 
+/// Database.
+#[derive(Debug)]
 pub struct Database {
     pool: SqlitePool,
 }
 
+/// Sqlite transaction type alias.
 pub type SqliteTransaction<'a> = Transaction<'a, Sqlite>;
 
 impl Database {
+    /// New.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn new() -> Result<Self, DatabaseError> {
-        let db_path = Self::get_database_path()?;
+        let db_path = Self::get_database_path();
 
         if let Some(parent) = db_path.parent() {
             std::fs::create_dir_all(parent)
@@ -52,6 +65,11 @@ impl Database {
         Ok(db)
     }
 
+    /// In memory.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn in_memory() -> Result<Self, DatabaseError> {
         let pool = SqlitePoolOptions::new()
             .max_connections(1)
@@ -65,10 +83,17 @@ impl Database {
         Ok(db)
     }
 
-    pub fn pool(&self) -> &SqlitePool {
+    #[must_use]
+    /// Pool.
+    pub const fn pool(&self) -> &SqlitePool {
         &self.pool
     }
 
+    /// Begin.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn begin(&self) -> Result<SqliteTransaction<'_>, DatabaseError> {
         self.pool
             .begin()
@@ -76,6 +101,11 @@ impl Database {
             .map_err(|e| DatabaseError::TransactionError(e.to_string()))
     }
 
+    /// Transaction.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn transaction<F, T, Fut>(&self, f: F) -> Result<T, DatabaseError>
     where
         F: FnOnce(&mut SqliteTransaction<'_>) -> Fut,
@@ -89,11 +119,16 @@ impl Database {
         Ok(result)
     }
 
+    /// Get connection.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn get_connection(&self) -> Result<SqliteConnection, DatabaseError> {
         self.pool
             .acquire()
             .await
-            .map(|conn| conn.detach())
+            .map(sqlx::pool::PoolConnection::detach)
             .map_err(|e| DatabaseError::ConnectionError(e.to_string()))
     }
 
@@ -110,9 +145,11 @@ impl Database {
         Ok(())
     }
 
-    fn get_database_path() -> Result<PathBuf, DatabaseError> {
-        Ok(opencode_paths::db_file(|| {
-            dirs::data_local_dir().unwrap_or_else(|| PathBuf::from("."))
-        }))
+    #[expect(
+        unused_qualifications,
+        reason = "qualified path clarifies which module item is referenced"
+    )]
+    fn get_database_path() -> std::path::PathBuf {
+        opencode_paths::db_file(|| dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")))
     }
 }

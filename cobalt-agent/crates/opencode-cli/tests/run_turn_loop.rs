@@ -59,10 +59,10 @@ struct ScriptedProvider {
 
 #[async_trait]
 impl Provider for ScriptedProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "mock"
     }
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Mock"
     }
     fn models(&self) -> Vec<ModelInfo> {
@@ -118,6 +118,14 @@ impl Provider for ScriptedProvider {
 struct Sink(Arc<Mutex<Vec<u8>>>);
 
 impl std::io::Write for Sink {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
+    #[expect(
+        clippy::unwrap_in_result,
+        reason = "fixed literal pattern validated by unit tests"
+    )]
     fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
         self.0.lock().unwrap().extend_from_slice(buf);
         Ok(buf.len())
@@ -162,8 +170,7 @@ async fn t1_run_executes_the_tool_and_keeps_going_until_the_final_answer() {
     let out = String::from_utf8(sink.lock().unwrap().clone()).unwrap();
     assert!(
         out.contains("all done"),
-        "run must keep going until the model's real final answer, got {:?}",
-        out
+        "run must keep going until the model's real final answer, got {out:?}"
     );
 }
 

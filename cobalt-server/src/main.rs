@@ -1,3 +1,5 @@
+//! Cobalt Server — Local AI inference orchestrator, `OpenAI` proxy, TUI, `WebApp`, and GUI.
+
 mod addons;
 mod catalog;
 mod config;
@@ -41,6 +43,10 @@ use crate::session::{
     version,
     about = "Cobalt Server — Local AI inference server, OpenAI proxy, TUI, WebApp, and GUI"
 )]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "clap CLI flag struct with independent boolean flags"
+)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Commands>,
@@ -49,7 +55,7 @@ struct Cli {
     #[arg(long)]
     gui: bool,
 
-    /// Launch the Cobalt Server HTTPS WebApp in the background on https://0.0.0.0:9090
+    /// Launch the Cobalt Server HTTPS `WebApp` in the background on <https://0.0.0.0:9090>
     #[arg(long)]
     webapp: bool,
 
@@ -89,7 +95,7 @@ struct Cli {
     #[arg(long)]
     stop: bool,
 
-    /// Internal: run the WebApp daemon process in the foreground
+    /// Internal: run the `WebApp` daemon process in the foreground
     #[arg(long, hide = true)]
     webapp_daemon: bool,
 
@@ -117,7 +123,7 @@ enum Commands {
         /// Optional model ID to load immediately
         #[arg(long)]
         model: Option<String>,
-        /// Optional engine override (pxa | scream | llama | llama-vulkan | llama-rocm | ik_llama | mlx | whisper | higgs | xtts | audiocpp)
+        /// Optional engine override (pxa | scream | llama | llama-vulkan | llama-rocm | `ik_llama` | mlx | whisper | higgs | xtts | audiocpp)
         #[arg(long)]
         engine: Option<String>,
         /// Context window override
@@ -144,7 +150,7 @@ enum Commands {
         /// Recurrent loop pass count (0 = default)
         #[arg(long)]
         loops: Option<u32>,
-        /// LoRA adapter GGUF path (repeatable)
+        /// `LoRA` adapter GGUF path (repeatable)
         #[arg(long = "lora")]
         loras: Vec<PathBuf>,
         /// Extra engine CLI argument (repeatable, e.g. --extra-arg=-fa --extra-arg=on)
@@ -182,7 +188,7 @@ fn local_tls_client() -> reqwest::Client {
 
 async fn wait_for_shutdown_signal() {
     let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
+        let _unused = tokio::signal::ctrl_c().await;
     };
     #[cfg(unix)]
     let terminate = async {
@@ -198,27 +204,27 @@ async fn wait_for_shutdown_signal() {
     let terminate = std::future::pending::<()>();
 
     tokio::select! {
-        _ = ctrl_c => {},
-        _ = terminate => {},
+        () = ctrl_c => {},
+        () = terminate => {},
     }
 }
 
 async fn stop_running_webapp_and_engines(llm_port: u16, api_key: &str) {
     if let Some(pid) = active_webapp_pid() {
         let client = local_tls_client();
-        let _ = client
-            .post(format!("https://127.0.0.1:{}/api/web/shutdown", WEBAPP_PORT))
+        let _unused = client
+            .post(format!("https://127.0.0.1:{WEBAPP_PORT}/api/web/shutdown"))
             .send()
             .await;
 
         // Also notify the plain HTTP control endpoint in case this is a `--headless` daemon (no :9090).
         let mut stop_req = client
-            .post(format!("http://127.0.0.1:{}/api/v1/cobalt/stop", llm_port))
+            .post(format!("http://127.0.0.1:{llm_port}/api/v1/cobalt/stop"))
             .json(&serde_json::json!({ "category": "all" }));
         if !api_key.trim().is_empty() {
             stop_req = stop_req.bearer_auth(api_key.trim());
         }
-        let _ = stop_req.send().await;
+        let _unused = stop_req.send().await;
 
         for _ in 0..30 {
             if !is_pid_alive(pid) {
@@ -250,13 +256,13 @@ async fn stop_running_webapp_and_engines(llm_port: u16, api_key: &str) {
 }
 
 fn adopt_snapshot_into_supervisor(supervisor: &EngineSupervisor, snap: &session::SessionSnapshot) {
-    let entries: Vec<_> = if !snap.backends.is_empty() {
+    let entries: Vec<_> = if snap.backends.is_empty() {
+        vec![(snap.backend.clone(), snap.backend_pid)]
+    } else {
         snap.backends
             .iter()
             .map(|b| (b.state.clone(), b.pid))
             .collect()
-    } else {
-        vec![(snap.backend.clone(), snap.backend_pid)]
     };
     supervisor.adopt_all_sessions(entries, snap.recent_logs.clone());
 }
@@ -264,8 +270,8 @@ fn adopt_snapshot_into_supervisor(supervisor: &EngineSupervisor, snap: &session:
 async fn handoff_from_running_webapp() -> Option<session::SessionSnapshot> {
     let pid = active_webapp_pid()?;
     let client = local_tls_client();
-    let _ = client
-        .post(format!("https://127.0.0.1:{}/api/web/handoff", WEBAPP_PORT))
+    let _unused = client
+        .post(format!("https://127.0.0.1:{WEBAPP_PORT}/api/web/handoff"))
         .send()
         .await;
 
@@ -347,15 +353,11 @@ fn run_gui_mode(
         &url,
         move |close_handle| {
             let _guard = rt_handle_ready.enter();
-            spawn_category_http_servers(state_ready.clone(), host, llm_port);
+            spawn_category_http_servers(&state_ready, &host, llm_port);
             rt_handle_ready.spawn(async move {
-                let _ = webapp::run_webapp_http_server(
-                    state_ready,
-                    handed_off,
-                    listener,
-                    handle_ready,
-                )
-                .await;
+                let _ =
+                    webapp::run_webapp_http_server(state_ready, handed_off, listener, handle_ready)
+                        .await;
                 close_handle.close();
             });
         },
@@ -376,12 +378,12 @@ fn main() -> Result<()> {
     logger::init_error_logger();
     memdb::init_db();
     // Voice-emulation clip folder (read by every TTS engine): ~/cobalt-server/voices/
-    let _ = std::fs::create_dir_all(webapp::voices_dir());
-    let _ = hwdb::load_or_scan_hardware();
+    let _unused = std::fs::create_dir_all(webapp::voices_dir());
+    let _unused = hwdb::load_or_scan_hardware();
     let cli = Cli::parse_from(normalize_cli_args());
     let mut cfg = CobaltServerConfig::load()?;
     if let Some(ref h) = cli.host {
-        cfg.host = h.clone();
+        cfg.host.clone_from(h);
     }
     let cli_port = cli.port;
     if let Some(p) = cli_port {
@@ -417,7 +419,7 @@ async fn run_headless_daemon(cfg: CobaltServerConfig) -> Result<()> {
     let llm_port = cfg.port;
     let supervisor = Arc::new(EngineSupervisor::new(cfg.engine));
     let state = Arc::new(AppState::new(cfg, supervisor.clone()));
-    spawn_category_http_servers(state, host, llm_port);
+    spawn_category_http_servers(&state, &host, llm_port);
     wait_for_shutdown_signal().await;
     supervisor.stop_all().await;
     remove_webapp_pid();
@@ -425,13 +427,17 @@ async fn run_headless_daemon(cfg: CobaltServerConfig) -> Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "top-level CLI mode and subcommand dispatcher"
+)]
 async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>) -> Result<()> {
     // Internal foreground runner for `--addon-daemon <name>`
     if let Some(ref addon_name) = cli.addon_daemon {
         return match addon_name.to_ascii_lowercase().as_str() {
             "whisper" => addons::run_whisper_addon_daemon(cfg).await,
             "webchat" => addons::run_webchat_addon_daemon(cfg).await,
-            other => bail!("Unknown addon daemon '{}'", other),
+            other => bail!("Unknown addon daemon '{other}'"),
         };
     }
 
@@ -442,7 +448,10 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
             if cli.stop {
                 let stopped = addons::stop_all_addons().await;
                 if cli.json {
-                    println!("{}", serde_json::json!({ "addon": "*", "stopped": stopped }));
+                    println!(
+                        "{}",
+                        serde_json::json!({ "addon": "*", "stopped": stopped })
+                    );
                 } else if stopped.is_empty() {
                     println!("No addons were running.");
                 } else {
@@ -454,7 +463,10 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 let w = addons::install_addon_from_github("whisper").await?;
                 let c = addons::install_addon_from_github("webchat").await?;
                 if cli.json {
-                    println!("{}", serde_json::json!({ "ok": true, "installed": ["whisper", "webchat"], "paths": [w, c] }));
+                    println!(
+                        "{}",
+                        serde_json::json!({ "ok": true, "installed": ["whisper", "webchat"], "paths": [w, c] })
+                    );
                 } else {
                     println!("Installed all addons: whisper, webchat");
                 }
@@ -469,17 +481,25 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                         serde_json::json!({
                             "whisper": ws.as_ref().ok(),
                             "webchat": wc.as_ref().ok(),
-                            "errors": [ws.as_ref().err().map(|e| e.to_string()), wc.as_ref().err().map(|e| e.to_string())]
+                            "errors": [ws.as_ref().err().map(ToString::to_string), wc.as_ref().err().map(ToString::to_string)]
                         })
                     );
                 } else {
                     match ws {
-                        Ok(st) => println!("Whisper addon is Live (PID {}, endpoint={})", st.pid.unwrap_or(0), st.endpoint_url),
-                        Err(e) => println!("Whisper addon failed to start: {}", e),
+                        Ok(st) => println!(
+                            "Whisper addon is Live (PID {}, endpoint={})",
+                            st.pid.unwrap_or(0),
+                            st.endpoint_url
+                        ),
+                        Err(e) => println!("Whisper addon failed to start: {e}"),
                     }
                     match wc {
-                        Ok(st) => println!("Webchat addon is Live (PID {}, endpoint={})", st.pid.unwrap_or(0), st.endpoint_url),
-                        Err(e) => println!("Webchat addon failed to start: {}", e),
+                        Ok(st) => println!(
+                            "Webchat addon is Live (PID {}, endpoint={})",
+                            st.pid.unwrap_or(0),
+                            st.endpoint_url
+                        ),
+                        Err(e) => println!("Webchat addon failed to start: {e}"),
                     }
                 }
                 return Ok(());
@@ -487,11 +507,24 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
             let ws = addons::whisper_addon_status(&cfg);
             let wc = addons::webchat_addon_status(&cfg);
             if cli.json {
-                println!("{}", serde_json::to_string_pretty(&serde_json::json!({ "whisper": ws, "webchat": wc }))?);
+                println!(
+                    "{}",
+                    serde_json::to_string_pretty(
+                        &serde_json::json!({ "whisper": ws, "webchat": wc })
+                    )?
+                );
             } else {
                 println!("Cobalt 0.1 Addons:");
-                println!("  whisper: {} (endpoint={})", if ws.running { "RUNNING" } else { "STOPPED" }, ws.endpoint_url);
-                println!("  webchat: {} (endpoint={})", if wc.running { "RUNNING" } else { "STOPPED" }, wc.endpoint_url);
+                println!(
+                    "  whisper: {} (endpoint={})",
+                    if ws.running { "RUNNING" } else { "STOPPED" },
+                    ws.endpoint_url
+                );
+                println!(
+                    "  webchat: {} (endpoint={})",
+                    if wc.running { "RUNNING" } else { "STOPPED" },
+                    wc.endpoint_url
+                );
             }
             return Ok(());
         }
@@ -503,7 +536,12 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                     serde_json::json!({ "ok": true, "addon": id, "installed_to": dest })
                 );
             } else {
-                println!("Installed addon '{}' from {} → {}", id, addons::ADDONS_REPO, dest.display());
+                println!(
+                    "Installed addon '{}' from {} → {}",
+                    id,
+                    addons::ADDONS_REPO,
+                    dest.display()
+                );
             }
             return Ok(());
         }
@@ -512,7 +550,10 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 if cli.stop {
                     let stopped = addons::stop_whisper_addon().await;
                     if cli.json {
-                        println!("{}", serde_json::json!({ "addon": "whisper", "stopped": stopped }));
+                        println!(
+                            "{}",
+                            serde_json::json!({ "addon": "whisper", "stopped": stopped })
+                        );
                     } else if stopped {
                         println!("Whisper addon stopped.");
                     } else {
@@ -540,14 +581,21 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                     println!("{}", serde_json::to_string_pretty(&st)?);
                 } else {
                     println!("Cobalt 0.1 Addon: whisper");
-                    println!("  Status:   {}", if st.running { "RUNNING" } else { "STOPPED" });
+                    println!(
+                        "  Status:   {}",
+                        if st.running { "RUNNING" } else { "STOPPED" }
+                    );
                     if let Some(pid) = st.pid {
-                        println!("  PID:      {}", pid);
+                        println!("  PID:      {pid}");
                     }
-                    println!("  Model:    {} ({})", st.model_id, if st.model_found { "found" } else { "missing" });
+                    println!(
+                        "  Model:    {} ({})",
+                        st.model_id,
+                        if st.model_found { "found" } else { "missing" }
+                    );
                     println!("  Endpoint: {}", st.endpoint_url);
                     if let Some(err) = st.last_error {
-                        println!("  Error:    {}", err);
+                        println!("  Error:    {err}");
                     }
                 }
                 return Ok(());
@@ -556,7 +604,10 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 if cli.stop {
                     let stopped = addons::stop_webchat_addon().await;
                     if cli.json {
-                        println!("{}", serde_json::json!({ "addon": "webchat", "stopped": stopped }));
+                        println!(
+                            "{}",
+                            serde_json::json!({ "addon": "webchat", "stopped": stopped })
+                        );
                     } else if stopped {
                         println!("Webchat addon stopped.");
                     } else {
@@ -583,27 +634,35 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                     println!("{}", serde_json::to_string_pretty(&st)?);
                 } else {
                     println!("Cobalt 0.1 Addon: webchat");
-                    println!("  Status:       {}", if st.running { "RUNNING" } else { "STOPPED" });
+                    println!(
+                        "  Status:       {}",
+                        if st.running { "RUNNING" } else { "STOPPED" }
+                    );
                     if let Some(pid) = st.pid {
-                        println!("  PID:          {}", pid);
+                        println!("  PID:          {pid}");
                     }
                     println!("  URL:          {}", st.endpoint_url);
                     println!("  LLM Endpoint: {}", st.llm_url);
                     println!("  TTS Model:    {} (voice={})", st.tts_model, st.tts_voice);
                     println!(
                         "  Dependencies: whisper ({})",
-                        if st.whisper_running { "RUNNING" } else if st.whisper_installed { "installed, stopped" } else { "not installed" }
+                        if st.whisper_running {
+                            "RUNNING"
+                        } else if st.whisper_installed {
+                            "installed, stopped"
+                        } else {
+                            "not installed"
+                        }
                     );
                     if let Some(err) = st.last_error {
-                        println!("  Error:        {}", err);
+                        println!("  Error:        {err}");
                     }
                 }
                 return Ok(());
             }
             other => {
                 bail!(
-                    "Unknown addon '{}'. Available addons: whisper, webchat (or '*' / 'all' to manage all).",
-                    other
+                    "Unknown addon '{other}'. Available addons: whisper, webchat (or '*' / 'all' to manage all)."
                 );
             }
         }
@@ -652,8 +711,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 );
             } else {
                 println!(
-                    "Cobalt Server is already running (PID {}, ports {}/8081/8082)",
-                    pid, llm_port
+                    "Cobalt Server is already running (PID {pid}, ports {llm_port}/8081/8082)"
                 );
             }
             return Ok(());
@@ -688,17 +746,14 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
             }
             if !is_pid_alive(child_pid) {
                 bail!(
-                    "Headless server failed to start (process exited before listening on port {})",
-                    llm_port
+                    "Headless server failed to start (process exited before listening on port {llm_port})"
                 );
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
         if !ready {
             bail!(
-                "Headless server started (PID {}) but port {} did not open within 5s",
-                child_pid,
-                llm_port
+                "Headless server started (PID {child_pid}) but port {llm_port} did not open within 5s"
             );
         }
 
@@ -714,10 +769,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 })
             );
         } else {
-            println!(
-                "Cobalt Server headless daemon is Live (ports {}/8081/8082)",
-                llm_port
-            );
+            println!("Cobalt Server headless daemon is Live (ports {llm_port}/8081/8082)");
         }
         return Ok(());
     }
@@ -761,7 +813,9 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 break;
             }
             if !is_pid_alive(child_pid) {
-                bail!("WebApp failed to start (process exited before listening on port {})", WEBAPP_PORT);
+                bail!(
+                    "WebApp failed to start (process exited before listening on port {WEBAPP_PORT})"
+                );
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
@@ -778,7 +832,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
         let initial_session = load_session_snapshot();
         let supervisor = Arc::new(EngineSupervisor::new(cfg.engine));
         let state = Arc::new(AppState::new(cfg, supervisor));
-        spawn_category_http_servers(state.clone(), host, llm_port);
+        spawn_category_http_servers(&state, &host, llm_port);
         let res = webapp::run_webapp_server(state, initial_session, WEBAPP_PORT).await;
         remove_webapp_pid();
         return res;
@@ -792,7 +846,11 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 .filter(|e| e.installed)
                 .collect();
             for e in installed {
-                let active = if e.kind == cfg.engine { " (default)" } else { "" };
+                let active = if e.kind == cfg.engine {
+                    " (default)"
+                } else {
+                    ""
+                };
                 println!(
                     "  [INSTALLED] {:<44} {} :{} {} — {}",
                     e.kind.display_name(),
@@ -850,11 +908,12 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 hw.has_avx512,
                 hw.has_neon
             );
-            println!(
-                "  System RAM:  {} MiB ({:.1} GiB)",
-                hw.ram_total_mib,
-                hw.ram_total_mib as f64 / 1024.0
-            );
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "display-only MiB to GiB formatting"
+            )]
+            let ram_gib = hw.ram_total_mib as f64 / 1024.0;
+            println!("  System RAM:  {} MiB ({ram_gib:.1} GiB)", hw.ram_total_mib);
             println!("  GPUs:        {}", hw.gpu_summary_line());
             if !hw.gpu_vendor.is_empty() {
                 println!(
@@ -907,8 +966,13 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
             println!("  Models Dir: {}", cfg.models_dir.display());
             println!("  Bind:       {}:{}", cfg.host, cfg.port);
             match (pid, webapp_up) {
-                (Some(p), true) => println!("  Daemon:     RUNNING (WebApp, PID {}, https://0.0.0.0:{})", p, WEBAPP_PORT),
-                (Some(p), false) => println!("  Daemon:     RUNNING (Headless, PID {}, ports {}/8081/8082)", p, cfg.port),
+                (Some(p), true) => println!(
+                    "  Daemon:     RUNNING (WebApp, PID {p}, https://0.0.0.0:{WEBAPP_PORT})"
+                ),
+                (Some(p), false) => println!(
+                    "  Daemon:     RUNNING (Headless, PID {}, ports {}/8081/8082)",
+                    p, cfg.port
+                ),
                 (None, _) => println!("  Daemon:     OFF"),
             }
             println!(
@@ -955,8 +1019,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                     }
                 } else {
                     bail!(
-                        "Unknown engine '{}'. Expected: pxa, scream, llama, llama-vulkan, llama-rocm, ik_llama, mlx, whisper, higgs, xtts, or audiocpp",
-                        eng_s
+                        "Unknown engine '{eng_s}'. Expected: pxa, scream, llama, llama-vulkan, llama-rocm, ik_llama, mlx, whisper, higgs, xtts, or audiocpp"
                     );
                 }
             }
@@ -991,7 +1054,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
             if let Some(ng) = parsed_ngram {
                 cfg.default_ngram_storage = ng;
             }
-            let _ = cfg.ensure_models_dir();
+            let _unused = cfg.ensure_models_dir();
             let host = cfg.host.clone();
             let port = cli_port.unwrap_or_else(|| {
                 if cfg.engine.is_llm() {
@@ -1066,10 +1129,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                     supervisor.wait_until_healthy_for(target_cat, 120).await?;
                     eprintln!("[cobalt-server] Model '{}' is healthy!", mcfg.id);
                 } else {
-                    eprintln!(
-                        "[cobalt-server] Warning: requested model '{}' not found",
-                        want_model
-                    );
+                    eprintln!("[cobalt-server] Warning: requested model '{want_model}' not found");
                 }
             }
 
@@ -1085,7 +1145,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                     let s = state.clone();
                     let h = host.clone();
                     tokio::spawn(async move {
-                        let _ = run_http_server_for(s, cat, h, p).await;
+                        let _unused = run_http_server_for(s, cat, h, p).await;
                     });
                 }
             }
@@ -1101,7 +1161,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                     supervisor.stop_all().await;
                     res
                 }
-                _ = wait_for_shutdown_signal() => {
+                () = wait_for_shutdown_signal() => {
                     eprintln!("[cobalt-server] Shutting down...");
                     supervisor.stop_all().await;
                     Ok(())
@@ -1117,7 +1177,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 adopt_snapshot_into_supervisor(&supervisor, snap);
             }
             let state = Arc::new(AppState::new(cfg, supervisor));
-            spawn_category_http_servers(state.clone(), host, llm_port);
+            spawn_category_http_servers(&state, &host, llm_port);
             tui::run_tui(state, true).await
         }
         None | Some(Commands::Tui) => {
@@ -1125,7 +1185,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
             // Reload config in case the WebApp modified it
             let mut fresh_cfg = CobaltServerConfig::load().unwrap_or(cfg);
             if let Some(ref h) = cli.host {
-                fresh_cfg.host = h.clone();
+                fresh_cfg.host.clone_from(h);
             }
             if let Some(p) = cli_port {
                 fresh_cfg.port = p;
@@ -1137,30 +1197,30 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 adopt_snapshot_into_supervisor(&supervisor, snap);
             }
             let state = Arc::new(AppState::new(fresh_cfg, supervisor));
-            spawn_category_http_servers(state.clone(), host, llm_port);
+            spawn_category_http_servers(&state, &host, llm_port);
             tui::run_tui_with_session(state, false, handed_off).await
         }
     }
 }
 
 /// Bind LLM (8080), STT (8081), TTS (8082), and Image Generation (8083) listeners concurrently, each pinned to its category slot.
-fn spawn_category_http_servers(state: Arc<AppState>, host: String, llm_port: u16) {
-    let mut bindings = vec![
+fn spawn_category_http_servers(state: &Arc<AppState>, host: &str, llm_port: u16) {
+    let bindings = [
         (llm_port, EngineCategory::Llm),
         (8081, EngineCategory::Stt),
         (8082, EngineCategory::Tts),
         (8083, EngineCategory::Image),
     ];
     let mut seen_ports = Vec::new();
-    for (port, cat) in bindings.drain(..) {
+    for (port, cat) in bindings {
         if seen_ports.contains(&port) {
             continue;
         }
         seen_ports.push(port);
-        let s = state.clone();
-        let h = host.clone();
+        let s = Arc::clone(state);
+        let h = host.to_owned();
         tokio::spawn(async move {
-            let _ = run_http_server_for(s, cat, h, port).await;
+            let _unused = run_http_server_for(s, cat, h, port).await;
         });
     }
 }

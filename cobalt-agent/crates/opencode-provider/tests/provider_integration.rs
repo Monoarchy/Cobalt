@@ -1,3 +1,5 @@
+//! Opencode provider crate.
+
 use opencode_provider::{ChatRequest, Message, ModelInfo, ProviderRegistry};
 
 fn create_test_registry() -> ProviderRegistry {
@@ -125,7 +127,7 @@ fn test_model_info_clone() {
         id: "test-model".to_string(),
         name: "Test Model".to_string(),
         provider: "test".to_string(),
-        context_window: 128000,
+        context_window: 128_000,
         max_output_tokens: 4096,
         supports_vision: true,
         supports_tools: true,

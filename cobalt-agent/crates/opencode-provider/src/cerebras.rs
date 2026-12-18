@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 
 use crate::{
     ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, StreamEvent, StreamResult,
@@ -9,23 +8,23 @@ use crate::{
 const CEREBRAS_API_URL: &str = "https://api.cerebras.ai/v1/chat/completions";
 
 #[derive(Debug)]
+/// Cerebras provider.
 pub struct CerebrasProvider {
-    client: Client,
     api_key: String,
     models: Vec<ModelInfo>,
 }
 
 impl CerebrasProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
             api_key: api_key.into(),
             models: vec![
                 ModelInfo {
                     id: "llama-3.3-70b".to_string(),
                     name: "Llama 3.3 70B (Cerebras)".to_string(),
                     provider: "cerebras".to_string(),
-                    context_window: 128000,
+                    context_window: 128_000,
                     max_output_tokens: 8192,
                     supports_vision: false,
                     supports_tools: true,
@@ -36,7 +35,7 @@ impl CerebrasProvider {
                     id: "llama-3.1-8b".to_string(),
                     name: "Llama 3.1 8B (Cerebras)".to_string(),
                     provider: "cerebras".to_string(),
-                    context_window: 128000,
+                    context_window: 128_000,
                     max_output_tokens: 8192,
                     supports_vision: false,
                     supports_tools: true,
@@ -50,11 +49,11 @@ impl CerebrasProvider {
 
 #[async_trait]
 impl Provider for CerebrasProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "cerebras"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Cerebras"
     }
 
@@ -173,7 +172,7 @@ impl Provider for CerebrasProvider {
                     Err(e) => vec![Err(ProviderError::StreamError(e.to_string()))],
                 }
             })
-            .flat_map(|events| futures::stream::iter(events));
+            .flat_map(futures::stream::iter);
 
         Ok(Box::pin(stream))
     }

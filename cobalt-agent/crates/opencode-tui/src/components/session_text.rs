@@ -7,7 +7,11 @@ use super::markdown::MarkdownRenderer;
 use crate::theme::Theme;
 
 /// Render a text part using markdown rendering
-pub fn render_text_part(text: &str, theme: &Theme, marker_color: Color) -> Vec<Line<'static>> {
+pub(super) fn render_text_part(
+    text: &str,
+    theme: &Theme,
+    marker_color: Color,
+) -> Vec<Line<'static>> {
     let renderer = MarkdownRenderer::new(theme.clone());
     let mut with_marker = Vec::new();
     for (idx, line) in renderer.to_lines(text).into_iter().enumerate() {
@@ -21,7 +25,7 @@ pub fn render_text_part(text: &str, theme: &Theme, marker_color: Color) -> Vec<L
 
 /// Render a reasoning/thinking part with muted styling and a DeepSeek-harness style
 /// rolling viewport window so new lines continuously push the top line out while streaming.
-pub struct ReasoningRender {
+pub(super) struct ReasoningRender {
     pub lines: Vec<Line<'static>>,
     pub collapsible: bool,
 }
@@ -65,7 +69,7 @@ fn wrap_reasoning_text(text: &str, max_width: usize) -> Vec<String> {
     wrapped
 }
 
-pub fn render_reasoning_part(
+pub(super) fn render_reasoning_part(
     text: &str,
     theme: &Theme,
     expanded: bool,
@@ -94,14 +98,14 @@ pub fn render_reasoning_part(
     let mut lines = Vec::new();
     let header = if streaming {
         if hidden_top > 0 {
-            format!("▼ Thinking... (↑ {} lines · live)", hidden_top)
+            format!("▼ Thinking... (↑ {hidden_top} lines · live)")
         } else {
             "▼ Thinking...".to_string()
         }
     } else if has_overflow && !expanded {
-        format!("▼ Thinking (↑ {} earlier lines · click for all)", hidden_top)
+        format!("▼ Thinking (↑ {hidden_top} earlier lines · click for all)")
     } else if has_overflow && expanded {
-        format!("▼ Thinking ({} lines · click for rolling view)", total_lines)
+        format!("▼ Thinking ({total_lines} lines · click for rolling view)")
     } else {
         "Thinking".to_string()
     };

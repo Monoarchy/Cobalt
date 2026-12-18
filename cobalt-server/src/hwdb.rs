@@ -9,20 +9,20 @@ use crate::config::{state_dir, EngineCategory, EngineKind};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
-pub enum HardwareTier {
-    /// NVIDIA Tesla P100 (sm_60) (no Tensor Cores, 2:1 FP16 HBM2).
+pub(crate) enum HardwareTier {
+    /// NVIDIA Tesla P100 (`sm_60`) (no Tensor Cores, 2:1 FP16 HBM2).
     PascalP100,
-    /// NVIDIA Pascal sm_61 (Tesla P40/P4/P6, GTX 10-series, Titan Xp, Quadro P-series).
+    /// NVIDIA Pascal `sm_61` (Tesla P40/P4/P6, GTX 10-series, Titan Xp, Quadro P-series).
     PascalSm61,
-    /// NVIDIA Volta sm_70 (Tesla V100, Quadro GV100, Titan V).
+    /// NVIDIA Volta `sm_70` (Tesla V100, Quadro GV100, Titan V).
     VoltaSm70,
-    /// NVIDIA A100 / H100 / H200 / B100 / L40 datacenter Tensor Core GPUs (sm_80+).
+    /// NVIDIA A100 / H100 / H200 / B100 / L40 datacenter Tensor Core GPUs (`sm_80`+).
     VoltaDataCenter,
-    /// NVIDIA RTX 20/30/40/50-series consumer Tensor Core GPUs (> 8 GB VRAM; sm_75, sm_86, sm_89, sm_120).
+    /// NVIDIA RTX 20/30/40/50-series consumer Tensor Core GPUs (> 8 GB VRAM; `sm_75`, `sm_86`, `sm_89`, `sm_120`).
     RtxTensor,
     /// NVIDIA GPU with <= 8 GB VRAM (e.g. RTX 4060/3070/2070 8GB, GTX 1070/1080 8GB, Quadro P4000).
     NvidiaLowVram,
-    /// Modern AMD (RDNA 3/4, RX 7000/9000, Strix Halo, Instinct) — ROCm primary + Vulkan.
+    /// Modern AMD (RDNA 3/4, RX 7000/9000, Strix Halo, Instinct) — `ROCm` primary + Vulkan.
     AmdRocm,
     /// AMD Polaris (RX 400/500/580), Vega, RDNA 1 (RX 5000), or older discrete AMD — Vulkan.
     AmdVulkan,
@@ -35,14 +35,14 @@ pub enum HardwareTier {
 }
 
 #[derive(Debug, Clone)]
-pub struct CatalogEngineEntry {
+pub(crate) struct CatalogEngineEntry {
     pub kind: EngineKind,
     pub recommended: bool,
     pub reason: &'static str,
     pub size_gb: f32,
 }
 
-fn default_catalog_meta(kind: EngineKind) -> (&'static str, f32) {
+const fn default_catalog_meta(kind: EngineKind) -> (&'static str, f32) {
     match kind {
         EngineKind::Pxa => ("PXA — CUDA / sm_60/sm_61/sm_70 optimized llama-server", 2.0),
         EngineKind::Scream => ("Scream-P100 — Strata split engine (2× Tesla P100)", 0.5),
@@ -55,105 +55,121 @@ fn default_catalog_meta(kind: EngineKind) -> (&'static str, f32) {
         EngineKind::AudioCpp => ("audio.cpp — native C++/GGML TTS/STT/audio (no Python)", 0.4),
         EngineKind::Higgs => ("Boson AI Higgs Audio v2 (3B + 16 voices)", 14.5),
         EngineKind::Xtts => ("Coqui XTTS-v2 multilingual voice cloning", 5.5),
-        EngineKind::ComfyUi => ("ComfyUI — node-based image generation (SD1.5 / SDXL / Flux)", 3.5),
-        EngineKind::Forge => ("Stable Diffusion WebUI Forge — Gradio + /sdapi/v1 image gen", 4.5),
-        EngineKind::SdCpp => ("stable-diffusion.cpp — native C++/GGML image gen (no Python)", 0.3),
+        EngineKind::ComfyUi => (
+            "ComfyUI — node-based image generation (SD1.5 / SDXL / Flux)",
+            3.5,
+        ),
+        EngineKind::Forge => (
+            "Stable Diffusion WebUI Forge — Gradio + /sdapi/v1 image gen",
+            4.5,
+        ),
+        EngineKind::SdCpp => (
+            "stable-diffusion.cpp — native C++/GGML image gen (no Python)",
+            0.3,
+        ),
     }
 }
 
 impl HardwareTier {
-    pub fn as_str(&self) -> &'static str {
+    pub(crate) const fn as_str(self) -> &'static str {
         match self {
-            HardwareTier::PascalP100 => "pascal_p100",
-            HardwareTier::PascalSm61 => "pascal_sm61",
-            HardwareTier::VoltaSm70 => "volta_sm70",
-            HardwareTier::VoltaDataCenter => "volta_datacenter",
-            HardwareTier::RtxTensor => "rtx_tensor",
-            HardwareTier::NvidiaLowVram => "nvidia_low_vram",
-            HardwareTier::AmdRocm => "amd_rocm",
-            HardwareTier::AmdVulkan => "amd_vulkan",
-            HardwareTier::IntelGpu => "intel_gpu",
-            HardwareTier::AppleSilicon => "apple_silicon",
-            HardwareTier::CpuRamBound => "cpu_ram_bound",
+            Self::PascalP100 => "pascal_p100",
+            Self::PascalSm61 => "pascal_sm61",
+            Self::VoltaSm70 => "volta_sm70",
+            Self::VoltaDataCenter => "volta_datacenter",
+            Self::RtxTensor => "rtx_tensor",
+            Self::NvidiaLowVram => "nvidia_low_vram",
+            Self::AmdRocm => "amd_rocm",
+            Self::AmdVulkan => "amd_vulkan",
+            Self::IntelGpu => "intel_gpu",
+            Self::AppleSilicon => "apple_silicon",
+            Self::CpuRamBound => "cpu_ram_bound",
         }
     }
 
-    pub fn from_str(s: &str) -> Self {
+    pub(crate) fn from_str(s: &str) -> Self {
         match s {
-            "pascal_p100" => HardwareTier::PascalP100,
-            "pascal_sm61" => HardwareTier::PascalSm61,
-            "volta_sm70" => HardwareTier::VoltaSm70,
-            "volta_datacenter" => HardwareTier::VoltaDataCenter,
-            "rtx_tensor" => HardwareTier::RtxTensor,
-            "nvidia_low_vram" => HardwareTier::NvidiaLowVram,
-            "amd_rocm" => HardwareTier::AmdRocm,
-            "amd_vulkan" => HardwareTier::AmdVulkan,
-            "intel_gpu" => HardwareTier::IntelGpu,
-            "apple_silicon" => HardwareTier::AppleSilicon,
-            _ => HardwareTier::CpuRamBound,
+            "pascal_p100" => Self::PascalP100,
+            "pascal_sm61" => Self::PascalSm61,
+            "volta_sm70" => Self::VoltaSm70,
+            "volta_datacenter" => Self::VoltaDataCenter,
+            "rtx_tensor" => Self::RtxTensor,
+            "nvidia_low_vram" => Self::NvidiaLowVram,
+            "amd_rocm" => Self::AmdRocm,
+            "amd_vulkan" => Self::AmdVulkan,
+            "intel_gpu" => Self::IntelGpu,
+            "apple_silicon" => Self::AppleSilicon,
+            _ => Self::CpuRamBound,
         }
     }
 
-    pub fn display_name(&self) -> &'static str {
+    pub(crate) const fn display_name(self) -> &'static str {
         match self {
-            HardwareTier::PascalP100 => "NVIDIA Tesla P100 (sm_60 · HBM2 FP16)",
-            HardwareTier::PascalSm61 => "NVIDIA Pascal (sm_61 · P40 / GTX 10 / Titan Xp / Quadro P)",
-            HardwareTier::VoltaSm70 => "NVIDIA Volta (sm_70 · Tesla V100 / Quadro GV100)",
-            HardwareTier::VoltaDataCenter => "NVIDIA Datacenter Tensor Core (A100 / H100 / L40)",
-            HardwareTier::RtxTensor => "NVIDIA RTX 20/30/40/50 Tensor Core",
-            HardwareTier::NvidiaLowVram => "NVIDIA GPU (≤ 8 GB VRAM · CUDA + CPU Hybrid)",
-            HardwareTier::AmdRocm => "AMD Modern GPU (RDNA 3/4 · RX 7000/9000 · Strix Halo)",
-            HardwareTier::AmdVulkan => "AMD GPU (Polaris / Vega / RDNA 1 · Vulkan)",
-            HardwareTier::IntelGpu => "Intel Arc / Data Center GPU (Vulkan)",
-            HardwareTier::AppleSilicon => "Apple Silicon (Unified Memory · MLX)",
-            HardwareTier::CpuRamBound => "CPU / Integrated Graphics (RAM Bound)",
+            Self::PascalP100 => "NVIDIA Tesla P100 (sm_60 · HBM2 FP16)",
+            Self::PascalSm61 => "NVIDIA Pascal (sm_61 · P40 / GTX 10 / Titan Xp / Quadro P)",
+            Self::VoltaSm70 => "NVIDIA Volta (sm_70 · Tesla V100 / Quadro GV100)",
+            Self::VoltaDataCenter => "NVIDIA Datacenter Tensor Core (A100 / H100 / L40)",
+            Self::RtxTensor => "NVIDIA RTX 20/30/40/50 Tensor Core",
+            Self::NvidiaLowVram => "NVIDIA GPU (≤ 8 GB VRAM · CUDA + CPU Hybrid)",
+            Self::AmdRocm => "AMD Modern GPU (RDNA 3/4 · RX 7000/9000 · Strix Halo)",
+            Self::AmdVulkan => "AMD GPU (Polaris / Vega / RDNA 1 · Vulkan)",
+            Self::IntelGpu => "Intel Arc / Data Center GPU (Vulkan)",
+            Self::AppleSilicon => "Apple Silicon (Unified Memory · MLX)",
+            Self::CpuRamBound => "CPU / Integrated Graphics (RAM Bound)",
         }
     }
 
-    pub fn summary_blurb(&self) -> &'static str {
+    pub(crate) const fn summary_blurb(self) -> &'static str {
         match self {
-            HardwareTier::PascalP100 => {
+            Self::PascalP100 => {
                 "No Tensor Cores, fast 2:1 FP16 + HBM2. PXA & Scream-P100 are specifically recommended for Tesla P100s."
             }
-            HardwareTier::PascalSm61 => {
+            Self::PascalSm61 => {
                 "Pascal sm_61 (Tesla P40, GTX 10-series, Titan Xp, Quadro P-series). PXA is recommended."
             }
-            HardwareTier::VoltaSm70 => {
+            Self::VoltaSm70 => {
                 "Volta sm_70 Tensor Cores (Tesla V100, Quadro GV100). PXA is recommended."
             }
-            HardwareTier::VoltaDataCenter => {
+            Self::VoltaDataCenter => {
                 "Datacenter Tensor Cores (sm_80+). llama.cpp CUDA excels on A100/H100/L40."
             }
-            HardwareTier::RtxTensor => {
+            Self::RtxTensor => {
                 "Modern RTX Tensor Cores (sm_75+, >8 GB VRAM). Full GPU offload via llama.cpp CUDA or PXA."
             }
-            HardwareTier::NvidiaLowVram => {
+            Self::NvidiaLowVram => {
                 "NVIDIA GPU with ≤8 GB VRAM. ik_llama.cpp (CUDA + CPU) is recommended for hybrid GPU/CPU offload."
             }
-            HardwareTier::AmdRocm => {
+            Self::AmdRocm => {
                 "Modern AMD (RDNA 3/4, RX 7000/9000, Strix Halo). llama.cpp (ROCm) is default; Vulkan is also recommended."
             }
-            HardwareTier::AmdVulkan => {
+            Self::AmdVulkan => {
                 "AMD Polaris (RX 580), Vega, or RDNA 1. llama.cpp-vulkan is recommended."
             }
-            HardwareTier::IntelGpu => {
+            Self::IntelGpu => {
                 "Intel Arc discrete GPU. llama.cpp-vulkan is recommended."
             }
-            HardwareTier::AppleSilicon => {
+            Self::AppleSilicon => {
                 "Apple Silicon unified memory. Apple MLX is recommended."
             }
-            HardwareTier::CpuRamBound => {
+            Self::CpuRamBound => {
                 "CPU-only or integrated graphics. ik_llama.cpp is recommended for fast CPU inference."
             }
         }
     }
 
     /// Ordered recommended engines for a given category on this hardware tier.
-    pub fn recommended_engines(&self, category: EngineCategory) -> Vec<(EngineKind, &'static str, f32)> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "Cohesive hardware-tier to recommended-engine lookup table"
+    )]
+    pub(crate) fn recommended_engines(
+        self,
+        category: EngineCategory,
+    ) -> Vec<(EngineKind, &'static str, f32)> {
         // Tuple: (EngineKind, recommendation reason, estimated installed size in GB)
         match category {
             EngineCategory::Llm => match self {
-                HardwareTier::PascalP100 => vec![
+                Self::PascalP100 => vec![
                     (
                         EngineKind::Pxa,
                         "Recommended — native sm_60 FP16 kernels, MTP & Flash-Next",
@@ -166,7 +182,7 @@ impl HardwareTier {
                     ),
                     (EngineKind::Llama, "Standard llama.cpp (CUDA / CPU)", 0.3),
                 ],
-                HardwareTier::PascalSm61 => vec![
+                Self::PascalSm61 => vec![
                     (
                         EngineKind::Pxa,
                         "Recommended — optimized for Pascal sm_61 (P40 / GTX 10 / Titan Xp / Quadro P)",
@@ -174,7 +190,7 @@ impl HardwareTier {
                     ),
                     (EngineKind::Llama, "Standard llama.cpp (CUDA / CPU)", 0.3),
                 ],
-                HardwareTier::VoltaSm70 => vec![
+                Self::VoltaSm70 => vec![
                     (
                         EngineKind::Pxa,
                         "Recommended — optimized for Volta sm_70 (Tesla V100 / Quadro GV100)",
@@ -182,7 +198,7 @@ impl HardwareTier {
                     ),
                     (EngineKind::Llama, "Standard llama.cpp (CUDA / CPU)", 0.3),
                 ],
-                HardwareTier::VoltaDataCenter => vec![
+                Self::VoltaDataCenter => vec![
                     (
                         EngineKind::Llama,
                         "Recommended for A100/H100+ (llama.cpp CUDA)",
@@ -190,7 +206,7 @@ impl HardwareTier {
                     ),
                     (EngineKind::Pxa, "PXA (CUDA)", 2.0),
                 ],
-                HardwareTier::RtxTensor => vec![
+                Self::RtxTensor => vec![
                     (
                         EngineKind::Llama,
                         "Recommended — llama.cpp CUDA with Tensor Cores",
@@ -198,7 +214,7 @@ impl HardwareTier {
                     ),
                     (EngineKind::Pxa, "PXA (supports RTX 30/40 sm_86/sm_89)", 2.0),
                 ],
-                HardwareTier::NvidiaLowVram => vec![
+                Self::NvidiaLowVram => vec![
                     (
                         EngineKind::IkLlama,
                         "Recommended — ik_llama.cpp (CUDA + CPU hybrid offload for ≤8 GB VRAM)",
@@ -206,7 +222,7 @@ impl HardwareTier {
                     ),
                     (EngineKind::Llama, "Standard llama.cpp (CUDA / CPU)", 0.3),
                 ],
-                HardwareTier::AmdRocm => vec![
+                Self::AmdRocm => vec![
                     (
                         EngineKind::LlamaRocm,
                         "Recommended — llama.cpp with ROCm/HIP (default for RDNA 3/4 & Strix Halo)",
@@ -218,22 +234,22 @@ impl HardwareTier {
                         0.3,
                     ),
                 ],
-                HardwareTier::AmdVulkan => vec![(
+                Self::AmdVulkan => vec![(
                     EngineKind::LlamaVulkan,
                     "Recommended — llama.cpp-vulkan (best for Polaris / Vega / RDNA 1)",
                     0.3,
                 )],
-                HardwareTier::IntelGpu => vec![(
+                Self::IntelGpu => vec![(
                     EngineKind::LlamaVulkan,
                     "Recommended — llama.cpp-vulkan (Intel Arc)",
                     0.3,
                 )],
-                HardwareTier::AppleSilicon => vec![(
+                Self::AppleSilicon => vec![(
                     EngineKind::Mlx,
                     "Recommended — Apple MLX (native Metal)",
                     0.6,
                 )],
-                HardwareTier::CpuRamBound => vec![(
+                Self::CpuRamBound => vec![(
                     EngineKind::IkLlama,
                     "Recommended — ik_llama.cpp (CPU / integrated graphics)",
                     0.3,
@@ -265,7 +281,7 @@ impl HardwareTier {
                 (EngineKind::Xtts, "Coqui XTTS-v2 multilingual voice cloning", 5.5),
             ],
             EngineCategory::Image => match self {
-                HardwareTier::CpuRamBound => vec![
+                Self::CpuRamBound => vec![
                     (
                         EngineKind::SdCpp,
                         "Recommended — stable-diffusion.cpp (native C++/GGML, CPU/Vulkan, no Python)",
@@ -304,7 +320,7 @@ impl HardwareTier {
     }
 
     /// Full list of supported engines for `category`, with hardware-recommended entries first.
-    pub fn catalog_engines(&self, category: EngineCategory) -> Vec<CatalogEngineEntry> {
+    pub(crate) fn catalog_engines(self, category: EngineCategory) -> Vec<CatalogEngineEntry> {
         let mut out = Vec::new();
         for (kind, reason, size_gb) in self.recommended_engines(category) {
             out.push(CatalogEngineEntry {
@@ -334,7 +350,11 @@ impl HardwareTier {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct HardwareProfile {
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "Independent hardware capability flags serialized directly in HardwareProfile"
+)]
+pub(crate) struct HardwareProfile {
     pub os: String,
     pub arch: String,
     pub cpu_model: String,
@@ -358,15 +378,15 @@ pub struct HardwareProfile {
 }
 
 impl HardwareProfile {
-    /// Human-readable one-line GPU summary shared by CLI, TUI, and WebApp.
-    pub fn gpu_summary_line(&self) -> String {
+    /// Human-readable one-line GPU summary shared by CLI, TUI, and `WebApp`.
+    pub(crate) fn gpu_summary_line(&self) -> String {
         if self.gpu_names.is_empty() {
             return format!(
                 "None detected (Vulkan: {})",
                 if self.has_vulkan { "yes" } else { "no" }
             );
         }
-        let first = self.gpu_names.first().map(|s| s.as_str()).unwrap_or("GPU");
+        let first = self.gpu_names.first().map_or("GPU", String::as_str);
         let label = if self.gpu_names.iter().all(|n| n == first) {
             format!("{}× {}", self.gpu_count, first)
         } else {
@@ -374,7 +394,12 @@ impl HardwareProfile {
         };
         let mut meta = Vec::new();
         if self.total_vram_mib > 0 {
-            meta.push(format!("{:.1} GiB total", self.total_vram_mib as f64 / 1024.0));
+            #[expect(
+                clippy::cast_precision_loss,
+                reason = "Display-only GiB formatting; VRAM in MiB is well within f64 exact integer range"
+            )]
+            let total_gib = self.total_vram_mib as f64 / 1024.0;
+            meta.push(format!("{total_gib:.1} GiB total"));
         } else {
             meta.push("VRAM unknown".to_string());
         }
@@ -387,10 +412,10 @@ impl HardwareProfile {
         format!("{} ({})", label, meta.join(", "))
     }
 
-    /// True for NVIDIA Pascal (sm_60 P100, sm_61 P40/GTX 10/Titan Xp/Quadro P)
-    /// and Volta (sm_70 V100/GV100/Titan V) GPUs, including <= 8 GiB Pascal cards
+    /// True for NVIDIA Pascal (`sm_60` P100, `sm_61` P40/GTX 10/Titan Xp/Quadro P)
+    /// and Volta (`sm_70` V100/GV100/Titan V) GPUs, including <= 8 GiB Pascal cards
     /// bucketed under `NvidiaLowVram`.
-    pub fn is_pascal_or_volta(&self) -> bool {
+    pub(crate) fn is_pascal_or_volta(&self) -> bool {
         if matches!(
             self.tier,
             HardwareTier::PascalP100 | HardwareTier::PascalSm61 | HardwareTier::VoltaSm70
@@ -401,11 +426,14 @@ impl HardwareProfile {
         self.gpu_vendor.eq_ignore_ascii_case("nvidia") && (cap.starts_with("6.") || cap == "7.0")
     }
 
-    /// True for Pascal/Volta GPUs with fast native FP16 (P100 sm_60 2:1 FP16 and
-    /// V100 sm_70 Tensor Core FP16). False for Pascal sm_61 (P40 / GTX 10-series),
+    /// True for Pascal/Volta GPUs with fast native FP16 (P100 `sm_60` 2:1 FP16 and
+    /// V100 `sm_70` Tensor Core FP16). False for Pascal `sm_61` (P40 / GTX 10-series),
     /// which has 1:64 FP16 throughput and should keep native `q8_0`/`f32` weights.
-    pub fn has_fast_fp16_pascal_volta(&self) -> bool {
-        if matches!(self.tier, HardwareTier::PascalP100 | HardwareTier::VoltaSm70) {
+    pub(crate) fn has_fast_fp16_pascal_volta(&self) -> bool {
+        if matches!(
+            self.tier,
+            HardwareTier::PascalP100 | HardwareTier::VoltaSm70
+        ) {
             return true;
         }
         let cap = self.max_compute_cap.trim();
@@ -413,7 +441,7 @@ impl HardwareProfile {
     }
 
     /// Preferred `audio.cpp --backend` value for this host's detected hardware.
-    pub fn audiocpp_backend(&self) -> &'static str {
+    pub(crate) fn audiocpp_backend(&self) -> &'static str {
         if self.os == "macos" {
             // audio.cpp supports Metal on Apple Silicon (arm64) and CPU on Intel Macs (x86_64).
             return if self.arch == "aarch64" || self.tier == HardwareTier::AppleSilicon {
@@ -448,29 +476,32 @@ impl HardwareProfile {
             }
         }
     }
-
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AudioCppTuning {
+pub(crate) struct AudioCppTuning {
     pub backend: String,
     pub threads: u32,
     pub session_options: Vec<(String, String)>,
     pub note: Option<String>,
 }
 
-/// Hardware-aware `audio.cpp` launch defaults tuned for NVIDIA Pascal (sm_60/sm_61)
-/// and Volta (sm_70) GPUs based on the 17-task Tesla P100 benchmark sweep (2026-12-18).
+/// Hardware-aware `audio.cpp` launch defaults tuned for NVIDIA Pascal (`sm_60/sm_61`)
+/// and Volta (`sm_70`) GPUs based on the 17-task Tesla P100 benchmark sweep (2026-12-18).
 ///
 /// Key rules when `hw.is_pascal_or_volta()` is true:
-/// - Leave `GGML_CUDA_GRAPHS_PRE_AMPERE` unset (1-3% slower on sm_60 even on warm runs).
+/// - Leave `GGML_CUDA_GRAPHS_PRE_AMPERE` unset (1-3% slower on `sm_60` even on warm runs).
 /// - Run tiny models on CPU (`micro_wake_word` -> 1 thread; `firered_vad`/`ced`/`smart_turn` -> physical cores).
 /// - Use physical-core `--threads` on CUDA for hybrid CPU/GPU models (`sortformer`, `htdemucs`, `dettato`).
 /// - Enable prefixed `omnivoice.perf_mode=flash_attention` (unprefixed is silently ignored),
-///   plus `omnivoice.weight_type=f16` only on fast-FP16 cards (P100 sm_60 / V100 sm_70, not sm_61).
+///   plus `omnivoice.weight_type=f16` only on fast-FP16 cards (P100 `sm_60` / V100 `sm_70`, not `sm_61`).
 /// - Set `graph_capacity_mode=grow` for `sortformer` so clips longer than the default fixed window succeed,
 ///   and never force `weight_type=f16` on `sortformer` (aborts/segfaults).
-pub fn recommended_audiocpp_tuning(
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive Pascal/Volta audio.cpp per-model tuning decision table"
+)]
+pub(crate) fn recommended_audiocpp_tuning(
     hw: &HardwareProfile,
     model_hint: &str,
     default_threads: u32,
@@ -495,7 +526,10 @@ pub fn recommended_audiocpp_tuning(
     let fast_fp16 = hw.has_fast_fp16_pascal_volta();
 
     // 1. Tiny models: faster on CPU than launching tiny kernels on Pascal/Volta (also saves VRAM).
-    if lower.contains("micro_wake_word") || lower.contains("micro-wake-word") || lower.contains("microwakeword") {
+    if lower.contains("micro_wake_word")
+        || lower.contains("micro-wake-word")
+        || lower.contains("microwakeword")
+    {
         return AudioCppTuning {
             backend: "cpu".into(),
             threads: 1,
@@ -512,7 +546,9 @@ pub fn recommended_audiocpp_tuning(
         || lower.contains("ced_")
         || lower.contains("ced-")
         || lower == "ced"
-        || lower.split(|c: char| !c.is_ascii_alphanumeric()).any(|tok| tok == "ced")
+        || lower
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(|tok| tok == "ced")
     {
         return AudioCppTuning {
             backend: "cpu".into(),
@@ -598,23 +634,26 @@ pub fn recommended_audiocpp_tuning(
 }
 
 #[derive(Debug, Clone)]
-pub struct ModelHwDefaults {
+pub(crate) struct ModelHwDefaults {
     pub single_gpu: bool,
     pub cpu_only: bool,
     pub gpu_layers: Option<String>,
     pub extra_args: Vec<String>,
+    #[expect(
+        dead_code,
+        reason = "retained for diagnostic Debug output and DB schema parity"
+    )]
     pub note: String,
 }
 
-pub fn hw_db_path() -> PathBuf {
+pub(crate) fn hw_db_path() -> PathBuf {
     state_dir().join("hardware_profiles.db")
 }
 
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
 }
 
 fn open_hw_db() -> Result<Connection> {
@@ -663,11 +702,11 @@ fn open_hw_db() -> Result<Connection> {
         ",
     )?;
     // Safe additive migration for existing SQLite databases created before multi-vendor GPU detection.
-    let _ = conn.execute(
+    let _unused = conn.execute(
         "ALTER TABLE hardware_profile ADD COLUMN gpu_vendor TEXT NOT NULL DEFAULT ''",
         [],
     );
-    let _ = conn.execute(
+    let _unused = conn.execute(
         "ALTER TABLE hardware_profile ADD COLUMN gpu_detect_source TEXT NOT NULL DEFAULT ''",
         [],
     );
@@ -680,7 +719,7 @@ fn migrate_model_hw_rules(conn: &Connection) -> Result<()> {
     let mut stmt = conn.prepare("PRAGMA table_info(model_hw_rules)")?;
     let cols: Vec<String> = stmt
         .query_map([], |r| r.get::<_, String>(1))?
-        .filter_map(|r| r.ok())
+        .filter_map(std::result::Result::ok)
         .collect();
     drop(stmt);
     if cols.iter().any(|c| c == "engine") {
@@ -711,6 +750,10 @@ fn migrate_model_hw_rules(conn: &Connection) -> Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Static table of benchmarked hardware tuning rules seeded into SQLite"
+)]
 fn seed_hw_rules(conn: &Connection) -> Result<()> {
     let now = now_unix();
     // (model_pattern, tier, engine, single_gpu, cpu_only, gpu_layers, extra_args, note)
@@ -949,8 +992,15 @@ fn seed_hw_rules(conn: &Connection) -> Result<()> {
 }
 
 /// Save or update a per-(model_pattern, tier, engine) optimized launch configuration in SQLite.
-#[allow(dead_code)]
-pub fn save_model_hw_rule(
+#[expect(
+    dead_code,
+    reason = "Retained as the SQLite persistence helper for custom model_hw_rules"
+)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "Maps 1-to-1 to the model_hw_rules SQLite table columns"
+)]
+pub(crate) fn save_model_hw_rule(
     model_pattern: &str,
     tier: &str,
     engine: &str,
@@ -969,8 +1019,8 @@ pub fn save_model_hw_rule(
             model_pattern.to_ascii_lowercase(),
             tier,
             engine,
-            single_gpu as i64,
-            cpu_only as i64,
+            i64::from(single_gpu),
+            i64::from(cpu_only),
             gpu_layers,
             extra_args,
             note,
@@ -981,10 +1031,14 @@ pub fn save_model_hw_rule(
 }
 
 /// Return the number of stored model × hardware-tier × engine tuning rules in SQLite.
-pub fn count_model_hw_rules() -> usize {
+pub(crate) fn count_model_hw_rules() -> usize {
     let Ok(conn) = open_hw_db() else { return 0 };
-    conn.query_row("SELECT COUNT(*) FROM model_hw_rules", [], |r| r.get::<_, i64>(0))
-        .unwrap_or(0) as usize
+    conn.query_row("SELECT COUNT(*) FROM model_hw_rules", [], |r| {
+        r.get::<_, i64>(0)
+    })
+    .ok()
+    .and_then(|n| usize::try_from(n).ok())
+    .unwrap_or(0)
 }
 
 fn lookup_model_hw_rule(
@@ -1005,7 +1059,7 @@ fn lookup_model_hw_rule(
     let norm_id: String = model_id
         .chars()
         .filter(|c| !matches!(c, '-' | '_' | ' ' | '.'))
-        .flat_map(|c| c.to_lowercase())
+        .flat_map(char::to_lowercase)
         .collect();
     let lower_id = model_id.to_ascii_lowercase();
     let mut best: Option<((u8, u8, usize), ModelHwDefaults)> = None;
@@ -1029,7 +1083,7 @@ fn lookup_model_hw_rule(
         let pat_norm: String = pat
             .chars()
             .filter(|c| !matches!(c, '-' | '_' | ' ' | '.'))
-            .flat_map(|c| c.to_lowercase())
+            .flat_map(char::to_lowercase)
             .collect();
         if pat_lower != "*" && !lower_id.contains(&pat_lower) && !norm_id.contains(&pat_norm) {
             continue;
@@ -1038,7 +1092,10 @@ fn lookup_model_hw_rule(
         let eng_exact = u8::from(r_eng == eng_s);
         let pat_len = if pat_lower == "*" { 0 } else { pat_lower.len() };
         let score = (tier_exact, eng_exact, pat_len);
-        let extra_args: Vec<String> = args_str.split_whitespace().map(|s| s.to_string()).collect();
+        let extra_args: Vec<String> = args_str
+            .split_whitespace()
+            .map(ToString::to_string)
+            .collect();
         let candidate = ModelHwDefaults {
             single_gpu,
             cpu_only,
@@ -1046,7 +1103,7 @@ fn lookup_model_hw_rule(
             extra_args,
             note,
         };
-        if best.as_ref().map(|(s, _)| score > *s).unwrap_or(true) {
+        if best.as_ref().is_none_or(|(s, _)| score > *s) {
             best = Some((score, candidate));
         }
     }
@@ -1054,14 +1111,14 @@ fn lookup_model_hw_rule(
 }
 
 /// Fast read of the cached hardware profile from SQLite (or scan + persist on first run).
-pub fn load_or_scan_hardware() -> HardwareProfile {
+pub(crate) fn load_or_scan_hardware() -> HardwareProfile {
     if let Some(cached) = get_cached_hardware() {
         return cached;
     }
     scan_and_save_hardware()
 }
 
-pub fn get_cached_hardware() -> Option<HardwareProfile> {
+pub(crate) fn get_cached_hardware() -> Option<HardwareProfile> {
     let conn = open_hw_db().ok()?;
     let mut stmt = conn
         .prepare(
@@ -1077,25 +1134,25 @@ pub fn get_cached_hardware() -> Option<HardwareProfile> {
         let gpu_names: Vec<String> = if names_str.trim().is_empty() {
             Vec::new()
         } else {
-            names_str.split('|').map(|s| s.to_string()).collect()
+            names_str.split('|').map(ToString::to_string).collect()
         };
         let tier_str: String = row.get(15)?;
         Ok(HardwareProfile {
             os: row.get(0)?,
             arch: row.get(1)?,
             cpu_model: row.get(2)?,
-            physical_cores: row.get::<_, i64>(3)? as u32,
-            logical_cores: row.get::<_, i64>(4)? as u32,
+            physical_cores: u32::try_from(row.get::<_, i64>(3)?).unwrap_or(0),
+            logical_cores: u32::try_from(row.get::<_, i64>(4)?).unwrap_or(0),
             has_avx2: row.get::<_, i64>(5)? != 0,
             has_avx512: row.get::<_, i64>(6)? != 0,
             has_neon: row.get::<_, i64>(7)? != 0,
-            ram_total_mib: row.get::<_, i64>(8)? as u64,
-            gpu_count: row.get::<_, i64>(9)? as u32,
+            ram_total_mib: u64::try_from(row.get::<_, i64>(8)?).unwrap_or(0),
+            gpu_count: u32::try_from(row.get::<_, i64>(9)?).unwrap_or(0),
             gpu_names,
             gpu_vendor: row.get::<_, String>(16).unwrap_or_default(),
             gpu_detect_source: row.get::<_, String>(17).unwrap_or_default(),
-            total_vram_mib: row.get::<_, i64>(11)? as u64,
-            max_single_gpu_vram_mib: row.get::<_, i64>(12)? as u64,
+            total_vram_mib: u64::try_from(row.get::<_, i64>(11)?).unwrap_or(0),
+            max_single_gpu_vram_mib: u64::try_from(row.get::<_, i64>(12)?).unwrap_or(0),
             max_compute_cap: row.get(13)?,
             has_vulkan: row.get::<_, i64>(14)? != 0,
             tier: HardwareTier::from_str(&tier_str),
@@ -1104,10 +1161,10 @@ pub fn get_cached_hardware() -> Option<HardwareProfile> {
     .ok()
 }
 
-pub fn scan_and_save_hardware() -> HardwareProfile {
+pub(crate) fn scan_and_save_hardware() -> HardwareProfile {
     let hw = scan_hardware();
     if let Ok(conn) = open_hw_db() {
-        let _ = conn.execute(
+        let _unused = conn.execute(
             "INSERT OR REPLACE INTO hardware_profile
              (id, os, arch, cpu_model, physical_cores, logical_cores,
               has_avx2, has_avx512, has_neon, ram_total_mib,
@@ -1119,20 +1176,20 @@ pub fn scan_and_save_hardware() -> HardwareProfile {
                 hw.os,
                 hw.arch,
                 hw.cpu_model,
-                hw.physical_cores as i64,
-                hw.logical_cores as i64,
-                hw.has_avx2 as i64,
-                hw.has_avx512 as i64,
-                hw.has_neon as i64,
-                hw.ram_total_mib as i64,
-                hw.gpu_count as i64,
+                i64::from(hw.physical_cores),
+                i64::from(hw.logical_cores),
+                i64::from(hw.has_avx2),
+                i64::from(hw.has_avx512),
+                i64::from(hw.has_neon),
+                i64::try_from(hw.ram_total_mib).unwrap_or(i64::MAX),
+                i64::from(hw.gpu_count),
                 hw.gpu_names.join("|"),
                 hw.gpu_vendor,
                 hw.gpu_detect_source,
-                hw.total_vram_mib as i64,
-                hw.max_single_gpu_vram_mib as i64,
+                i64::try_from(hw.total_vram_mib).unwrap_or(i64::MAX),
+                i64::try_from(hw.max_single_gpu_vram_mib).unwrap_or(i64::MAX),
                 hw.max_compute_cap,
-                hw.has_vulkan as i64,
+                i64::from(hw.has_vulkan),
                 hw.tier.as_str(),
                 now_unix(),
             ],
@@ -1141,12 +1198,11 @@ pub fn scan_and_save_hardware() -> HardwareProfile {
     hw
 }
 
-pub fn scan_hardware() -> HardwareProfile {
+pub(crate) fn scan_hardware() -> HardwareProfile {
     let os = std::env::consts::OS.to_string();
     let arch = std::env::consts::ARCH.to_string();
     let logical_cores = std::thread::available_parallelism()
-        .map(|n| n.get() as u32)
-        .unwrap_or(4);
+        .map_or(4, |n| u32::try_from(n.get()).unwrap_or(u32::MAX));
 
     let (cpu_model, physical_cores, has_avx2, has_avx512, has_neon, ram_total_mib) =
         if os == "macos" {
@@ -1160,8 +1216,7 @@ pub fn scan_hardware() -> HardwareProfile {
     let has_vulkan = Command::new("vulkaninfo")
         .arg("--summary")
         .output()
-        .map(|o| o.status.success())
-        .unwrap_or(false);
+        .is_ok_and(|o| o.status.success());
 
     let tier = classify_tier(
         &os,
@@ -1182,7 +1237,7 @@ pub fn scan_hardware() -> HardwareProfile {
         has_avx512,
         has_neon,
         ram_total_mib,
-        gpu_count: gpu_scan.names.len() as u32,
+        gpu_count: u32::try_from(gpu_scan.names.len()).unwrap_or(u32::MAX),
         gpu_names: gpu_scan.names,
         gpu_vendor: gpu_scan.vendor,
         gpu_detect_source: gpu_scan.source,
@@ -1273,7 +1328,10 @@ fn contains_gpu_token(haystack_upper: &str, token_upper: &str) -> bool {
         return false;
     }
     let mut start = 0;
-    while let Some(pos) = haystack_upper[start..].find(token_upper) {
+    while let Some(pos) = haystack_upper
+        .get(start..)
+        .and_then(|s| s.find(token_upper))
+    {
         let abs = start + pos;
         let before_ok = abs == 0 || !bytes[abs - 1].is_ascii_alphanumeric();
         let after = abs + tbytes.len();
@@ -1281,14 +1339,17 @@ fn contains_gpu_token(haystack_upper: &str, token_upper: &str) -> bool {
         if before_ok && after_ok {
             return true;
         }
-        start = abs + 1;
+        let step = haystack_upper
+            .get(abs..)
+            .and_then(|s| s.chars().next())
+            .map_or(1, char::len_utf8);
+        start = abs + step;
     }
     false
 }
 
 fn is_pascal_p100_name(upper: &str) -> bool {
-    contains_gpu_token(upper, "P100")
-        || upper.contains("GP100")
+    contains_gpu_token(upper, "P100") || upper.contains("GP100")
 }
 
 fn is_volta_sm70_name(upper: &str) -> bool {
@@ -1326,13 +1387,22 @@ fn infer_compute_cap_from_name(upper: &str) -> Option<(&'static str, f32)> {
         Some(("6.1", 6.1))
     } else if is_volta_sm70_name(upper) {
         Some(("7.0", 7.0))
-    } else if contains_gpu_token(upper, "T4") || upper.contains("RTX 20") || upper.contains("GTX 16") {
+    } else if contains_gpu_token(upper, "T4")
+        || upper.contains("RTX 20")
+        || upper.contains("GTX 16")
+    {
         Some(("7.5", 7.5))
     } else if contains_gpu_token(upper, "A100") {
         Some(("8.0", 8.0))
-    } else if upper.contains("RTX 30") || contains_gpu_token(upper, "A10") || contains_gpu_token(upper, "A40") {
+    } else if upper.contains("RTX 30")
+        || contains_gpu_token(upper, "A10")
+        || contains_gpu_token(upper, "A40")
+    {
         Some(("8.6", 8.6))
-    } else if upper.contains("RTX 40") || contains_gpu_token(upper, "L40") || contains_gpu_token(upper, "L4") {
+    } else if upper.contains("RTX 40")
+        || contains_gpu_token(upper, "L40")
+        || contains_gpu_token(upper, "L4")
+    {
         Some(("8.9", 8.9))
     } else if contains_gpu_token(upper, "H100") || contains_gpu_token(upper, "H200") {
         Some(("9.0", 9.0))
@@ -1443,7 +1513,7 @@ pub(crate) fn classify_tier(
     }
 
     // 3. NVIDIA GPUs with <= 8 GB VRAM (4–8 GB) -> ik_llama.cpp (CUDA + CPU hybrid)
-    if is_nvidia && max_single_vram_mib >= 4096 && max_single_vram_mib <= 8500 {
+    if is_nvidia && (4096..=8500).contains(&max_single_vram_mib) {
         return HardwareTier::NvidiaLowVram;
     }
 
@@ -1470,10 +1540,7 @@ pub(crate) fn classify_tier(
         || contains_gpu_token(&joined, "A40")
         || contains_gpu_token(&joined, "A10")
         || contains_gpu_token(&joined, "T4");
-    if is_datacenter_name
-        || (max_cc_num - 8.0).abs() < 0.05
-        || (max_cc_num >= 9.0 && max_cc_num < 12.0)
-    {
+    if is_datacenter_name || (max_cc_num - 8.0).abs() < 0.05 || (9.0..12.0).contains(&max_cc_num) {
         return HardwareTier::VoltaDataCenter;
     }
 
@@ -1537,7 +1604,7 @@ fn scan_nvidia_gpus() -> GpuScanResult {
     };
 
     for line in text.lines() {
-        let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+        let parts: Vec<&str> = line.split(',').map(str::trim).collect();
         if parts.len() >= 3 {
             res.names.push(parts[0].to_string());
             let vram = parts[1].parse::<u64>().unwrap_or(0);
@@ -1580,14 +1647,14 @@ fn scan_amd_gpus() -> GpuScanResult {
                         if let Some(gfx) = item
                             .pointer("/asic/target_graphics_version")
                             .and_then(|v| v.as_str())
-                            .map(|s| s.trim())
+                            .map(str::trim)
                             .filter(|s| !s.is_empty() && !name.contains(s))
                         {
-                            name = format!("{} ({})", name, gfx);
+                            name = format!("{name} ({gfx})");
                         }
                         let vram_val = item
                             .pointer("/vram/size/value")
-                            .and_then(|v| v.as_u64())
+                            .and_then(serde_json::Value::as_u64)
                             .unwrap_or(0);
                         let vram_unit = item
                             .pointer("/vram/size/unit")
@@ -1627,7 +1694,9 @@ fn scan_amd_gpus() -> GpuScanResult {
                     if !key.to_ascii_lowercase().starts_with("card") {
                         continue;
                     }
-                    let Some(obj) = item.as_object() else { continue };
+                    let Some(obj) = item.as_object() else {
+                        continue;
+                    };
                     let name = obj
                         .get("Card Series")
                         .or_else(|| obj.get("Card Model"))
@@ -1823,9 +1892,9 @@ fn scan_lspci_gpus() -> GpuScanResult {
         // Best-effort VRAM from sysfs (AMD `mem_info_vram_total`, Intel `lmem_total_bytes`).
         let mut vram_mib = 0u64;
         if !slot.is_empty() {
-            let pci_dir = format!("/sys/bus/pci/devices/0000:{}", slot);
+            let pci_dir = format!("/sys/bus/pci/devices/0000:{slot}");
             for file in ["mem_info_vram_total", "lmem_total_bytes"] {
-                if let Ok(s) = std::fs::read_to_string(format!("{}/{}", pci_dir, file)) {
+                if let Ok(s) = std::fs::read_to_string(format!("{pci_dir}/{file}")) {
                     if let Ok(bytes) = s.trim().parse::<u64>() {
                         vram_mib = bytes / (1024 * 1024);
                         break;
@@ -1893,7 +1962,7 @@ fn scan_linux_cpu_ram(logical: u32) -> (String, u32, bool, bool, bool, u64) {
     let physical = if core_ids.is_empty() {
         (logical / 2).max(1)
     } else {
-        core_ids.len() as u32
+        u32::try_from(core_ids.len()).unwrap_or(u32::MAX)
     };
 
     let mut ram_total_mib = 0u64;
@@ -1910,7 +1979,14 @@ fn scan_linux_cpu_ram(logical: u32) -> (String, u32, bool, bool, bool, u64) {
             }
         }
     }
-    (cpu_model, physical, has_avx2, has_avx512, has_neon, ram_total_mib)
+    (
+        cpu_model,
+        physical,
+        has_avx2,
+        has_avx512,
+        has_neon,
+        ram_total_mib,
+    )
 }
 
 fn scan_macos_cpu_ram(logical: u32) -> (String, u32, bool, bool, bool, u64) {
@@ -1925,21 +2001,38 @@ fn scan_macos_cpu_ram(logical: u32) -> (String, u32, bool, bool, bool, u64) {
         .args(["-n", "hw.physicalcpu"])
         .output()
         .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u32>().ok())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u32>()
+                .ok()
+        })
         .unwrap_or(logical);
     let mem_bytes = Command::new("sysctl")
         .args(["-n", "hw.memsize"])
         .output()
         .ok()
-        .and_then(|o| String::from_utf8_lossy(&o.stdout).trim().parse::<u64>().ok())
+        .and_then(|o| {
+            String::from_utf8_lossy(&o.stdout)
+                .trim()
+                .parse::<u64>()
+                .ok()
+        })
         .unwrap_or(0);
     let has_neon = std::env::consts::ARCH == "aarch64";
-    (brand, phys, false, false, has_neon, mem_bytes / (1024 * 1024))
+    (
+        brand,
+        phys,
+        false,
+        false,
+        has_neon,
+        mem_bytes / (1024 * 1024),
+    )
 }
 
 /// Compute hardware-aware default launch settings for a model + engine from the SQLite rules DB,
 /// falling back to heuristic rules when no saved/seeded entry matches.
-pub fn recommended_model_defaults(
+pub(crate) fn recommended_model_defaults(
     hw: &HardwareProfile,
     engine: EngineKind,
     model_id: &str,
@@ -2010,7 +2103,10 @@ pub fn recommended_model_defaults(
     }
 
     // Any model that comfortably fits on a single >12 GiB GPU: stream off 1 GPU by default.
-    if hw.max_single_gpu_vram_mib > 12_288 && model_mib > 0 && model_mib + 2048 < hw.max_single_gpu_vram_mib {
+    if hw.max_single_gpu_vram_mib > 12_288
+        && model_mib > 0
+        && model_mib + 2048 < hw.max_single_gpu_vram_mib
+    {
         return ModelHwDefaults {
             single_gpu: true,
             cpu_only: false,
@@ -2049,7 +2145,10 @@ mod tests {
     fn p100_recommends_pxa_and_scream() {
         let t = tier_for("Tesla P100-PCIE-16GB", "nvidia", 16384, 6.0);
         assert_eq!(t, HardwareTier::PascalP100);
-        assert_eq!(recommended_llm(t), vec![EngineKind::Pxa, EngineKind::Scream]);
+        assert_eq!(
+            recommended_llm(t),
+            vec![EngineKind::Pxa, EngineKind::Scream]
+        );
     }
 
     #[test]
@@ -2063,7 +2162,11 @@ mod tests {
         ] {
             let t = tier_for(name, "nvidia", 16384, cc);
             assert_eq!(t, HardwareTier::VoltaSm70, "failed for {name}");
-            assert_eq!(recommended_llm(t), vec![EngineKind::Pxa], "wrong recs for {name}");
+            assert_eq!(
+                recommended_llm(t),
+                vec![EngineKind::Pxa],
+                "wrong recs for {name}"
+            );
         }
     }
 
@@ -2080,7 +2183,11 @@ mod tests {
         ] {
             let t = tier_for(name, "nvidia", vram, cc);
             assert_eq!(t, HardwareTier::PascalSm61, "failed for {name}");
-            assert_eq!(recommended_llm(t), vec![EngineKind::Pxa], "wrong recs for {name}");
+            assert_eq!(
+                recommended_llm(t),
+                vec![EngineKind::Pxa],
+                "wrong recs for {name}"
+            );
         }
     }
 
@@ -2095,7 +2202,11 @@ mod tests {
         ] {
             let t = tier_for(name, "nvidia", vram, cc);
             assert_eq!(t, HardwareTier::NvidiaLowVram, "failed for {name}");
-            assert_eq!(recommended_llm(t), vec![EngineKind::IkLlama], "wrong recs for {name}");
+            assert_eq!(
+                recommended_llm(t),
+                vec![EngineKind::IkLlama],
+                "wrong recs for {name}"
+            );
         }
     }
 
@@ -2110,7 +2221,11 @@ mod tests {
         ] {
             let t = tier_for(name, "amd", vram, 0.0);
             assert_eq!(t, HardwareTier::AmdVulkan, "failed for {name}");
-            assert_eq!(recommended_llm(t), vec![EngineKind::LlamaVulkan], "wrong recs for {name}");
+            assert_eq!(
+                recommended_llm(t),
+                vec![EngineKind::LlamaVulkan],
+                "wrong recs for {name}"
+            );
         }
 
         let arc = tier_for("Intel(R) Arc(TM) A770 Graphics", "intel", 16384, 0.0);
@@ -2143,7 +2258,14 @@ mod tests {
         assert_eq!(igpu, HardwareTier::CpuRamBound);
         assert_eq!(recommended_llm(igpu), vec![EngineKind::IkLlama]);
 
-        let mac = classify_tier("macos", "aarch64", &["Apple M3 Max".into()], "apple", 0, 0.0);
+        let mac = classify_tier(
+            "macos",
+            "aarch64",
+            &["Apple M3 Max".into()],
+            "apple",
+            0,
+            0.0,
+        );
         assert_eq!(mac, HardwareTier::AppleSilicon);
         let mac_all: Vec<EngineKind> = mac
             .recommended_engines(EngineCategory::Llm)
@@ -2175,18 +2297,14 @@ mod tests {
 
     #[test]
     fn audiocpp_listed_in_stt_and_tts() {
-        let stt: Vec<EngineKind> = HardwareTier::PascalP100
+        assert!(HardwareTier::PascalP100
             .recommended_engines(EngineCategory::Stt)
             .into_iter()
-            .map(|(k, _, _)| k)
-            .collect();
-        let tts: Vec<EngineKind> = HardwareTier::PascalP100
+            .any(|(k, _, _)| k == EngineKind::AudioCpp));
+        assert!(HardwareTier::PascalP100
             .recommended_engines(EngineCategory::Tts)
             .into_iter()
-            .map(|(k, _, _)| k)
-            .collect();
-        assert!(stt.contains(&EngineKind::AudioCpp));
-        assert!(tts.contains(&EngineKind::AudioCpp));
+            .any(|(k, _, _)| k == EngineKind::AudioCpp));
     }
 
     #[test]
@@ -2289,24 +2407,37 @@ mod tests {
 
         let omni_p100 = recommended_audiocpp_tuning(&p100, "omnivoice", 4);
         assert_eq!(omni_p100.backend, "cuda");
-        assert!(omni_p100.session_options.contains(&("omnivoice.perf_mode".into(), "flash_attention".into())));
-        assert!(omni_p100.session_options.contains(&("omnivoice.weight_type".into(), "f16".into())));
+        assert!(omni_p100
+            .session_options
+            .contains(&("omnivoice.perf_mode".into(), "flash_attention".into())));
+        assert!(omni_p100
+            .session_options
+            .contains(&("omnivoice.weight_type".into(), "f16".into())));
 
-        let omni_v100 = recommended_audiocpp_tuning(&v100, "omnivoice", 4);
-        assert!(omni_v100.session_options.contains(&("omnivoice.weight_type".into(), "f16".into())));
+        let volta_omni = recommended_audiocpp_tuning(&v100, "omnivoice", 4);
+        assert!(volta_omni
+            .session_options
+            .contains(&("omnivoice.weight_type".into(), "f16".into())));
 
         let omni_p40 = recommended_audiocpp_tuning(&p40, "omnivoice", 4);
-        assert!(omni_p40.session_options.contains(&("omnivoice.perf_mode".into(), "flash_attention".into())));
-        assert!(!omni_p40.session_options.iter().any(|(k, _)| k.contains("weight_type")));
+        assert!(omni_p40
+            .session_options
+            .contains(&("omnivoice.perf_mode".into(), "flash_attention".into())));
+        assert!(!omni_p40
+            .session_options
+            .iter()
+            .any(|(k, _)| k.contains("weight_type")));
 
         let sort = recommended_audiocpp_tuning(&p100, "sortformer_diar", 4);
         assert_eq!(sort.backend, "cuda");
         assert_eq!(sort.threads, 14);
-        assert!(sort.session_options.contains(&("graph_capacity_mode".into(), "grow".into())));
+        assert!(sort
+            .session_options
+            .contains(&("graph_capacity_mode".into(), "grow".into())));
 
         let rtx = recommended_audiocpp_tuning(&rtx4090, "omnivoice", 4);
         assert_eq!(rtx.backend, "cuda");
         assert_eq!(rtx.threads, 4);
-        assert!(rtx.session_options.is_empty());
+        assert_eq!(rtx.session_options.len(), 0);
     }
 }

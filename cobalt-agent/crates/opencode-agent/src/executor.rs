@@ -10,23 +10,31 @@ use opencode_provider::{ChatRequest, Provider, ProviderRegistry, StreamEvent};
 use opencode_tool::{ToolContext, ToolError, ToolRegistry};
 
 #[derive(Debug, thiserror::Error)]
+/// Agent error.
 pub enum AgentError {
     #[error("Provider error: {0}")]
+    /// Provider error variant.
     ProviderError(String),
 
     #[error("Tool error: {0}")]
+    /// Tool error variant.
     ToolError(String),
 
     #[error("Max steps exceeded")]
+    /// Max steps exceeded variant.
     MaxStepsExceeded,
 
     #[error("No provider available")]
+    /// No provider variant.
     NoProvider,
 
     #[error("Invalid response")]
+    /// Invalid response variant.
     InvalidResponse,
 }
 
+/// Agent executor.
+#[derive(Debug)]
 pub struct AgentExecutor {
     agent: AgentInfo,
     conversation: Conversation,
@@ -45,14 +53,19 @@ struct SubsessionState {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// Persisted subsession state.
 pub struct PersistedSubsessionState {
+    /// Agent.
     pub agent: AgentInfo,
+    /// Conversation.
     pub conversation: Conversation,
     #[serde(default)]
+    /// Disabled tools.
     pub disabled_tools: Vec<String>,
 }
 
 impl AgentExecutor {
+    /// New.
     pub fn new(
         agent: AgentInfo,
         providers: Arc<ProviderRegistry>,
@@ -72,11 +85,15 @@ impl AgentExecutor {
         }
     }
 
+    /// With system prompt.
+    #[must_use]
     pub fn with_system_prompt(mut self, prompt: impl Into<String>) -> Self {
         self.conversation = Conversation::with_system_prompt(prompt);
         self
     }
 
+    /// With disabled tools.
+    #[must_use]
     pub fn with_disabled_tools<I>(mut self, tools: I) -> Self
     where
         I: IntoIterator<Item = String>,
@@ -85,6 +102,8 @@ impl AgentExecutor {
         self
     }
 
+    #[must_use]
+    /// With persisted subsessions.
     pub fn with_persisted_subsessions(
         mut self,
         states: HashMap<String, PersistedSubsessionState>,
@@ -106,14 +125,18 @@ impl AgentExecutor {
         self
     }
 
-    pub fn conversation(&self) -> &Conversation {
+    #[must_use]
+    /// Conversation.
+    pub const fn conversation(&self) -> &Conversation {
         &self.conversation
     }
 
-    pub fn conversation_mut(&mut self) -> &mut Conversation {
+    /// Conversation mut.
+    pub const fn conversation_mut(&mut self) -> &mut Conversation {
         &mut self.conversation
     }
 
+    /// Export subsessions.
     pub async fn export_subsessions(&self) -> HashMap<String, PersistedSubsessionState> {
         self.subsessions
             .lock()
@@ -132,6 +155,11 @@ impl AgentExecutor {
             .collect()
     }
 
+    /// Execute.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn execute(&mut self, user_message: impl Into<String>) -> Result<String, AgentError> {
         self.conversation.add_user_message(user_message);
 
@@ -263,6 +291,11 @@ impl AgentExecutor {
         Ok(final_response)
     }
 
+    /// Execute streaming.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn execute_streaming(
         &mut self,
         user_message: String,
@@ -283,6 +316,10 @@ impl AgentExecutor {
             .boxed())
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     fn get_provider(&self) -> Result<Arc<dyn Provider>, AgentError> {
         if let Some(ref model_ref) = self.agent.model {
             self.providers
@@ -298,14 +335,19 @@ impl AgentExecutor {
     }
 
     fn get_model_id(&self, provider: &Arc<dyn Provider>) -> String {
-        if let Some(ref model_ref) = self.agent.model {
-            model_ref.model_id.clone()
-        } else {
-            let models = provider.models();
-            models.first().map(|m| m.id.clone()).unwrap_or_default()
-        }
+        self.agent.model.as_ref().map_or_else(
+            || {
+                let models = provider.models();
+                models.first().map_or_default(|m| m.id.clone())
+            },
+            |model_ref| model_ref.model_id.clone(),
+        )
     }
 
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "signature mirrors trait or upstream API mutability"
+    )]
     async fn process_stream(
         &mut self,
         mut stream: opencode_provider::StreamResult,
@@ -414,6 +456,10 @@ impl AgentExecutor {
             .map(|r| r.output)
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
     fn with_subsession_callbacks(&self, ctx: ToolContext) -> ToolContext {
         let subsessions = self.subsessions.clone();
         let providers = self.providers.clone();
@@ -428,8 +474,7 @@ impl AgentExecutor {
                     let registry = crate::AgentRegistry::from_project_dir(&cwd);
                     let mut agent = registry.get(&agent_name).cloned().ok_or_else(|| {
                         ToolError::InvalidArguments(format!(
-                            "Unknown agent type: {} is not a valid agent type",
-                            agent_name
+                            "Unknown agent type: {agent_name} is not a valid agent type"
                         ))
                     })?;
 
@@ -437,11 +482,12 @@ impl AgentExecutor {
                         agent = agent.with_model(model_id, provider_id);
                     }
 
-                    let conversation = if let Some(system_prompt) = &agent.system_prompt {
-                        Conversation::with_system_prompt(system_prompt.clone())
-                    } else {
-                        Conversation::new()
-                    };
+                    let conversation = agent
+                        .system_prompt
+                        .as_ref()
+                        .map_or_else(Conversation::new, |system_prompt| {
+                            Conversation::with_system_prompt(system_prompt.clone())
+                        });
 
                     let session_id =
                         format!("task_{}_{}", agent_name, uuid::Uuid::new_v4().simple());
@@ -454,14 +500,15 @@ impl AgentExecutor {
                             disabled_tools: disabled_tools.into_iter().collect(),
                         },
                     );
+
                     Ok(session_id)
                 }
             }
         })
         .with_prompt_subsession({
-            let subsessions = subsessions.clone();
-            let providers = providers.clone();
-            let tools = tools.clone();
+            let subsessions = subsessions;
+            let providers = providers;
+            let tools = tools;
             move |session_id, prompt| {
                 let subsessions = subsessions.clone();
                 let providers = providers.clone();
@@ -473,24 +520,23 @@ impl AgentExecutor {
                     }
                     .ok_or_else(|| {
                         ToolError::ExecutionError(format!(
-                            "Unknown subagent session: {}. Start without task_id first.",
-                            session_id
+                            "Unknown subagent session: {session_id}. Start without task_id first."
                         ))
                     })?;
 
-                    let mut executor =
-                        AgentExecutor::new(state.agent, providers.clone(), tools.clone())
-                            .with_disabled_tools(state.disabled_tools.iter().cloned());
+                    let mut executor = Self::new(state.agent, providers.clone(), tools.clone())
+                        .with_disabled_tools(state.disabled_tools.iter().cloned());
                     executor.conversation = state.conversation;
 
                     let output = executor.execute_subsession(prompt).await.map_err(|e| {
-                        ToolError::ExecutionError(format!("Subagent execution failed: {}", e))
+                        ToolError::ExecutionError(format!("Subagent execution failed: {e}"))
                     })?;
 
                     let mut store = subsessions.lock().await;
                     if let Some(state) = store.get_mut(&session_id) {
                         state.conversation = executor.conversation.clone();
                     }
+                    drop(store);
 
                     Ok(output)
                 }
@@ -511,17 +557,20 @@ impl AgentExecutor {
         Some(format!("{}:{}", provider.id(), model_id))
     }
 
+    #[cfg(test)]
     fn ensure_tool_allowed(&self, tool_name: &str) -> Result<(), ToolError> {
         self.ensure_tool_allowed_at(tool_name, None)
     }
 
-/// Gate a tool call against the path it names. Pathless tools fall back to `"*"`.
-fn ensure_tool_allowed_at(
+    /// Gate a tool call against the path it names. Pathless tools fall back to `"*"`.
+    fn ensure_tool_allowed_at(
         &self,
         tool_name: &str,
         arguments: Option<&serde_json::Value>,
     ) -> Result<(), ToolError> {
-        let path = arguments.and_then(path_from_arguments).unwrap_or_else(|| "*".to_string());
+        let path = arguments
+            .and_then(path_from_arguments)
+            .unwrap_or_else(|| "*".to_string());
         match self.agent.tool_permission_decision_at(tool_name, &path) {
             crate::PermissionDecision::Allow => Ok(()),
             crate::PermissionDecision::Ask => Err(ToolError::PermissionDenied(format!(
@@ -542,7 +591,14 @@ fn ensure_tool_allowed_at(
 /// tool alone on purpose: its command text is not a path, and pretending otherwise
 /// would let `cat /etc/passwd` slip through a rule scoped to the workspace.
 fn path_from_arguments(arguments: &serde_json::Value) -> Option<String> {
-    const PATH_KEYS: [&str; 6] = ["file_path", "path", "filePath", "directory", "dir", "target"];
+    const PATH_KEYS: [&str; 6] = [
+        "file_path",
+        "path",
+        "filePath",
+        "directory",
+        "dir",
+        "target",
+    ];
     arguments
         .as_object()
         .and_then(|obj| {

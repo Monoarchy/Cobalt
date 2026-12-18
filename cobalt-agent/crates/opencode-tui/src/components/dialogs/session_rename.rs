@@ -8,6 +8,8 @@ use ratatui::{
 
 use crate::theme::Theme;
 
+/// Session rename dialog.
+#[derive(Debug)]
 pub struct SessionRenameDialog {
     open: bool,
     session_id: Option<String>,
@@ -15,7 +17,9 @@ pub struct SessionRenameDialog {
 }
 
 impl SessionRenameDialog {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self {
             open: false,
             session_id: None,
@@ -23,30 +27,37 @@ impl SessionRenameDialog {
         }
     }
 
+    /// Open.
     pub fn open(&mut self, session_id: String, title: String) {
         self.open = true;
         self.session_id = Some(session_id);
         self.input = title;
     }
 
+    /// Close.
     pub fn close(&mut self) {
         self.open = false;
         self.session_id = None;
         self.input.clear();
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Handle input.
     pub fn handle_input(&mut self, c: char) {
         self.input.push(c);
     }
 
+    /// Handle backspace.
     pub fn handle_backspace(&mut self) {
         self.input.pop();
     }
 
+    /// Confirm.
     pub fn confirm(&mut self) -> Option<(String, String)> {
         let session_id = self.session_id.clone()?;
         let title = self.input.trim().to_string();
@@ -57,7 +68,8 @@ impl SessionRenameDialog {
         Some((session_id, title))
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -112,4 +124,3 @@ impl Default for SessionRenameDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+publish = false
 [dependencies]
 opencode-core = { path = "../opencode-core" }
 tokio = { workspace = true, features = ["fs", "io-util"] }
@@ -20,3 +21,6 @@ serde_json = { workspace = true }
 chrono = { workspace = true }
 glob = { workspace = true }
 regex = { workspace = true }
+
+[lints]
+workspace = true

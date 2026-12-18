@@ -4,6 +4,7 @@
 //! server persisted it vanished from the chat within one tick and only reappeared
 //! once the assistant turn had finished.
 
+use opencode_tui::context::TokenUsage;
 use opencode_tui::context::{Message, MessagePart, MessageRole, SessionContext};
 
 const OPTIMISTIC_USER_ID_PREFIX: &str = "local_user_";
@@ -21,7 +22,7 @@ fn user_message(id: &str, content: &str) -> Message {
         error: None,
         completed_at: None,
         cost: 0.0,
-        tokens: Default::default(),
+        tokens: TokenUsage::default(),
         parts: vec![MessagePart::Text {
             text: content.to_string(),
         }],
@@ -51,10 +52,17 @@ fn optimistic_bubble_is_dropped_once_the_server_echoes_the_same_prompt() {
         user_message(&format!("{OPTIMISTIC_USER_ID_PREFIX}1"), "fix the parser"),
     );
 
-    ctx.merge_messages("ses_a", vec![user_message("msg_server_1", "fix the parser")]);
+    ctx.merge_messages(
+        "ses_a",
+        vec![user_message("msg_server_1", "fix the parser")],
+    );
 
     let messages = ctx.messages.get("ses_a").expect("session present");
-    assert_eq!(messages.len(), 1, "no duplicate once the server persisted it");
+    assert_eq!(
+        messages.len(),
+        1,
+        "no duplicate once the server persisted it"
+    );
     assert_eq!(messages[0].id, "msg_server_1");
 }
 

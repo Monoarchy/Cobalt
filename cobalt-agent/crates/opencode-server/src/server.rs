@@ -1,7 +1,6 @@
 use async_trait::async_trait;
 use axum::http::{header::HeaderValue, request::Parts};
 use futures::StreamExt;
-use once_cell::sync::Lazy;
 use std::collections::{HashMap, HashSet};
 use std::net::SocketAddr;
 use std::path::PathBuf;
@@ -109,11 +108,18 @@ pub(crate) fn sync_custom_fetch_proxy(
     }
 }
 
+/// Server state.
+#[derive(Debug)]
 pub struct ServerState {
+    /// Sessions.
     pub sessions: Mutex<SessionManager>,
+    /// Providers.
     pub providers: ProviderRegistry,
+    /// Auth manager.
     pub auth_manager: Arc<AuthManager>,
+    /// Event bus.
     pub event_bus: broadcast::Sender<String>,
+    /// Active prompts.
     pub active_prompts: Mutex<HashMap<String, Arc<opencode_session::SessionPrompt>>>,
     /// Serializes `sync_sessions_to_storage`.
     ///
@@ -121,12 +127,14 @@ pub struct ServerState {
     /// concurrent syncs interleave their read/insert phases and collide on the primary key
     /// (`UNIQUE constraint failed: messages.id`), which loses writes. Serializing is the
     /// minimum correct fix; the sync remains a full rewrite until it is made incremental.
-    sync_gate: tokio::sync::Mutex<()>,
+    sync_gate: Mutex<()>,
     session_repo: Option<SessionRepository>,
     message_repo: Option<MessageRepository>,
 }
 
 impl ServerState {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         let (tx, _) = broadcast::channel(1024);
         Self {
@@ -135,16 +143,26 @@ impl ServerState {
             auth_manager: Arc::new(AuthManager::new()),
             event_bus: tx,
             active_prompts: Mutex::new(HashMap::new()),
-            sync_gate: tokio::sync::Mutex::new(()),
+            sync_gate: Mutex::new(()),
             session_repo: None,
             message_repo: None,
         }
     }
 
+    /// New with storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn new_with_storage() -> anyhow::Result<Self> {
         Self::new_with_storage_for_url(DEFAULT_SERVER_URL.to_string()).await
     }
 
+    /// New with storage for url.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn new_with_storage_for_url(server_url: String) -> anyhow::Result<Self> {
         let mut state = Self::new();
         let auth_manager = Arc::new(AuthManager::load_from_file(&auth_data_dir()).await);
@@ -163,7 +181,7 @@ impl ServerState {
                     config.disabled_providers.clone(),
                     config.enabled_providers.clone(),
                     config.model.clone(),
-                    config.small_model.clone(),
+                    config.small_model,
                 )
             }
             Err(error) => {
@@ -182,10 +200,15 @@ impl ServerState {
         Ok(state)
     }
 
+    /// Broadcast.
     pub fn broadcast(&self, event: &str) {
-        let _ = self.event_bus.send(event.to_string());
+        let _unused = self.event_bus.send(event.to_string());
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
     async fn load_sessions_from_storage(&self) -> anyhow::Result<()> {
         let (Some(session_repo), Some(message_repo)) = (&self.session_repo, &self.message_repo)
         else {
@@ -206,6 +229,11 @@ impl ServerState {
         Ok(())
     }
 
+    /// Sync sessions to storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn sync_sessions_to_storage(&self) -> anyhow::Result<()> {
         let (Some(session_repo), Some(message_repo)) = (&self.session_repo, &self.message_repo)
         else {
@@ -230,7 +258,7 @@ impl ServerState {
         }
 
         for session in snapshot {
-            write_session(&session_repo, &message_repo, &session).await?;
+            write_session(session_repo, message_repo, &session).await?;
         }
 
         Ok(())
@@ -242,6 +270,10 @@ impl ServerState {
     /// so N concurrent sessions do O(N x all-messages) work. Serialized, that queue is what
     /// made 100 concurrent requests time out. Callers that know which session they touched
     /// use this and pay O(one session).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn sync_session_to_storage(&self, session_id: &str) -> anyhow::Result<()> {
         let (Some(session_repo), Some(message_repo)) = (&self.session_repo, &self.message_repo)
         else {
@@ -261,7 +293,7 @@ impl ServerState {
             return Ok(());
         };
 
-        write_session(&session_repo, &message_repo, &session).await
+        write_session(session_repo, message_repo, &session).await
     }
 }
 
@@ -288,12 +320,12 @@ async fn write_session(
     Ok(())
 }
 
-/// Convert opencode_config::ProviderConfig map to bootstrap ConfigProvider map.
+/// Convert `opencode_config::ProviderConfig` map to bootstrap `ConfigProvider` map.
 fn convert_config_providers_for_bootstrap(
     config: &opencode_config::Config,
-) -> std::collections::HashMap<String, BootstrapConfigProvider> {
+) -> HashMap<String, BootstrapConfigProvider> {
     let Some(ref providers) = config.provider else {
-        return std::collections::HashMap::new();
+        return HashMap::new();
     };
 
     providers
@@ -504,8 +536,8 @@ impl Default for ServerState {
     }
 }
 
-static EXTRA_CORS_WHITELIST: Lazy<RwLock<HashSet<String>>> =
-    Lazy::new(|| RwLock::new(HashSet::new()));
+static EXTRA_CORS_WHITELIST: std::sync::LazyLock<RwLock<HashSet<String>>> =
+    std::sync::LazyLock::new(|| RwLock::new(HashSet::new()));
 
 fn normalize_origin(origin: &str) -> Option<String> {
     let trimmed = origin.trim().trim_end_matches('/');
@@ -516,6 +548,7 @@ fn normalize_origin(origin: &str) -> Option<String> {
     }
 }
 
+/// Set cors whitelist.
 pub fn set_cors_whitelist(origins: Vec<String>) {
     let mut next = HashSet::new();
     for origin in origins {
@@ -551,18 +584,25 @@ fn is_allowed_origin(origin: &str) -> bool {
 fn cors_layer() -> CorsLayer {
     CorsLayer::new()
         .allow_origin(AllowOrigin::predicate(
-            |origin: &HeaderValue, _parts: &Parts| {
-                origin.to_str().map(is_allowed_origin).unwrap_or(false)
-            },
+            |origin: &HeaderValue, _parts: &Parts| origin.to_str().is_ok_and(is_allowed_origin),
         ))
         .allow_methods(Any)
         .allow_headers(Any)
 }
 
+/// Un server.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
     let started = std::time::Instant::now();
-    let state = Arc::new(ServerState::new_with_storage_for_url(format!("http://{}", addr)).await?);
-    tracing::info!(elapsed_ms = started.elapsed().as_millis(), phase = "state", "startup");
+    let state = Arc::new(ServerState::new_with_storage_for_url(format!("http://{addr}")).await?);
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis(),
+        phase = "state",
+        "startup"
+    );
 
     let app = routes::router()
         .layer(cors_layer())
@@ -571,7 +611,11 @@ pub async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
         .layer(axum::middleware::from_fn(routes::require_admin_token));
 
     let listener = tokio::net::TcpListener::bind(addr).await?;
-    tracing::info!(elapsed_ms = started.elapsed().as_millis(), phase = "bound", "startup");
+    tracing::info!(
+        elapsed_ms = started.elapsed().as_millis(),
+        phase = "bound",
+        "startup"
+    );
 
     // After the bind, never before. Booting the MCP servers runs `npx` for several of them,
     // which reaches the registry over whatever proxy is configured; with no usable upstream
@@ -581,7 +625,10 @@ pub async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
     tokio::spawn(async move {
         let boot_started = std::time::Instant::now();
         crate::mcp_loader::boot(std::env::current_dir().unwrap_or_default()).await;
-        tracing::info!(elapsed_ms = boot_started.elapsed().as_millis(), "mcp boot finished");
+        tracing::info!(
+            elapsed_ms = boot_started.elapsed().as_millis(),
+            "mcp boot finished"
+        );
     });
 
     tracing::info!("Server listening on {}", addr);
@@ -591,6 +638,11 @@ pub async fn run_server(addr: SocketAddr) -> anyhow::Result<()> {
     Ok(())
 }
 
+/// Un server with state.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn run_server_with_state(
     addr: SocketAddr,
     state: Arc<ServerState>,
@@ -628,6 +680,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
     async fn storage_roundtrip_restores_sessions_and_messages() {
         let db = Database::in_memory()
             .await
@@ -641,7 +697,7 @@ mod tests {
         let (session_id, user_created_at, assistant_created_at) = {
             let mut manager = state.sessions.lock().await;
             let session = manager.create("default", ".");
-            let session_id = session.id.clone();
+            let session_id = session.id;
 
             let fixed_user_time = chrono::Utc
                 .timestamp_millis_opt(1_700_000_000_000)

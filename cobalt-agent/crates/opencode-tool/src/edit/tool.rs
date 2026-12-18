@@ -8,11 +8,15 @@ use crate::{with_file_lock, Metadata, Tool, ToolContext, ToolError, ToolResult};
 #[cfg(feature = "lsp")]
 const MAX_DIAGNOSTICS_PER_FILE: usize = 20;
 
+/// Edit tool.
+#[derive(Debug)]
 pub struct EditTool {
     directory: PathBuf,
 }
 
 impl EditTool {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             directory: std::env::current_dir().unwrap_or_default(),
@@ -28,11 +32,11 @@ impl Default for EditTool {
 
 #[async_trait]
 impl Tool for EditTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "edit"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Performs string replacements in a file with multiple matching strategies. Use this to make precise edits."
     }
 
@@ -100,12 +104,11 @@ impl Tool for EditTool {
         if ctx.is_external_path(&path_str) {
             let parent = path
                 .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| path_str.clone());
+                .map_or_else(|| path_str.clone(), |p| p.to_string_lossy().to_string());
 
             ctx.ask_permission(
                 crate::PermissionRequest::new("external_directory")
-                    .with_pattern(format!("{}/*", parent))
+                    .with_pattern(format!("{parent}/*"))
                     .with_metadata("filepath", serde_json::json!(&path_str))
                     .with_metadata("parentDir", serde_json::json!(parent)),
             )
@@ -128,7 +131,7 @@ impl Tool for EditTool {
         with_file_lock(&path_str, || async {
             let content = fs::read_to_string(&path_clone)
                 .await
-                .map_err(|e| ToolError::ExecutionError(format!("Failed to read file: {}", e)))?;
+                .map_err(|e| ToolError::ExecutionError(format!("Failed to read file: {e}")))?;
 
             let content = normalize_line_endings(&content);
 
@@ -153,9 +156,7 @@ impl Tool for EditTool {
 
                 fs::write(&path_clone, &new_string_normalized)
                     .await
-                    .map_err(|e| {
-                        ToolError::ExecutionError(format!("Failed to write file: {}", e))
-                    })?;
+                    .map_err(|e| ToolError::ExecutionError(format!("Failed to write file: {e}")))?;
 
                 ctx_clone
                     .do_publish_bus(
@@ -184,10 +185,10 @@ impl Tool for EditTool {
                 let output = format!("Created new file content at {}", path_clone.display());
                 let (lsp_output, lsp_diagnostics) =
                     get_lsp_diagnostics_with_meta(&path_clone, &ctx_clone).await;
-                let final_output = if !lsp_output.is_empty() {
-                    format!("{}\n\n{}", output, lsp_output)
-                } else {
+                let final_output = if lsp_output.is_empty() {
                     output
+                } else {
+                    format!("{output}\n\n{lsp_output}")
                 };
 
                 let path_for_metadata = path_str_clone.clone();
@@ -217,7 +218,7 @@ impl Tool for EditTool {
                     &new_string_normalized,
                     replace_all,
                 )
-                .map_err(|e| ToolError::ExecutionError(e))?;
+                .map_err(ToolError::ExecutionError)?;
 
             let diff = create_diff(&path_str_clone, &content, &new_content);
             ctx_clone
@@ -237,7 +238,7 @@ impl Tool for EditTool {
 
             fs::write(&path_clone, &new_content)
                 .await
-                .map_err(|e| ToolError::ExecutionError(format!("Failed to write file: {}", e)))?;
+                .map_err(|e| ToolError::ExecutionError(format!("Failed to write file: {e}")))?;
 
             ctx_clone
                 .do_publish_bus(
@@ -267,7 +268,7 @@ impl Tool for EditTool {
                 "Successfully edited {} ({} replacement{})",
                 path_clone.display(),
                 replacements,
-                if replacements != 1 { "s" } else { "" }
+                if replacements == 1 { "" } else { "s" }
             );
 
             let (lsp_output, lsp_diagnostics) =
@@ -275,7 +276,7 @@ impl Tool for EditTool {
             let final_output = if lsp_output.is_empty() {
                 base_output
             } else {
-                format!("{}\n\n{}", base_output, lsp_output)
+                format!("{base_output}\n\n{lsp_output}")
             };
 
             let diff_for_metadata = diff.clone();
@@ -301,6 +302,13 @@ impl Tool for EditTool {
     }
 }
 
+#[cfg_attr(
+    not(feature = "lsp"),
+    expect(
+        clippy::unused_async,
+        reason = "the body only awaits LSP calls, which are compiled out without the `lsp` feature"
+    )
+)]
 async fn get_lsp_diagnostics_with_meta(
     path: &Path,
     ctx: &ToolContext,
@@ -398,27 +406,29 @@ async fn get_lsp_diagnostics_impl_with_meta(
 }
 
 fn create_diff(filepath: &str, old_content: &str, new_content: &str) -> String {
+    use std::fmt::Write as _;
+
     let old_lines: Vec<&str> = old_content.lines().collect();
     let new_lines: Vec<&str> = new_content.lines().collect();
 
-    let mut diff = format!("--- {}\n+++ {}\n", filepath, filepath);
+    let mut diff = format!("--- {filepath}\n+++ {filepath}\n");
 
     let mut old_idx = 0;
     let mut new_idx = 0;
 
     while old_idx < old_lines.len() || new_idx < new_lines.len() {
         if old_idx >= old_lines.len() {
-            diff.push_str(&format!("+{}\n", new_lines[new_idx]));
+            let _ = writeln!(diff, "+{}", new_lines[new_idx]);
             new_idx += 1;
         } else if new_idx >= new_lines.len() {
-            diff.push_str(&format!("-{}\n", old_lines[old_idx]));
+            let _ = writeln!(diff, "-{}", old_lines[old_idx]);
             old_idx += 1;
         } else if old_lines[old_idx] == new_lines[new_idx] {
             old_idx += 1;
             new_idx += 1;
         } else {
-            diff.push_str(&format!("-{}\n", old_lines[old_idx]));
-            diff.push_str(&format!("+{}\n", new_lines[new_idx]));
+            let _ = writeln!(diff, "-{}", old_lines[old_idx]);
+            let _ = writeln!(diff, "+{}", new_lines[new_idx]);
             old_idx += 1;
             new_idx += 1;
         }

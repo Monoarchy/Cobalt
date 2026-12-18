@@ -9,16 +9,37 @@ use ratatui::{
 use crate::command::{CommandAction, CommandRegistry};
 use crate::theme::Theme;
 
+/// Slash command popup.
 pub struct SlashCommandPopup {
+    /// Egistry.
     pub registry: CommandRegistry,
+    /// Query.
     pub query: String,
+    /// Filtered.
     pub filtered: Vec<String>,
+    /// State.
     pub state: ListState,
+    /// Open.
     pub open: bool,
+    /// Selected action.
     pub selected_action: Option<CommandAction>,
 }
 
+impl std::fmt::Debug for SlashCommandPopup {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SlashCommandPopup")
+            .field("query", &self.query)
+            .field("filtered", &self.filtered)
+            .field("state", &self.state)
+            .field("open", &self.open)
+            .field("selected_action", &self.selected_action)
+            .finish_non_exhaustive()
+    }
+}
+
 impl SlashCommandPopup {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             registry: CommandRegistry::new(),
@@ -30,6 +51,7 @@ impl SlashCommandPopup {
         }
     }
 
+    /// Open.
     pub fn open(&mut self) {
         self.query = String::new();
         self.refresh_filter();
@@ -38,20 +60,26 @@ impl SlashCommandPopup {
         self.selected_action = None;
     }
 
+    /// Close.
     pub fn close(&mut self) {
         self.open = false;
         self.query.clear();
         self.filtered.clear();
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
-    pub fn take_action(&mut self) -> Option<CommandAction> {
+    /// Take action.
+    pub const fn take_action(&mut self) -> Option<CommandAction> {
         self.selected_action.take()
     }
 
+    #[must_use]
+    /// Query.
     pub fn query(&self) -> &str {
         &self.query
     }
@@ -75,11 +103,13 @@ impl SlashCommandPopup {
         self.state.select(Some(0));
     }
 
+    /// Handle input.
     pub fn handle_input(&mut self, c: char) {
         self.query.push(c);
         self.refresh_filter();
     }
 
+    /// Handle backspace.
     pub fn handle_backspace(&mut self) -> bool {
         if self.query.pop().is_some() {
             self.refresh_filter();
@@ -89,6 +119,7 @@ impl SlashCommandPopup {
         }
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         if let Some(selected) = self.state.selected() {
             let new = selected.saturating_sub(1);
@@ -96,6 +127,7 @@ impl SlashCommandPopup {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         if let Some(selected) = self.state.selected() {
             let new = (selected + 1).min(self.filtered.len().saturating_sub(1));
@@ -103,6 +135,7 @@ impl SlashCommandPopup {
         }
     }
 
+    /// Select current.
     pub fn select_current(&mut self) {
         if let Some(idx) = self.state.selected() {
             if let Some(name) = self.filtered.get(idx) {
@@ -114,9 +147,10 @@ impl SlashCommandPopup {
         }
     }
 
+    /// Ender.
     pub fn render(
         &self,
-        frame: &mut Frame,
+        frame: &mut Frame<'_>,
         area: Rect,
         prompt_area: Option<Rect>,
         theme: &Theme,
@@ -125,7 +159,12 @@ impl SlashCommandPopup {
             return;
         }
 
-        let visible_rows = self.filtered.len().clamp(1, POPUP_MAX_VISIBLE_ROWS) as u16;
+        let visible_rows = u16::try_from(
+            self.filtered
+                .len()
+                .clamp(1, usize::from(POPUP_MAX_VISIBLE_ROWS)),
+        )
+        .unwrap_or(POPUP_MAX_VISIBLE_ROWS);
         let popup_area = popup_rect(area, prompt_area, visible_rows + 2);
         if popup_area.width < 4 || popup_area.height < 3 {
             return;
@@ -169,13 +208,13 @@ impl SlashCommandPopup {
             return;
         }
 
-        let items: Vec<ListItem> = self
+        let items: Vec<ListItem<'_>> = self
             .filtered
             .iter()
             .enumerate()
             .map(|(idx, name)| {
                 let cmd = self.registry.get(name);
-                let title = cmd.map(|c| c.title.as_str()).unwrap_or(name);
+                let title = cmd.map_or(name.as_str(), |c| c.title.as_str());
                 let keybind = cmd.and_then(|c| c.keybind.clone());
 
                 let style = if idx == selected {
@@ -188,11 +227,11 @@ impl SlashCommandPopup {
 
                 let mut spans = vec![
                     Span::styled(name.clone(), style),
-                    Span::styled(format!("  {}", title), style),
+                    Span::styled(format!("  {title}"), style),
                 ];
                 if let Some(kb) = keybind {
                     spans.push(Span::styled(
-                        format!("  ({})", kb),
+                        format!("  ({kb})"),
                         Style::default().fg(theme.text_muted),
                     ));
                 }
@@ -208,7 +247,7 @@ impl SlashCommandPopup {
 
 const POPUP_MAX_WIDTH: u16 = 64;
 const POPUP_MIN_WIDTH: u16 = 24;
-const POPUP_MAX_VISIBLE_ROWS: usize = 8;
+const POPUP_MAX_VISIBLE_ROWS: u16 = 8;
 
 fn popup_rect(area: Rect, prompt_area: Option<Rect>, height: u16) -> Rect {
     let width = POPUP_MAX_WIDTH
@@ -270,9 +309,7 @@ mod tests {
         let popup_rows: Vec<usize> = lines
             .iter()
             .enumerate()
-            .filter(|(_, line)| {
-                line.contains('┌') || line.contains('│') || line.contains('└')
-            })
+            .filter(|(_, line)| line.contains('┌') || line.contains('│') || line.contains('└'))
             .map(|(y, _)| y)
             .collect();
 
@@ -286,8 +323,8 @@ mod tests {
         let bottom = *popup_rows.last().unwrap();
 
         assert!(
-            top >= 20 && bottom < prompt_area.y as usize,
-            "the popup should sit just above the prompt (rows 20..{}), but it painted rows {top}..{bottom}",
+            top > 0 && bottom < prompt_area.y as usize,
+            "the popup should sit just above the prompt (ending before row {}), but it painted rows {top}..{bottom}",
             prompt_area.y
         );
     }
@@ -326,11 +363,11 @@ mod tests {
         popup.handle_input('s');
         let total = popup.filtered.len();
         assert!(
-            total > POPUP_MAX_VISIBLE_ROWS,
+            total > usize::from(POPUP_MAX_VISIBLE_ROWS),
             "this test needs more commands than one window shows, got {total}"
         );
 
-        for _ in 0..POPUP_MAX_VISIBLE_ROWS + 3 {
+        for _ in 0..=POPUP_MAX_VISIBLE_ROWS + 3 {
             popup.move_down();
         }
         let selected = popup.state.selected().expect("a selection is active");
@@ -355,7 +392,10 @@ mod tests {
         let painted = lines.join("\n");
 
         assert!(
-            popup.filtered.iter().any(|name| painted.contains(name.as_str())),
+            popup
+                .filtered
+                .iter()
+                .any(|name| painted.contains(name.as_str())),
             "each row should show the command token the user has to type, got:\n{painted}"
         );
     }

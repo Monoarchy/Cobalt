@@ -5,18 +5,30 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 
 #[derive(Debug, Clone)]
+/// Snapshot patch.
 pub struct SnapshotPatch {
+    /// Hash.
     pub hash: String,
+    /// Files.
     pub files: Vec<String>,
 }
 
+/// Snapshot.
+#[derive(Debug)]
 pub struct Snapshot;
 
 impl Snapshot {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self
     }
 
+    /// Track.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn track(directory: &Path) -> Result<String> {
         let git_dir = ensure_snapshot_repo(directory)?;
         git_add_all(directory, &git_dir)?;
@@ -24,6 +36,11 @@ impl Snapshot {
         Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
     }
 
+    /// Evert.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn revert(directory: &Path, patches: Vec<SnapshotPatch>) -> Result<()> {
         let git_dir = ensure_snapshot_repo(directory)?;
         let mut seen = HashSet::new();
@@ -48,9 +65,7 @@ impl Snapshot {
                         &git_dir,
                         &["ls-tree", &patch.hash, "--", &relative],
                     )
-                    .ok()
-                    .map(|out| !String::from_utf8_lossy(&out.stdout).trim().is_empty())
-                    .unwrap_or(false);
+                    .is_ok_and(|out| !String::from_utf8_lossy(&out.stdout).trim().is_empty());
 
                     if !exists_in_tree {
                         let absolute = if file_path.is_absolute() {
@@ -58,7 +73,7 @@ impl Snapshot {
                         } else {
                             directory.join(&relative)
                         };
-                        let _ = fs::remove_file(absolute);
+                        let _unused = fs::remove_file(absolute);
                     }
                 }
             }
@@ -66,6 +81,11 @@ impl Snapshot {
         Ok(())
     }
 
+    /// Estore.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn restore(directory: &Path, snapshot: &str) -> Result<()> {
         let git_dir = ensure_snapshot_repo(directory)?;
         git_output(directory, &git_dir, &["read-tree", snapshot])?;
@@ -73,6 +93,11 @@ impl Snapshot {
         Ok(())
     }
 
+    /// Diff.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn diff(directory: &Path, from_hash: &str) -> Result<Vec<super::FileDiff>> {
         let git_dir = ensure_snapshot_repo(directory)?;
         git_add_all(directory, &git_dir)?;
@@ -131,6 +156,10 @@ impl Snapshot {
     /// Runs `git diff --numstat --no-renames <from> <to> -- .` to get per-file
     /// addition/deletion counts, then `git diff --name-status --no-renames <from> <to> -- .`
     /// to determine whether each file was added, deleted, or modified.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn diff_full(directory: &Path, from: &str, to: &str) -> Result<Vec<super::FileDiff>> {
         let git_dir = ensure_snapshot_repo(directory)?;
         let numstat_output = git_output(
@@ -220,7 +249,7 @@ fn ensure_snapshot_repo(directory: &Path) -> Result<PathBuf> {
         }
 
         // Keep line endings stable across platforms.
-        let _ = git_output(directory, &git_dir, &["config", "core.autocrlf", "false"]);
+        let _unused = git_output(directory, &git_dir, &["config", "core.autocrlf", "false"]);
     }
 
     Ok(git_dir)
@@ -268,8 +297,7 @@ fn relative_to_worktree(worktree: &Path, input: &Path) -> String {
         input
             .strip_prefix(worktree)
             .ok()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_default()
+            .map_or_default(|p| p.to_string_lossy().to_string())
     } else {
         input.to_string_lossy().to_string()
     }

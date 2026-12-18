@@ -1,8 +1,14 @@
+//! Opencode mcp crate.
+
 pub mod auth;
+/// Client module.
 pub mod client;
 pub mod oauth;
+/// Protocol module.
 pub mod protocol;
+/// Tool module.
 pub mod tool;
+/// Transport module.
 pub mod transport;
 
 pub use client::{

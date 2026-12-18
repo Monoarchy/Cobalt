@@ -10,7 +10,7 @@ use crate::theme::Theme;
 
 const DIFF_PREVIEW_LINES: usize = 8;
 
-pub fn render_revert_card(revert: &RevertInfo, theme: &Theme) -> Vec<Line<'static>> {
+pub(super) fn render_revert_card(revert: &RevertInfo, theme: &Theme) -> Vec<Line<'static>> {
     let mut lines = vec![
         Line::from(vec![
             Span::styled("│ ", Style::default().fg(theme.warning)),
@@ -165,7 +165,7 @@ fn build_snapshot_diff(snapshot: &str) -> Option<String> {
         return None;
     }
 
-    let mut out = format!("@@ -0,0 +1,{} @@\n", inserted_lines);
+    let mut out = format!("@@ -0,0 +1,{inserted_lines} @@\n");
     out.push_str(&rendered);
     Some(out)
 }

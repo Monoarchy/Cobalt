@@ -6,16 +6,23 @@ use ratatui::{
 use super::syntax;
 
 #[derive(Clone, Debug)]
+/// Code block.
 pub struct CodeBlock {
+    /// Language.
     pub language: Option<String>,
+    /// Code.
     pub code: String,
 }
 
 impl CodeBlock {
-    pub fn new(language: Option<String>, code: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(language: Option<String>, code: String) -> Self {
         Self { language, code }
     }
 
+    #[must_use]
+    /// To lines.
     pub fn to_lines(&self, theme: &CodeTheme) -> Vec<Vec<Span<'static>>> {
         if let Some(lines) = syntax::highlight_code(
             &self.code,
@@ -39,11 +46,11 @@ impl CodeBlock {
         let language = self.language.as_deref().unwrap_or("");
 
         match language {
-            "rust" => self.highlight_rust(line, theme),
-            "python" | "py" => self.highlight_python(line, theme),
-            "javascript" | "js" | "typescript" | "ts" => self.highlight_js(line, theme),
-            "json" => self.highlight_json(line, theme),
-            "bash" | "sh" | "shell" => self.highlight_bash(line, theme),
+            "rust" => Self::highlight_rust(line, theme),
+            "python" | "py" => Self::highlight_python(line, theme),
+            "javascript" | "js" | "typescript" | "ts" => Self::highlight_js(line, theme),
+            "json" => Self::highlight_json(line, theme),
+            "bash" | "sh" | "shell" => Self::highlight_bash(line, theme),
             _ => vec![Span::styled(
                 line.to_string(),
                 Style::default().fg(theme.text),
@@ -51,7 +58,7 @@ impl CodeBlock {
         }
     }
 
-    fn highlight_rust(&self, line: &str, theme: &CodeTheme) -> Vec<Span<'static>> {
+    fn highlight_rust(line: &str, theme: &CodeTheme) -> Vec<Span<'static>> {
         let keywords = [
             "fn", "let", "mut", "const", "static", "pub", "mod", "use", "crate", "self", "Self",
             "super", "struct", "enum", "impl", "trait", "type", "where", "for", "loop", "while",
@@ -62,7 +69,7 @@ impl CodeBlock {
         highlight_with_keywords(line, theme, &keywords)
     }
 
-    fn highlight_python(&self, line: &str, theme: &CodeTheme) -> Vec<Span<'static>> {
+    fn highlight_python(line: &str, theme: &CodeTheme) -> Vec<Span<'static>> {
         let keywords = [
             "def", "class", "if", "elif", "else", "for", "while", "try", "except", "finally",
             "with", "as", "import", "from", "return", "yield", "raise", "pass", "break",
@@ -73,7 +80,7 @@ impl CodeBlock {
         highlight_with_keywords(line, theme, &keywords)
     }
 
-    fn highlight_js(&self, line: &str, theme: &CodeTheme) -> Vec<Span<'static>> {
+    fn highlight_js(line: &str, theme: &CodeTheme) -> Vec<Span<'static>> {
         let keywords = [
             "function",
             "const",
@@ -109,7 +116,7 @@ impl CodeBlock {
         highlight_with_keywords(line, theme, &keywords)
     }
 
-    fn highlight_json(&self, line: &str, theme: &CodeTheme) -> Vec<Span<'static>> {
+    fn highlight_json(line: &str, theme: &CodeTheme) -> Vec<Span<'static>> {
         let mut spans = Vec::new();
         let mut current = String::new();
         let mut in_string = false;
@@ -153,10 +160,8 @@ impl CodeBlock {
                 }
 
                 in_string = !in_string;
-                current.push(ch);
-            } else {
-                current.push(ch);
             }
+            current.push(ch);
             i += 1;
         }
 
@@ -197,7 +202,7 @@ impl CodeBlock {
         }
     }
 
-    fn highlight_bash(&self, line: &str, theme: &CodeTheme) -> Vec<Span<'static>> {
+    fn highlight_bash(line: &str, theme: &CodeTheme) -> Vec<Span<'static>> {
         let keywords = [
             "if", "then", "else", "elif", "fi", "for", "do", "done", "while", "until", "case",
             "esac", "function", "return", "exit", "export", "source", "echo", "printf", "read",
@@ -231,14 +236,7 @@ fn highlight_with_keywords(line: &str, theme: &CodeTheme, keywords: &[&str]) -> 
         }
 
         if string_chars.contains(&ch) {
-            if !in_string {
-                if !current.is_empty() {
-                    add_keyword_span(&mut spans, &current, theme, keywords);
-                    current.clear();
-                }
-                in_string = true;
-                current.push(ch);
-            } else {
+            if in_string {
                 current.push(ch);
                 spans.push(Span::styled(
                     current.clone(),
@@ -246,6 +244,13 @@ fn highlight_with_keywords(line: &str, theme: &CodeTheme, keywords: &[&str]) -> 
                 ));
                 current.clear();
                 in_string = false;
+            } else {
+                if !current.is_empty() {
+                    add_keyword_span(&mut spans, &current, theme, keywords);
+                    current.clear();
+                }
+                in_string = true;
+                current.push(ch);
             }
         } else if in_string {
             current.push(ch);
@@ -316,7 +321,7 @@ fn add_keyword_span(
     }
 }
 
-fn is_punctuation(ch: char) -> bool {
+const fn is_punctuation(ch: char) -> bool {
     matches!(
         ch,
         '(' | ')'
@@ -367,7 +372,7 @@ impl Default for CodeTheme {
 }
 
 impl CodeTheme {
-    pub fn from_app_theme(theme: &crate::theme::Theme) -> Self {
+    pub const fn from_app_theme(theme: &crate::theme::Theme) -> Self {
         Self {
             text: theme.text,
             keyword: theme.primary,

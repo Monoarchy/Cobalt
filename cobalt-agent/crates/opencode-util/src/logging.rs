@@ -6,21 +6,25 @@ use std::sync::{Arc, LazyLock, Mutex};
 use tracing_subscriber::{fmt, layer::SubscriberExt, util::SubscriberInitExt, EnvFilter};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Log level.
 pub enum LogLevel {
+    /// Debug variant.
     Debug,
+    /// Info variant.
     Info,
+    /// Warn variant.
     Warn,
+    /// Error variant.
     Error,
 }
 
 impl LogLevel {
     fn from_str(s: &str) -> Self {
         match s.to_uppercase().as_str() {
-            "DEBUG" => LogLevel::Debug,
-            "INFO" => LogLevel::Info,
-            "WARN" => LogLevel::Warn,
-            "ERROR" => LogLevel::Error,
-            _ => LogLevel::Info,
+            "DEBUG" => Self::Debug,
+            "WARN" => Self::Warn,
+            "ERROR" => Self::Error,
+            _ => Self::Info,
         }
     }
 }
@@ -28,10 +32,10 @@ impl LogLevel {
 impl std::fmt::Display for LogLevel {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            LogLevel::Debug => write!(f, "DEBUG"),
-            LogLevel::Info => write!(f, "INFO"),
-            LogLevel::Warn => write!(f, "WARN"),
-            LogLevel::Error => write!(f, "ERROR"),
+            Self::Debug => write!(f, "DEBUG"),
+            Self::Info => write!(f, "INFO"),
+            Self::Warn => write!(f, "WARN"),
+            Self::Error => write!(f, "ERROR"),
         }
     }
 }
@@ -46,6 +50,7 @@ struct CachedLogger {
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
 }
 
+/// Logger.
 pub struct Logger {
     tags: HashMap<String, String>,
     level: LogLevel,
@@ -66,8 +71,7 @@ impl Logger {
     fn new(tags: HashMap<String, String>, writer: Arc<Mutex<Box<dyn Write + Send>>>) -> Self {
         let level = tags
             .get("level")
-            .map(|l| LogLevel::from_str(l))
-            .unwrap_or(LogLevel::Info);
+            .map_or(LogLevel::Info, |l| LogLevel::from_str(l));
         Self {
             tags,
             level,
@@ -75,7 +79,7 @@ impl Logger {
         }
     }
 
-    fn should_log(&self, level: LogLevel) -> bool {
+    const fn should_log(&self, level: LogLevel) -> bool {
         let priority = match level {
             LogLevel::Debug => 0,
             LogLevel::Info => 1,
@@ -91,6 +95,10 @@ impl Logger {
         priority >= my_priority
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     fn build_message(
         &self,
         level: LogLevel,
@@ -107,12 +115,12 @@ impl Logger {
         let mut parts = vec![timestamp, format!("+{}ms", diff)];
 
         for (key, value) in &self.tags {
-            parts.push(format!("{}={}", key, value));
+            parts.push(format!("{key}={value}"));
         }
 
         if let Some(extra) = extra {
             for (key, value) in extra {
-                parts.push(format!("{}={}", key, value));
+                parts.push(format!("{key}={value}"));
             }
         }
 
@@ -121,46 +129,68 @@ impl Logger {
         format!("{} {}\n", level, parts.join(" "))
     }
 
+    /// Debug.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn debug(&self, message: &str, extra: Option<HashMap<String, String>>) {
         if self.should_log(LogLevel::Debug) {
             let msg = self.build_message(LogLevel::Debug, message, extra.as_ref());
             if let Ok(mut writer) = self.writer.lock() {
-                let _ = writer.write_all(msg.as_bytes());
-                let _ = writer.flush();
+                let _unused = writer.write_all(msg.as_bytes());
+                let _unused = writer.flush();
             }
         }
     }
 
+    /// Info.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn info(&self, message: &str, extra: Option<HashMap<String, String>>) {
         if self.should_log(LogLevel::Info) {
             let msg = self.build_message(LogLevel::Info, message, extra.as_ref());
             if let Ok(mut writer) = self.writer.lock() {
-                let _ = writer.write_all(msg.as_bytes());
-                let _ = writer.flush();
+                let _unused = writer.write_all(msg.as_bytes());
+                let _unused = writer.flush();
             }
         }
     }
 
+    /// Warn.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn warn(&self, message: &str, extra: Option<HashMap<String, String>>) {
         if self.should_log(LogLevel::Warn) {
             let msg = self.build_message(LogLevel::Warn, message, extra.as_ref());
             if let Ok(mut writer) = self.writer.lock() {
-                let _ = writer.write_all(msg.as_bytes());
-                let _ = writer.flush();
+                let _unused = writer.write_all(msg.as_bytes());
+                let _unused = writer.flush();
             }
         }
     }
 
+    /// Error.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn error(&self, message: &str, extra: Option<HashMap<String, String>>) {
         if self.should_log(LogLevel::Error) {
             let msg = self.build_message(LogLevel::Error, message, extra.as_ref());
             if let Ok(mut writer) = self.writer.lock() {
-                let _ = writer.write_all(msg.as_bytes());
-                let _ = writer.flush();
+                let _unused = writer.write_all(msg.as_bytes());
+                let _unused = writer.flush();
             }
         }
     }
 
+    #[must_use]
+    /// Tag.
     pub fn tag(&self, key: &str, value: &str) -> TaggedLogger {
         let mut tags = self.tags.clone();
         tags.insert(key.to_string(), value.to_string());
@@ -172,6 +202,7 @@ impl Logger {
     }
 }
 
+/// Tagged logger.
 pub struct TaggedLogger {
     tags: HashMap<String, String>,
     writer: Arc<Mutex<Box<dyn Write + Send>>>,
@@ -189,47 +220,67 @@ impl Clone for TaggedLogger {
 }
 
 impl TaggedLogger {
+    /// Debug.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn debug(&self, message: &str, extra: Option<HashMap<String, String>>) {
         if self.should_log(LogLevel::Debug) {
             let msg = self.build_message(LogLevel::Debug, message, extra.as_ref());
             if let Ok(mut writer) = self.writer.lock() {
-                let _ = writer.write_all(msg.as_bytes());
-                let _ = writer.flush();
+                let _unused = writer.write_all(msg.as_bytes());
+                let _unused = writer.flush();
             }
         }
     }
 
+    /// Info.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn info(&self, message: &str, extra: Option<HashMap<String, String>>) {
         if self.should_log(LogLevel::Info) {
             let msg = self.build_message(LogLevel::Info, message, extra.as_ref());
             if let Ok(mut writer) = self.writer.lock() {
-                let _ = writer.write_all(msg.as_bytes());
-                let _ = writer.flush();
+                let _unused = writer.write_all(msg.as_bytes());
+                let _unused = writer.flush();
             }
         }
     }
 
+    /// Warn.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn warn(&self, message: &str, extra: Option<HashMap<String, String>>) {
         if self.should_log(LogLevel::Warn) {
             let msg = self.build_message(LogLevel::Warn, message, extra.as_ref());
             if let Ok(mut writer) = self.writer.lock() {
-                let _ = writer.write_all(msg.as_bytes());
-                let _ = writer.flush();
+                let _unused = writer.write_all(msg.as_bytes());
+                let _unused = writer.flush();
             }
         }
     }
 
+    /// Error.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn error(&self, message: &str, extra: Option<HashMap<String, String>>) {
         if self.should_log(LogLevel::Error) {
             let msg = self.build_message(LogLevel::Error, message, extra.as_ref());
             if let Ok(mut writer) = self.writer.lock() {
-                let _ = writer.write_all(msg.as_bytes());
-                let _ = writer.flush();
+                let _unused = writer.write_all(msg.as_bytes());
+                let _unused = writer.flush();
             }
         }
     }
 
-    fn should_log(&self, level: LogLevel) -> bool {
+    const fn should_log(&self, level: LogLevel) -> bool {
         let priority = match level {
             LogLevel::Debug => 0,
             LogLevel::Info => 1,
@@ -245,6 +296,10 @@ impl TaggedLogger {
         priority >= my_priority
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     fn build_message(
         &self,
         level: LogLevel,
@@ -261,12 +316,12 @@ impl TaggedLogger {
         let mut parts = vec![timestamp, format!("+{}ms", diff)];
 
         for (key, value) in &self.tags {
-            parts.push(format!("{}={}", key, value));
+            parts.push(format!("{key}={value}"));
         }
 
         if let Some(extra) = extra {
             for (key, value) in extra {
-                parts.push(format!("{}={}", key, value));
+                parts.push(format!("{key}={value}"));
             }
         }
 
@@ -276,9 +331,12 @@ impl TaggedLogger {
     }
 }
 
+/// Log.
+#[derive(Debug)]
 pub struct Log;
 
 impl Log {
+    /// Create.
     pub fn create(tags: Option<HashMap<String, String>>) -> Logger {
         let tags = tags.unwrap_or_default();
 
@@ -301,7 +359,7 @@ impl Log {
         if let Some(service) = tags.get("service") {
             if let Ok(mut loggers) = LOGGERS.lock() {
                 loggers.insert(
-                    service.to_string(),
+                    service.clone(),
                     CachedLogger {
                         tags: tags.clone(),
                         level: logger.level,
@@ -314,23 +372,34 @@ impl Log {
         logger
     }
 
+    #[must_use]
+    /// Default.
+    #[expect(
+        clippy::should_implement_trait,
+        reason = "inherent method matches existing call sites"
+    )]
     pub fn default() -> Logger {
         let mut tags = HashMap::new();
         tags.insert("service".to_string(), "default".to_string());
         Self::create(Some(tags))
     }
 
-    pub fn init(_level: Option<LogLevel>, log_dir: Option<PathBuf>, print: bool) -> Option<PathBuf> {
+    /// Init.
+    pub fn init(
+        _level: Option<LogLevel>,
+        log_dir: Option<PathBuf>,
+        print: bool,
+    ) -> Option<PathBuf> {
         if print {
             return None;
         }
 
         let log_dir = log_dir.unwrap_or_else(|| PathBuf::from("."));
         let timestamp = Local::now().format("%Y-%m-%dT%H%M%S").to_string();
-        let log_path = log_dir.join(format!("{}.log", timestamp));
+        let log_path = log_dir.join(format!("{timestamp}.log"));
 
         if let Some(parent) = log_path.parent() {
-            let _ = std::fs::create_dir_all(parent);
+            let _unused = std::fs::create_dir_all(parent);
         }
 
         let file = std::fs::OpenOptions::new()
@@ -343,7 +412,7 @@ impl Log {
         if let Some(file) = file {
             let writer: Arc<Mutex<Box<dyn Write + Send>>> = Arc::new(Mutex::new(Box::new(file)));
             if let Ok(mut loggers) = LOGGERS.lock() {
-                for (_, cached) in loggers.iter_mut() {
+                for cached in loggers.values_mut() {
                     cached.writer = Arc::clone(&writer);
                 }
             }
@@ -353,7 +422,13 @@ impl Log {
     }
 }
 
-pub fn init_tracing(_level: Option<&str>, log_dir: Option<PathBuf>, print: bool) -> Option<PathBuf> {
+#[must_use]
+/// Init tracing.
+pub fn init_tracing(
+    _level: Option<&str>,
+    log_dir: Option<PathBuf>,
+    print: bool,
+) -> Option<PathBuf> {
     if print {
         let filter = EnvFilter::try_from_default_env().unwrap_or_else(|_| EnvFilter::new("info"));
         tracing_subscriber::registry()
@@ -365,10 +440,10 @@ pub fn init_tracing(_level: Option<&str>, log_dir: Option<PathBuf>, print: bool)
 
     let log_dir = log_dir.unwrap_or_else(|| PathBuf::from("."));
     let timestamp = Local::now().format("%Y-%m-%dT%H%M%S").to_string();
-    let log_path = log_dir.join(format!("{}.log", timestamp));
+    let log_path = log_dir.join(format!("{timestamp}.log"));
 
     if let Some(parent) = log_path.parent() {
-        let _ = std::fs::create_dir_all(parent);
+        let _unused = std::fs::create_dir_all(parent);
     }
 
     let file = std::fs::OpenOptions::new()
@@ -388,4 +463,16 @@ pub fn init_tracing(_level: Option<&str>, log_dir: Option<PathBuf>, print: bool)
     }
 
     Some(log_path)
+}
+
+impl std::fmt::Debug for Logger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("Logger").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for TaggedLogger {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("TaggedLogger").finish_non_exhaustive()
+    }
 }

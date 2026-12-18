@@ -6,8 +6,8 @@ use sqlx::{FromRow, SqlitePool};
 use std::collections::HashMap;
 
 use opencode_types::{
-    MessagePart, MessageRole, Session, SessionMessage,
-    SessionShare, SessionStatus, SessionSummary, SessionTime, SessionUsage,
+    MessagePart, MessageRole, Session, SessionMessage, SessionShare, SessionStatus, SessionSummary,
+    SessionTime, SessionUsage,
 };
 
 use crate::database::DatabaseError;
@@ -42,6 +42,10 @@ struct SessionRow {
 }
 
 impl SessionRow {
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "value is non-negative by construction; cast is intentional"
+    )]
     fn into_session(self) -> Session {
         let summary = if self.summary_additions.is_some()
             || self.summary_deletions.is_some()
@@ -101,15 +105,24 @@ impl SessionRow {
     }
 }
 
+/// Session repository.
+#[derive(Debug)]
 pub struct SessionRepository {
     pool: SqlitePool,
 }
 
 impl SessionRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
 
+    /// Create.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn create(&self, session: &Session) -> Result<(), DatabaseError> {
         let summary_diffs = session
             .summary
@@ -131,7 +144,7 @@ impl SessionRepository {
         let usage = session.usage.as_ref();
 
         sqlx::query(
-            r#"
+            r"
             INSERT INTO sessions (
                 id, project_id, parent_id, slug, directory, title, version, share_url,
                 summary_additions, summary_deletions, summary_files, summary_diffs,
@@ -140,7 +153,7 @@ impl SessionRepository {
                 usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
                 status, created_at, updated_at, time_compacting, time_archived
             ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
-            "#,
+            ",
         )
         .bind(&session.id)
         .bind(&session.project_id)
@@ -154,32 +167,29 @@ impl SessionRepository {
             session
                 .summary
                 .as_ref()
-                .map(|s| s.additions as i64)
-                .unwrap_or(0),
+                .map_or(0, |s| s.additions.cast_signed()),
         )
         .bind(
             session
                 .summary
                 .as_ref()
-                .map(|s| s.deletions as i64)
-                .unwrap_or(0),
+                .map_or(0, |s| s.deletions.cast_signed()),
         )
         .bind(
             session
                 .summary
                 .as_ref()
-                .map(|s| s.files as i64)
-                .unwrap_or(0),
+                .map_or(0, |s| s.files.cast_signed()),
         )
         .bind(summary_diffs)
         .bind(revert_json)
         .bind(permission_json)
-        .bind(usage.map(|u| u.input_tokens as i64).unwrap_or(0))
-        .bind(usage.map(|u| u.output_tokens as i64).unwrap_or(0))
-        .bind(usage.map(|u| u.reasoning_tokens as i64).unwrap_or(0))
-        .bind(usage.map(|u| u.cache_write_tokens as i64).unwrap_or(0))
-        .bind(usage.map(|u| u.cache_read_tokens as i64).unwrap_or(0))
-        .bind(usage.map(|u| u.total_cost).unwrap_or(0.0))
+        .bind(usage.map_or(0, |u| u.input_tokens.cast_signed()))
+        .bind(usage.map_or(0, |u| u.output_tokens.cast_signed()))
+        .bind(usage.map_or(0, |u| u.reasoning_tokens.cast_signed()))
+        .bind(usage.map_or(0, |u| u.cache_write_tokens.cast_signed()))
+        .bind(usage.map_or(0, |u| u.cache_read_tokens.cast_signed()))
+        .bind(usage.map_or(0.0, |u| u.total_cost))
         .bind(status_to_string(&session.status))
         .bind(session.time.created)
         .bind(session.time.updated)
@@ -192,25 +202,35 @@ impl SessionRepository {
         Ok(())
     }
 
+    /// Get.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn get(&self, id: &str) -> Result<Option<Session>, DatabaseError> {
         let row = sqlx::query_as::<_, SessionRow>(
-            r#"SELECT 
+            r"SELECT 
                 id, project_id, parent_id, slug, directory, title, version, share_url,
                 summary_additions, summary_deletions, summary_files, summary_diffs,
                 revert, permission,
                 usage_input_tokens, usage_output_tokens, usage_reasoning_tokens,
                 usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
                 status, created_at, updated_at, time_compacting, time_archived
-            FROM sessions WHERE id = ?"#,
+            FROM sessions WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)
         .await
         .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
 
-        Ok(row.map(|r| r.into_session()))
+        Ok(row.map(SessionRow::into_session))
     }
 
+    /// List.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn list(
         &self,
         project_id: Option<&str>,
@@ -218,7 +238,7 @@ impl SessionRepository {
     ) -> Result<Vec<Session>, DatabaseError> {
         let rows = match project_id {
             Some(pid) => sqlx::query_as::<_, SessionRow>(
-                r#"SELECT 
+                r"SELECT 
                         id, project_id, parent_id, slug, directory, title, version, share_url,
                         summary_additions, summary_deletions, summary_files, summary_diffs,
                         revert, permission,
@@ -226,7 +246,7 @@ impl SessionRepository {
                         usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
                         status, created_at, updated_at, time_compacting, time_archived
                     FROM sessions WHERE project_id = ? 
-                    ORDER BY updated_at DESC LIMIT ?"#,
+                    ORDER BY updated_at DESC LIMIT ?",
             )
             .bind(pid)
             .bind(limit)
@@ -234,7 +254,7 @@ impl SessionRepository {
             .await
             .map_err(|e| DatabaseError::QueryError(e.to_string()))?,
             None => sqlx::query_as::<_, SessionRow>(
-                r#"SELECT 
+                r"SELECT 
                         id, project_id, parent_id, slug, directory, title, version, share_url,
                         summary_additions, summary_deletions, summary_files, summary_diffs,
                         revert, permission,
@@ -242,7 +262,7 @@ impl SessionRepository {
                         usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
                         status, created_at, updated_at, time_compacting, time_archived
                     FROM sessions 
-                    ORDER BY updated_at DESC LIMIT ?"#,
+                    ORDER BY updated_at DESC LIMIT ?",
             )
             .bind(limit)
             .fetch_all(&self.pool)
@@ -250,9 +270,14 @@ impl SessionRepository {
             .map_err(|e| DatabaseError::QueryError(e.to_string()))?,
         };
 
-        Ok(rows.into_iter().map(|r| r.into_session()).collect())
+        Ok(rows.into_iter().map(SessionRow::into_session).collect())
     }
 
+    /// Update.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn update(&self, session: &Session) -> Result<(), DatabaseError> {
         let summary_diffs = session
             .summary
@@ -274,7 +299,7 @@ impl SessionRepository {
         let usage = session.usage.as_ref();
 
         sqlx::query(
-            r#"
+            r"
             UPDATE sessions SET
                 title = ?, version = ?, share_url = ?,
                 summary_additions = ?, summary_deletions = ?, summary_files = ?, summary_diffs = ?,
@@ -283,7 +308,7 @@ impl SessionRepository {
                 usage_cache_write_tokens = ?, usage_cache_read_tokens = ?, usage_total_cost = ?,
                 status = ?, updated_at = ?, time_compacting = ?, time_archived = ?
             WHERE id = ?
-            "#,
+            ",
         )
         .bind(&session.title)
         .bind(&session.version)
@@ -292,32 +317,29 @@ impl SessionRepository {
             session
                 .summary
                 .as_ref()
-                .map(|s| s.additions as i64)
-                .unwrap_or(0),
+                .map_or(0, |s| s.additions.cast_signed()),
         )
         .bind(
             session
                 .summary
                 .as_ref()
-                .map(|s| s.deletions as i64)
-                .unwrap_or(0),
+                .map_or(0, |s| s.deletions.cast_signed()),
         )
         .bind(
             session
                 .summary
                 .as_ref()
-                .map(|s| s.files as i64)
-                .unwrap_or(0),
+                .map_or(0, |s| s.files.cast_signed()),
         )
         .bind(summary_diffs)
         .bind(revert_json)
         .bind(permission_json)
-        .bind(usage.map(|u| u.input_tokens as i64).unwrap_or(0))
-        .bind(usage.map(|u| u.output_tokens as i64).unwrap_or(0))
-        .bind(usage.map(|u| u.reasoning_tokens as i64).unwrap_or(0))
-        .bind(usage.map(|u| u.cache_write_tokens as i64).unwrap_or(0))
-        .bind(usage.map(|u| u.cache_read_tokens as i64).unwrap_or(0))
-        .bind(usage.map(|u| u.total_cost).unwrap_or(0.0))
+        .bind(usage.map_or(0, |u| u.input_tokens.cast_signed()))
+        .bind(usage.map_or(0, |u| u.output_tokens.cast_signed()))
+        .bind(usage.map_or(0, |u| u.reasoning_tokens.cast_signed()))
+        .bind(usage.map_or(0, |u| u.cache_write_tokens.cast_signed()))
+        .bind(usage.map_or(0, |u| u.cache_read_tokens.cast_signed()))
+        .bind(usage.map_or(0.0, |u| u.total_cost))
         .bind(status_to_string(&session.status))
         .bind(session.time.updated)
         .bind(session.time.compacting)
@@ -330,6 +352,11 @@ impl SessionRepository {
         Ok(())
     }
 
+    /// Delete.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn delete(&self, id: &str) -> Result<(), DatabaseError> {
         sqlx::query("DELETE FROM sessions WHERE id = ?")
             .bind(id)
@@ -340,9 +367,14 @@ impl SessionRepository {
         Ok(())
     }
 
+    /// List children.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn list_children(&self, parent_id: &str) -> Result<Vec<Session>, DatabaseError> {
         let rows = sqlx::query_as::<_, SessionRow>(
-            r#"SELECT 
+            r"SELECT 
                 id, project_id, parent_id, slug, directory, title, version, share_url,
                 summary_additions, summary_deletions, summary_files, summary_diffs,
                 revert, permission,
@@ -350,18 +382,18 @@ impl SessionRepository {
                 usage_cache_write_tokens, usage_cache_read_tokens, usage_total_cost,
                 status, created_at, updated_at, time_compacting, time_archived
             FROM sessions WHERE parent_id = ? 
-            ORDER BY created_at DESC"#,
+            ORDER BY created_at DESC",
         )
         .bind(parent_id)
         .fetch_all(&self.pool)
         .await
         .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
 
-        Ok(rows.into_iter().map(|r| r.into_session()).collect())
+        Ok(rows.into_iter().map(SessionRow::into_session).collect())
     }
 }
 
-fn status_to_string(status: &SessionStatus) -> &'static str {
+const fn status_to_string(status: &SessionStatus) -> &'static str {
     match status {
         SessionStatus::Active => "active",
         SessionStatus::Completed => "completed",
@@ -379,15 +411,24 @@ fn string_to_status(s: &str) -> SessionStatus {
     }
 }
 
+/// Message repository.
+#[derive(Debug)]
 pub struct MessageRepository {
     pool: SqlitePool,
 }
 
 impl MessageRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
 
+    /// Create.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn create(&self, message: &SessionMessage) -> Result<(), DatabaseError> {
         let data_json = serde_json::to_string(&message.parts)
             .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
@@ -400,10 +441,10 @@ impl MessageRepository {
         };
 
         sqlx::query(
-            r#"
+            r"
             INSERT INTO messages (id, session_id, role, created_at, data)
             VALUES (?, ?, ?, ?, ?)
-            "#,
+            ",
         )
         .bind(&message.id)
         .bind(&message.session_id)
@@ -417,6 +458,11 @@ impl MessageRepository {
         Ok(())
     }
 
+    /// Upsert.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn upsert(&self, message: &SessionMessage) -> Result<(), DatabaseError> {
         let data_json = serde_json::to_string(&message.parts)
             .map_err(|e| DatabaseError::QueryError(e.to_string()))?;
@@ -429,7 +475,7 @@ impl MessageRepository {
         };
 
         sqlx::query(
-            r#"
+            r"
             INSERT INTO messages (id, session_id, role, created_at, data)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(id) DO UPDATE SET
@@ -437,7 +483,7 @@ impl MessageRepository {
                 role = excluded.role,
                 created_at = excluded.created_at,
                 data = excluded.data
-            "#,
+            ",
         )
         .bind(&message.id)
         .bind(&message.session_id)
@@ -451,6 +497,11 @@ impl MessageRepository {
         Ok(())
     }
 
+    /// List for session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn list_for_session(
         &self,
         session_id: &str,
@@ -465,8 +516,8 @@ impl MessageRepository {
         }
 
         let rows = sqlx::query_as::<_, MessageRow>(
-            r#"SELECT id, session_id, role, created_at, data 
-               FROM messages WHERE session_id = ? ORDER BY created_at ASC"#,
+            r"SELECT id, session_id, role, created_at, data 
+               FROM messages WHERE session_id = ? ORDER BY created_at ASC",
         )
         .bind(session_id)
         .fetch_all(&self.pool)
@@ -506,6 +557,11 @@ impl MessageRepository {
         Ok(messages)
     }
 
+    /// Get.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn get(&self, id: &str) -> Result<Option<SessionMessage>, DatabaseError> {
         #[derive(FromRow)]
         struct MessageRow {
@@ -517,8 +573,8 @@ impl MessageRepository {
         }
 
         let row = sqlx::query_as::<_, MessageRow>(
-            r#"SELECT id, session_id, role, created_at, data 
-               FROM messages WHERE id = ?"#,
+            r"SELECT id, session_id, role, created_at, data 
+               FROM messages WHERE id = ?",
         )
         .bind(id)
         .fetch_optional(&self.pool)
@@ -556,6 +612,11 @@ impl MessageRepository {
         }
     }
 
+    /// Delete.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn delete(&self, id: &str) -> Result<(), DatabaseError> {
         sqlx::query("DELETE FROM messages WHERE id = ?")
             .bind(id)
@@ -566,6 +627,11 @@ impl MessageRepository {
         Ok(())
     }
 
+    /// Delete for session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn delete_for_session(&self, session_id: &str) -> Result<(), DatabaseError> {
         sqlx::query("DELETE FROM messages WHERE session_id = ?")
             .bind(session_id)
@@ -578,23 +644,38 @@ impl MessageRepository {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Todo item.
 pub struct TodoItem {
+    /// Id.
     pub id: String,
+    /// Content.
     pub content: String,
+    /// Status.
     pub status: String,
+    /// Priority.
     pub priority: String,
+    /// Position.
     pub position: i64,
 }
 
+/// Todo repository.
+#[derive(Debug)]
 pub struct TodoRepository {
     pool: SqlitePool,
 }
 
 impl TodoRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
 
+    /// List for session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn list_for_session(&self, session_id: &str) -> Result<Vec<TodoItem>, DatabaseError> {
         #[derive(FromRow)]
         struct TodoRow {
@@ -606,8 +687,8 @@ impl TodoRepository {
         }
 
         let rows = sqlx::query_as::<_, TodoRow>(
-            r#"SELECT todo_id, content, status, priority, position 
-               FROM todos WHERE session_id = ? ORDER BY position ASC"#,
+            r"SELECT todo_id, content, status, priority, position 
+               FROM todos WHERE session_id = ? ORDER BY position ASC",
         )
         .bind(session_id)
         .fetch_all(&self.pool)
@@ -628,11 +709,16 @@ impl TodoRepository {
         Ok(todos)
     }
 
+    /// Upsert.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn upsert(&self, session_id: &str, todo: &TodoItem) -> Result<(), DatabaseError> {
         let now = Utc::now().timestamp_millis();
 
         sqlx::query(
-            r#"
+            r"
             INSERT INTO todos (session_id, todo_id, content, status, priority, position, created_at, updated_at)
             VALUES (?, ?, ?, ?, ?, ?, ?, ?)
             ON CONFLICT(session_id, todo_id) DO UPDATE SET
@@ -641,7 +727,7 @@ impl TodoRepository {
                 priority = excluded.priority,
                 position = excluded.position,
                 updated_at = excluded.updated_at
-            "#
+            "
         )
         .bind(session_id)
         .bind(&todo.id)
@@ -658,6 +744,11 @@ impl TodoRepository {
         Ok(())
     }
 
+    /// Delete.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn delete(&self, session_id: &str, todo_id: &str) -> Result<(), DatabaseError> {
         sqlx::query("DELETE FROM todos WHERE session_id = ? AND todo_id = ?")
             .bind(session_id)
@@ -669,6 +760,11 @@ impl TodoRepository {
         Ok(())
     }
 
+    /// Delete for session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn delete_for_session(&self, session_id: &str) -> Result<(), DatabaseError> {
         sqlx::query("DELETE FROM todos WHERE session_id = ?")
             .bind(session_id)
@@ -681,22 +777,36 @@ impl TodoRepository {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Session share row.
 pub struct SessionShareRow {
+    /// Session id.
     pub session_id: String,
+    /// Id.
     pub id: String,
+    /// Secret.
     pub secret: String,
+    /// Url.
     pub url: String,
 }
 
+/// Share repository.
+#[derive(Debug)]
 pub struct ShareRepository {
     pool: SqlitePool,
 }
 
 impl ShareRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
 
+    /// Get.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn get(&self, session_id: &str) -> Result<Option<SessionShareRow>, DatabaseError> {
         #[derive(FromRow)]
         struct ShareRow {
@@ -707,7 +817,7 @@ impl ShareRepository {
         }
 
         let row = sqlx::query_as::<_, ShareRow>(
-            r#"SELECT session_id, id, secret, url FROM session_shares WHERE session_id = ?"#,
+            r"SELECT session_id, id, secret, url FROM session_shares WHERE session_id = ?",
         )
         .bind(session_id)
         .fetch_optional(&self.pool)
@@ -722,18 +832,23 @@ impl ShareRepository {
         }))
     }
 
+    /// Upsert.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn upsert(&self, share: &SessionShareRow) -> Result<(), DatabaseError> {
         let now = Utc::now().timestamp_millis();
 
         sqlx::query(
-            r#"
+            r"
             INSERT INTO session_shares (session_id, id, secret, url, created_at)
             VALUES (?, ?, ?, ?, ?)
             ON CONFLICT(session_id) DO UPDATE SET
                 id = excluded.id,
                 secret = excluded.secret,
                 url = excluded.url
-            "#,
+            ",
         )
         .bind(&share.session_id)
         .bind(&share.id)
@@ -747,6 +862,11 @@ impl ShareRepository {
         Ok(())
     }
 
+    /// Delete.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn delete(&self, session_id: &str) -> Result<(), DatabaseError> {
         sqlx::query("DELETE FROM session_shares WHERE session_id = ?")
             .bind(session_id)
@@ -759,30 +879,52 @@ impl ShareRepository {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Part row.
 pub struct PartRow {
+    /// Id.
     pub id: String,
+    /// Message id.
     pub message_id: String,
+    /// Session id.
     pub session_id: String,
+    /// Part type.
     pub part_type: String,
+    /// Text.
     pub text: Option<String>,
+    /// Tool name.
     pub tool_name: Option<String>,
+    /// Tool call id.
     pub tool_call_id: Option<String>,
+    /// Tool arguments.
     pub tool_arguments: Option<String>,
+    /// Tool result.
     pub tool_result: Option<String>,
+    /// Tool error.
     pub tool_error: Option<String>,
+    /// Tool status.
     pub tool_status: Option<String>,
+    /// Sort order.
     pub sort_order: i64,
 }
 
+/// Part repository.
+#[derive(Debug)]
 pub struct PartRepository {
     pool: SqlitePool,
 }
 
 impl PartRepository {
-    pub fn new(pool: SqlitePool) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(pool: SqlitePool) -> Self {
         Self { pool }
     }
 
+    /// List for message.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn list_for_message(&self, message_id: &str) -> Result<Vec<PartRow>, DatabaseError> {
         #[derive(FromRow)]
         struct Row {
@@ -801,10 +943,10 @@ impl PartRepository {
         }
 
         let rows = sqlx::query_as::<_, Row>(
-            r#"SELECT id, message_id, session_id, part_type, text, 
+            r"SELECT id, message_id, session_id, part_type, text, 
                       tool_name, tool_call_id, tool_arguments, tool_result, 
                       tool_error, tool_status, sort_order
-               FROM parts WHERE message_id = ? ORDER BY sort_order ASC"#,
+               FROM parts WHERE message_id = ? ORDER BY sort_order ASC",
         )
         .bind(message_id)
         .fetch_all(&self.pool)
@@ -830,6 +972,11 @@ impl PartRepository {
             .collect())
     }
 
+    /// List for session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn list_for_session(&self, session_id: &str) -> Result<Vec<PartRow>, DatabaseError> {
         #[derive(FromRow)]
         struct Row {
@@ -848,10 +995,10 @@ impl PartRepository {
         }
 
         let rows = sqlx::query_as::<_, Row>(
-            r#"SELECT id, message_id, session_id, part_type, text, 
+            r"SELECT id, message_id, session_id, part_type, text, 
                       tool_name, tool_call_id, tool_arguments, tool_result, 
                       tool_error, tool_status, sort_order
-               FROM parts WHERE session_id = ? ORDER BY sort_order ASC"#,
+               FROM parts WHERE session_id = ? ORDER BY sort_order ASC",
         )
         .bind(session_id)
         .fetch_all(&self.pool)
@@ -877,11 +1024,16 @@ impl PartRepository {
             .collect())
     }
 
+    /// Upsert.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn upsert(&self, part: &PartRow) -> Result<(), DatabaseError> {
         let now = Utc::now().timestamp_millis();
 
         sqlx::query(
-            r#"
+            r"
             INSERT INTO parts (id, message_id, session_id, part_type, text, 
                               tool_name, tool_call_id, tool_arguments, tool_result, 
                               tool_error, tool_status, sort_order, created_at)
@@ -895,7 +1047,7 @@ impl PartRepository {
                 tool_error = excluded.tool_error,
                 tool_status = excluded.tool_status,
                 sort_order = excluded.sort_order
-            "#,
+            ",
         )
         .bind(&part.id)
         .bind(&part.message_id)
@@ -917,6 +1069,11 @@ impl PartRepository {
         Ok(())
     }
 
+    /// Delete.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn delete(&self, id: &str) -> Result<(), DatabaseError> {
         sqlx::query("DELETE FROM parts WHERE id = ?")
             .bind(id)
@@ -927,6 +1084,11 @@ impl PartRepository {
         Ok(())
     }
 
+    /// Delete for message.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn delete_for_message(&self, message_id: &str) -> Result<(), DatabaseError> {
         sqlx::query("DELETE FROM parts WHERE message_id = ?")
             .bind(message_id)
@@ -937,6 +1099,11 @@ impl PartRepository {
         Ok(())
     }
 
+    /// Delete for session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn delete_for_session(&self, session_id: &str) -> Result<(), DatabaseError> {
         sqlx::query("DELETE FROM parts WHERE session_id = ?")
             .bind(session_id)

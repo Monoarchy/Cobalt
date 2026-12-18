@@ -9,11 +9,16 @@ use ratatui::{
 use crate::theme::Theme;
 
 #[derive(Clone, Debug)]
+/// Theme option.
 pub struct ThemeOption {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
 }
 
+/// Theme list dialog.
+#[derive(Debug)]
 pub struct ThemeListDialog {
     options: Vec<ThemeOption>,
     filtered: Vec<usize>,
@@ -24,6 +29,8 @@ pub struct ThemeListDialog {
 }
 
 impl ThemeListDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         let mut state = ListState::default();
         state.select(Some(0));
@@ -37,12 +44,14 @@ impl ThemeListDialog {
         }
     }
 
+    /// Set options.
     pub fn set_options(&mut self, mut options: Vec<ThemeOption>) {
-        options.sort_by(|a, b| a.name.to_lowercase().cmp(&b.name.to_lowercase()));
+        options.sort_by_key(|a| a.name.to_lowercase());
         self.options = options;
         self.filter();
     }
 
+    /// Open.
     pub fn open(&mut self, current_theme: &str) {
         self.open = true;
         self.initial_theme = canonical_theme_id(current_theme);
@@ -64,18 +73,24 @@ impl ThemeListDialog {
         });
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    #[must_use]
+    /// Initial theme id.
     pub fn initial_theme_id(&self) -> &str {
         &self.initial_theme
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected > 0 {
@@ -84,6 +99,7 @@ impl ThemeListDialog {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected < self.filtered.len().saturating_sub(1) {
@@ -92,16 +108,20 @@ impl ThemeListDialog {
         }
     }
 
+    /// Handle input.
     pub fn handle_input(&mut self, c: char) {
         self.query.push(c);
         self.filter();
     }
 
+    /// Handle backspace.
     pub fn handle_backspace(&mut self) {
         self.query.pop();
         self.filter();
     }
 
+    #[must_use]
+    /// Selected theme id.
     pub fn selected_theme_id(&self) -> Option<String> {
         self.state
             .selected()
@@ -126,7 +146,8 @@ impl ThemeListDialog {
         });
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -165,7 +186,7 @@ impl ThemeListDialog {
             layout[0],
         );
 
-        let items: Vec<ListItem> = self
+        let items: Vec<ListItem<'_>> = self
             .filtered
             .iter()
             .filter_map(|idx| self.options.get(*idx))
@@ -208,7 +229,6 @@ impl Default for ThemeListDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-
 
 fn canonical_theme_id(name: &str) -> String {
     let trimmed = name.trim();

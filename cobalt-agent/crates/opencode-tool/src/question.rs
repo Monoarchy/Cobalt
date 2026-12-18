@@ -4,10 +4,14 @@ use std::io::{self, BufRead, Write};
 
 use crate::{Tool, ToolContext, ToolError, ToolResult};
 
+/// Question tool.
+#[derive(Debug)]
 pub struct QuestionTool;
 
 impl QuestionTool {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self
     }
 }
@@ -45,11 +49,11 @@ struct QuestionResponse {
 
 #[async_trait]
 impl Tool for QuestionTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "question"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Ask the user clarifying questions during execution. Use to gather preferences, clarify ambiguous requests, or get decisions on implementation choices."
     }
 
@@ -106,7 +110,7 @@ impl Tool for QuestionTool {
 
         let mut all_answers: Vec<String> = Vec::new();
 
-        for q in input.questions.iter() {
+        for q in &input.questions {
             let answer = ask_question(q)?;
             all_answers.extend(answer);
         }
@@ -131,7 +135,7 @@ fn ask_question(q: &QuestionDef) -> Result<Vec<String>, ToolError> {
     println!();
 
     if let Some(ref header) = q.header {
-        println!("┌─ {} ─────────────────", header);
+        println!("┌─ {header} ─────────────────");
     } else {
         println!("┌─ Question ─────────────────");
     }

@@ -6,21 +6,57 @@
 
 use std::sync::Arc;
 
+#[expect(clippy::expect_used, reason = "test fixture setup")]
+fn temp_home_with_omo_agents() {
+    let unique = format!(
+        "cobalt-route-test-{}-{}",
+        std::process::id(),
+        std::time::SystemTime::now()
+            .duration_since(std::time::UNIX_EPOCH)
+            .map_or(0, |d| d.as_nanos())
+    );
+    let home = std::env::temp_dir().join(unique);
+    std::fs::create_dir_all(home.join(".omo")).expect("create temp .omo");
+    std::fs::write(
+        home.join(".omo/omo.jsonc"),
+        r#"{
+  "agents": {
+    "gilfoyle": { "model": "opencode/space-bunny-free" },
+    "atlas": { "model": "opencode/space-bunny-free" },
+    "oracle": { "model": "opencode/space-bunny-free" },
+    "sisyphus": { "model": "opencode/space-bunny-free" }
+  }
+}"#,
+    )
+    .expect("write temp omo.jsonc");
+    std::env::set_var("HOME", &home);
+    std::env::set_var("XDG_CONFIG_HOME", home.join(".config"));
+}
+
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 async fn serve_router() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
         .expect("bind a loopback port");
     let base_url = format!("http://{}", listener.local_addr().unwrap());
-    let app = opencode_server::routes::router()
-        .with_state(Arc::new(opencode_server::ServerState::new()));
+    let app =
+        opencode_server::routes::router().with_state(Arc::new(opencode_server::ServerState::new()));
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _unused = axum::serve(listener, app).await;
     });
     base_url
 }
 
 #[tokio::test]
 async fn agent_listing_exposes_the_model_each_agent_declares() {
+    temp_home_with_omo_agents();
     let base_url = serve_router().await;
     let agents: Vec<serde_json::Value> = reqwest::Client::new()
         .get(format!("{base_url}/agent"))

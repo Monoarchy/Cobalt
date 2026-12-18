@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,19 +10,23 @@ use crate::{
 const VERCEL_API_URL: &str = "https://api.vercel.ai/v1/chat/completions";
 
 #[derive(Debug, Clone)]
+/// Vercel config.
 pub struct VercelConfig {
+    /// Api key.
     pub api_key: String,
+    /// Base url.
     pub base_url: Option<String>,
 }
 
 #[derive(Debug)]
+/// Vercel provider.
 pub struct VercelProvider {
-    client: Client,
     config: VercelConfig,
     models: Vec<ModelInfo>,
 }
 
 impl VercelProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self::with_config(VercelConfig {
             api_key: api_key.into(),
@@ -31,12 +34,14 @@ impl VercelProvider {
         })
     }
 
+    #[must_use]
+    /// With config.
     pub fn with_config(config: VercelConfig) -> Self {
         let models = vec![ModelInfo {
             id: "v0-1.0-md".to_string(),
             name: "v0 1.0 (Markdown)".to_string(),
             provider: "vercel".to_string(),
-            context_window: 128000,
+            context_window: 128_000,
             max_output_tokens: 8192,
             supports_vision: true,
             supports_tools: false,
@@ -44,23 +49,18 @@ impl VercelProvider {
             cost_per_million_output: 0.0,
         }];
 
-        Self {
-            client: Client::new(),
-            config,
-            models,
-        }
+        Self { config, models }
     }
 
-    fn convert_request(&self, request: ChatRequest) -> VercelRequest {
+    fn convert_request(request: ChatRequest) -> VercelRequest {
         let messages: Vec<VercelMessage> = request
             .messages
             .into_iter()
             .map(|msg| VercelMessage {
                 role: match msg.role {
                     Role::System => "system".to_string(),
-                    Role::User => "user".to_string(),
+                    Role::User | Role::Tool => "user".to_string(),
                     Role::Assistant => "assistant".to_string(),
-                    Role::Tool => "user".to_string(),
                 },
                 content: match msg.content {
                     Content::Text(t) => VercelContent::Text(t),
@@ -108,11 +108,11 @@ impl VercelProvider {
 
 #[async_trait]
 impl Provider for VercelProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "vercel"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Vercel AI"
     }
 
@@ -128,7 +128,7 @@ impl Provider for VercelProvider {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
         let url = self.config.base_url.as_deref().unwrap_or(VERCEL_API_URL);
-        let vercel_request = self.convert_request(request);
+        let vercel_request = Self::convert_request(request);
 
         let response = client
             .post(url)
@@ -143,7 +143,7 @@ impl Provider for VercelProvider {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             return Err(ProviderError::api_error_with_status(
-                format!("{}: {}", status, body),
+                format!("{status}: {body}"),
                 status.as_u16(),
             ));
         }
@@ -160,7 +160,7 @@ impl Provider for VercelProvider {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
         let url = self.config.base_url.as_deref().unwrap_or(VERCEL_API_URL);
-        let mut vercel_request = self.convert_request(request);
+        let mut vercel_request = Self::convert_request(request);
         vercel_request.stream = true;
 
         let response = client
@@ -177,7 +177,7 @@ impl Provider for VercelProvider {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             return Err(ProviderError::api_error_with_status(
-                format!("{}: {}", status, body),
+                format!("{status}: {body}"),
                 status.as_u16(),
             ));
         }
@@ -188,8 +188,7 @@ impl Provider for VercelProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if data == "[DONE]" {
                                 return Ok(StreamEvent::Done);
                             }
@@ -270,6 +269,10 @@ struct VercelResponseMessage {
 }
 
 #[derive(Debug, Deserialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names mirror the Vercel API wire format"
+)]
 struct VercelUsage {
     prompt_tokens: u64,
     completion_tokens: u64,

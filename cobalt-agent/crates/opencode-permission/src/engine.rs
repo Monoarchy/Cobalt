@@ -4,48 +4,73 @@ use std::collections::HashMap;
 use opencode_plugin::{HookContext, HookEvent};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Permission info.
 pub struct PermissionInfo {
+    /// Id.
     pub id: String,
+    /// Permission type.
     pub permission_type: String,
+    /// Pattern.
     pub pattern: Option<Pattern>,
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
+    /// Call id.
     pub call_id: Option<String>,
+    /// Message.
     pub message: String,
+    /// Metadata.
     pub metadata: HashMap<String, serde_json::Value>,
+    /// Time.
     pub time: TimeInfo,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Time info.
 pub struct TimeInfo {
+    /// Created.
     pub created: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+/// Pattern.
 pub enum Pattern {
+    /// Single variant.
     Single(String),
+    /// Multiple variant.
     Multiple(Vec<String>),
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+/// Response.
 pub enum Response {
+    /// Once variant.
     Once,
+    /// Always variant.
     Always,
+    /// Reject variant.
     Reject,
 }
 
 #[derive(Debug, Clone)]
+/// Pending permission.
 pub struct PendingPermission {
+    /// Info.
     pub info: PermissionInfo,
 }
 
+#[derive(Debug)]
+/// Permission engine.
 pub struct PermissionEngine {
     pending: HashMap<String, HashMap<String, PendingPermission>>,
     approved: HashMap<String, HashMap<String, bool>>,
 }
 
 impl PermissionEngine {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             pending: HashMap::new(),
@@ -53,10 +78,14 @@ impl PermissionEngine {
         }
     }
 
-    pub fn pending(&self) -> &HashMap<String, HashMap<String, PendingPermission>> {
+    #[must_use]
+    /// Pending.
+    pub const fn pending(&self) -> &HashMap<String, HashMap<String, PendingPermission>> {
         &self.pending
     }
 
+    #[must_use]
+    /// List.
     pub fn list(&self) -> Vec<&PermissionInfo> {
         let mut result: Vec<&PermissionInfo> = Vec::new();
         for items in self.pending.values() {
@@ -82,6 +111,8 @@ impl PermissionEngine {
             .all(|k| patterns.iter().any(|p| wildcard_match(k, p)))
     }
 
+    #[must_use]
+    /// Is approved.
     pub fn is_approved(
         &self,
         session_id: &str,
@@ -94,6 +125,11 @@ impl PermissionEngine {
         Self::covered(&keys, approved_for_session)
     }
 
+    /// Ask.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn ask(&mut self, info: PermissionInfo) -> Result<(), PermissionError> {
         let session_id = info.session_id.clone();
         let permission_id = info.id.clone();
@@ -138,12 +174,17 @@ impl PermissionEngine {
 
         self.pending
             .entry(session_id.clone())
-            .or_insert_with(HashMap::new)
+            .or_default()
             .insert(permission_id, PendingPermission { info });
 
         Ok(())
     }
 
+    /// Espond.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn respond(
         &mut self,
         session_id: &str,
@@ -162,15 +203,12 @@ impl PermissionEngine {
             return Err(PermissionError::Rejected {
                 session_id: session_id.to_string(),
                 permission_id: permission_id.to_string(),
-                tool_call_id: match_item.info.call_id.clone(),
+                tool_call_id: match_item.info.call_id,
             });
         }
 
         if response == Response::Always {
-            let approved_session = self
-                .approved
-                .entry(session_id.to_string())
-                .or_insert_with(HashMap::new);
+            let approved_session = self.approved.entry(session_id.to_string()).or_default();
             let approve_keys = Self::to_keys(
                 match_item.info.pattern.as_ref(),
                 &match_item.info.permission_type,
@@ -183,6 +221,7 @@ impl PermissionEngine {
         Ok(())
     }
 
+    /// Clear session.
     pub fn clear_session(&mut self, session_id: &str) {
         self.pending.remove(session_id);
         self.approved.remove(session_id);
@@ -218,18 +257,15 @@ fn wildcard_match(text: &str, pattern: &str) -> bool {
         return true;
     }
 
-    if pattern.starts_with('*') && pattern.ends_with('*') {
-        let middle = &pattern[1..pattern.len() - 1];
+    if let Some(middle) = pattern.strip_prefix('*').and_then(|s| s.strip_suffix('*')) {
         return text.contains(middle);
     }
 
-    if pattern.starts_with('*') {
-        let suffix = &pattern[1..];
+    if let Some(suffix) = pattern.strip_prefix('*') {
         return text.ends_with(suffix);
     }
 
-    if pattern.ends_with('*') {
-        let prefix = &pattern[..pattern.len() - 1];
+    if let Some(prefix) = pattern.strip_suffix('*') {
         return text.starts_with(prefix);
     }
 
@@ -237,14 +273,20 @@ fn wildcard_match(text: &str, pattern: &str) -> bool {
 }
 
 #[derive(Debug, thiserror::Error)]
+/// Permission error.
 pub enum PermissionError {
     #[error("Permission not found: {0}/{1}")]
+    /// Not found variant.
     NotFound(String, String),
 
     #[error("Permission rejected")]
+    /// Rejected variant.
     Rejected {
+        /// Session id.
         session_id: String,
+        /// Permission id.
         permission_id: String,
+        /// Tool call id.
         tool_call_id: Option<String>,
     },
 }

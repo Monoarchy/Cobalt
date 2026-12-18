@@ -4,23 +4,44 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use tokio::fs;
 use tokio::io::AsyncWriteExt;
 
+/// Max lines constant.
 pub const MAX_LINES: usize = 2000;
+/// Max bytes constant.
 pub const MAX_BYTES: usize = 50 * 1024;
+/// Cleanup retention days constant.
 pub const CLEANUP_RETENTION_DAYS: u64 = 7;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Truncation result.
 pub struct TruncationResult {
+    /// Truncated.
     pub truncated: bool,
+    /// Original lines.
     pub original_lines: usize,
+    /// Original bytes.
     pub original_bytes: usize,
+    /// Truncated lines.
     pub truncated_lines: usize,
+    /// Truncated bytes.
     pub truncated_bytes: usize,
+    /// Saved to.
     pub saved_to: Option<PathBuf>,
 }
 
+/// Truncate.
+#[derive(Debug)]
 pub struct Truncate;
 
 impl Truncate {
+    /// Output.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     pub async fn output(content: &str, save_dir: &Path) -> std::io::Result<TruncationResult> {
         let original_bytes = content.len();
         let original_lines = content.lines().count();
@@ -73,10 +94,9 @@ impl Truncate {
 
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_millis());
 
-        let filename = format!("truncated_{}.txt", timestamp);
+        let filename = format!("truncated_{timestamp}.txt");
         let filepath = save_dir.join(filename);
 
         let mut file = fs::File::create(&filepath).await?;
@@ -86,6 +106,11 @@ impl Truncate {
         Ok(filepath)
     }
 
+    /// Cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn cleanup(save_dir: &Path) -> std::io::Result<usize> {
         if !save_dir.exists() {
             return Ok(0);
@@ -95,13 +120,12 @@ impl Truncate {
         let mut deleted = 0;
         let cutoff = SystemTime::now()
             .duration_since(UNIX_EPOCH)
-            .map(|d| d.as_secs() - CLEANUP_RETENTION_DAYS * 24 * 60 * 60)
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_secs() - CLEANUP_RETENTION_DAYS * 24 * 60 * 60);
 
         while let Some(entry) = entries.next_entry().await? {
             let path = entry.path();
 
-            if path.extension().map(|e| e == "txt").unwrap_or(false) {
+            if path.extension().is_some_and(|e| e == "txt") {
                 if let Ok(metadata) = entry.metadata().await {
                     if let Ok(modified) = metadata.modified() {
                         if let Ok(modified_ts) = modified.duration_since(UNIX_EPOCH) {
@@ -138,7 +162,7 @@ mod tests {
     #[tokio::test]
     async fn test_truncation_by_lines() {
         let content = (0..3000)
-            .map(|i| format!("Line {}", i))
+            .map(|i| format!("Line {i}"))
             .collect::<Vec<_>>()
             .join("\n");
         let dir = tempdir().unwrap();

@@ -18,29 +18,30 @@ use tokio::sync::mpsc;
 use tokio_stream::wrappers::ReceiverStream;
 use tower_http::cors::CorsLayer;
 
+use crate::catalog::DownloadManager;
 use crate::config::{
     default_loop_count_for_model, default_models_dir_for_engine, normalize_effort_for_model,
-    supported_efforts_for_model, supported_loops_for_model, supports_looping, EngineCategory,
-    EngineKind, CobaltServerConfig, KvCacheType, NgramStorageMode,
+    supported_efforts_for_model, supported_loops_for_model, supports_looping, CobaltServerConfig,
+    EngineCategory, EngineKind, KvCacheType, NgramStorageMode,
 };
-use crate::catalog::DownloadManager;
-use crate::engines::{detect_engines, EngineSupervisor};
+use crate::engines::{detect_engines, engine_supports_kv_slots, kv_cache_dir, EngineSupervisor};
 use crate::inkling2::{
     render_inkling2_prompt, Ink2Event, Ink2StreamParser, INK2_DEFAULT_STOPS, INK2_PRESERVED_TOKENS,
 };
 use crate::models::discover_models;
 use crate::monitor::sample_metrics;
 
-pub struct AppState {
+pub(crate) struct AppState {
     pub config: RwLock<CobaltServerConfig>,
     pub supervisor: Arc<EngineSupervisor>,
     pub downloads: Arc<DownloadManager>,
     pub http_client: reqwest::Client,
     pub last_session_id: RwLock<Option<String>>,
+    pub context_lock: tokio::sync::Mutex<()>,
 }
 
 impl AppState {
-    pub fn new(config: CobaltServerConfig, supervisor: Arc<EngineSupervisor>) -> Self {
+    pub(crate) fn new(config: CobaltServerConfig, supervisor: Arc<EngineSupervisor>) -> Self {
         let http_client = reqwest::Client::builder()
             .connect_timeout(std::time::Duration::from_secs(5))
             .build()
@@ -51,6 +52,7 @@ impl AppState {
             downloads: Arc::new(DownloadManager::new()),
             http_client,
             last_session_id: RwLock::new(None),
+            context_lock: tokio::sync::Mutex::new(()),
         }
     }
 
@@ -102,7 +104,7 @@ fn discovery_config_for_engine(cfg: &CobaltServerConfig, engine: EngineKind) -> 
     c
 }
 
-pub fn build_router_for(state: Arc<AppState>, category: EngineCategory) -> Router {
+pub(crate) fn build_router_for(state: Arc<AppState>, category: EngineCategory) -> Router {
     Router::new()
         .route("/health", get(handle_health))
         .route("/props", get(handle_props))
@@ -111,14 +113,26 @@ pub fn build_router_for(state: Arc<AppState>, category: EngineCategory) -> Route
         .route("/v1/chat/completions", post(handle_chat_completions))
         .route("/v1/completions", post(handle_completions))
         .route("/v1/context/clear", post(handle_context_clear))
+        .route("/v1/context/restore", post(handle_context_restore))
+        .route("/v1/context/switch", post(handle_context_restore))
+        .route("/v1/context/status", get(handle_context_status))
         // Audio STT (whisper.cpp / audio.cpp) & TTS (audio.cpp / Higgs Audio v2 / XTTS) proxy routes
-        .route("/v1/audio/transcriptions", post(handle_audio_transcriptions))
+        .route(
+            "/v1/audio/transcriptions",
+            post(handle_audio_transcriptions),
+        )
         .route("/inference", post(handle_audio_transcriptions))
         .route("/v1/audio/speech", post(handle_audio_speech))
         .route("/tts", post(handle_audio_speech))
-        .route("/v1/audio/voices", get(handle_audio_voices_get).post(handle_audio_voices_post))
+        .route(
+            "/v1/audio/voices",
+            get(handle_audio_voices_get).post(handle_audio_voices_post),
+        )
         .route("/voices", get(handle_audio_voices_get))
-        .route("/v1/audio/voices/{name}", delete(handle_audio_voices_delete))
+        .route(
+            "/v1/audio/voices/{name}",
+            delete(handle_audio_voices_delete),
+        )
         .route("/v1/audio/settings", get(handle_audio_settings))
         .route("/tts_to_audio", post(handle_xtts_passthrough))
         .route("/tts_to_audio/", post(handle_xtts_passthrough))
@@ -126,7 +140,10 @@ pub fn build_router_for(state: Arc<AppState>, category: EngineCategory) -> Route
         // Cobalt <-> Cobalt Server remote management API
         .route("/api/v1/cobalt/status", get(handle_cobalt_status))
         .route("/api/v1/cobalt/models", get(handle_cobalt_models))
-        .route("/api/v1/cobalt/modelconfig", post(handle_cobalt_modelconfig))
+        .route(
+            "/api/v1/cobalt/modelconfig",
+            post(handle_cobalt_modelconfig),
+        )
         .route("/api/v1/cobalt/switch", post(handle_cobalt_switch))
         .route("/api/v1/cobalt/errors", get(handle_cobalt_errors))
         .route("/api/v1/cobalt/stop", post(handle_cobalt_stop))
@@ -136,13 +153,13 @@ pub fn build_router_for(state: Arc<AppState>, category: EngineCategory) -> Route
         .with_state(state)
 }
 
-pub async fn run_http_server_for(
+pub(crate) async fn run_http_server_for(
     state: Arc<AppState>,
     category: EngineCategory,
     host: String,
     port: u16,
 ) -> Result<()> {
-    let addr = format!("{}:{}", host, port);
+    let addr = format!("{host}:{port}");
     let listener = tokio::net::TcpListener::bind(&addr).await?;
     state.supervisor.push_log(format!(
         "[cobalt-server] {} HTTP/OpenAI API listening on http://{}",
@@ -182,7 +199,10 @@ async fn handle_health(
     if st.running {
         let probes: Vec<String> = match st.engine {
             EngineKind::Whisper => vec![format!("{}/health", base), format!("{}/", base)],
-            EngineKind::Xtts => vec![format!("{}/health", base), format!("{}/speakers_list", base)],
+            EngineKind::Xtts => vec![
+                format!("{}/health", base),
+                format!("{}/speakers_list", base),
+            ],
             EngineKind::ComfyUi => vec![format!("{}/system_stats", base)],
             EngineKind::Forge => vec![format!("{}/sdapi/v1/sd-models", base)],
             EngineKind::SdCpp => vec![
@@ -195,16 +215,21 @@ async fn handle_health(
         for backend_url in probes {
             if let Ok(resp) = state.http_client.get(&backend_url).send().await {
                 if resp.status().is_success() {
-                    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+                    let status =
+                        StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
                     let ct = resp
                         .headers()
                         .get("content-type")
                         .and_then(|v| v.to_str().ok())
                         .unwrap_or("application/json")
                         .to_string();
-                    let body = resp.text().await.unwrap_or_else(|_| "{\"status\":\"ok\"}".into());
+                    let body = resp
+                        .text()
+                        .await
+                        .unwrap_or_else(|_| "{\"status\":\"ok\"}".into());
                     if ct.contains("json") {
-                        return (status, [("content-type", "application/json")], body).into_response();
+                        return (status, [("content-type", "application/json")], body)
+                            .into_response();
                     }
                     return (
                         status,
@@ -295,7 +320,11 @@ async fn handle_v1_models(
     headers: HeaderMap,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let st = state.supervisor.state_for(category);
     if !st.running {
@@ -365,33 +394,563 @@ async fn handle_v1_models(
     Json(json!({ "object": "list", "data": data })).into_response()
 }
 
-async fn clear_backend_slot(state: &AppState) {
-    if !state.supervisor.state_for(EngineCategory::Llm).running {
-        return;
+const KV_CACHE_MAX_FILES: usize = 32;
+const KV_CACHE_MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024; // 16 GiB
+
+fn sanitize_session_id(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .map(|c| {
+            if c.is_ascii_alphanumeric() || c == '-' || c == '_' {
+                c
+            } else {
+                '_'
+            }
+        })
+        .take(80)
+        .collect();
+    let trimmed = clean.trim_matches('_');
+    if trimmed.is_empty() {
+        None
+    } else {
+        Some(trimmed.to_string())
     }
-    let url = format!(
-        "{}/slots/0?action=erase",
-        state.supervisor.backend_base_url_for(EngineCategory::Llm)
-    );
-    let _ = state.http_client.post(&url).send().await;
 }
 
-async fn handle_context_clear(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
-    if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+fn fnv1a_64_hex(input: &str) -> String {
+    let mut hash: u64 = 0xcbf2_9ce4_8422_2325;
+    for &b in input.as_bytes() {
+        hash ^= u64::from(b);
+        hash = hash.wrapping_mul(0x0100_0000_01b3);
     }
-    clear_backend_slot(&state).await;
+    format!("{hash:016x}")
+}
+
+fn active_model_signature(state: &AppState) -> Option<String> {
+    let st = state.supervisor.state_for(EngineCategory::Llm);
+    if !st.running {
+        return None;
+    }
+    let model_id = st.model_id.as_deref().unwrap_or("unknown");
+    let (ctx, kv_type, loras) = {
+        let cfg = state.config.read();
+        let saved = cfg.models.get(model_id);
+        let ctx = saved.map_or(cfg.ctx_size, |m| m.ctx_size);
+        let kv_type = saved
+            .and_then(|m| m.kv_cache_type)
+            .unwrap_or_else(|| KvCacheType::default_for_model(model_id));
+        let loras: String = saved.map_or_default(|m| {
+            m.lora_adapters
+                .iter()
+                .map(|p| p.display().to_string())
+                .collect::<Vec<_>>()
+                .join(",")
+        });
+        drop(cfg);
+        (ctx, kv_type, loras)
+    };
+    let sig_src = format!(
+        "{}|{}|{}|{}|{}",
+        st.engine.as_str(),
+        model_id,
+        ctx,
+        kv_type.cli_value(),
+        loras
+    );
+    Some(fnv1a_64_hex(&sig_src))
+}
+
+fn kv_snapshot_filename(session_id: &str, sig: &str) -> Option<String> {
+    let clean = sanitize_session_id(session_id)?;
+    Some(format!("{clean}__{sig}.kvbin"))
+}
+
+fn prune_kv_cache_dir() {
+    let dir = kv_cache_dir();
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return;
+    };
+    let mut entries: Vec<(PathBuf, u64, std::time::SystemTime)> = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|s| s.to_str()) != Some("kvbin") {
+            continue;
+        }
+        if let Ok(meta) = e.metadata() {
+            let mtime = meta.modified().unwrap_or(std::time::UNIX_EPOCH);
+            entries.push((p, meta.len(), mtime));
+        }
+    }
+    // Sort newest first
+    entries.sort_by_key(|a| std::cmp::Reverse(a.2));
+    let mut total_bytes: u64 = 0;
+    for (idx, (path, len, _)) in entries.into_iter().enumerate() {
+        total_bytes = total_bytes.saturating_add(len);
+        if idx >= KV_CACHE_MAX_FILES || total_bytes > KV_CACHE_MAX_TOTAL_BYTES {
+            let _unused = std::fs::remove_file(&path);
+        }
+    }
+}
+
+/// Securely shred all `.kvbin` KV-cache snapshots belonging to a specific session ID.
+fn wipe_session_kv_snapshots(session_id: &str) -> usize {
+    let Some(clean) = sanitize_session_id(session_id) else {
+        return 0;
+    };
+    let prefix = format!("{clean}__");
+    let dir = kv_cache_dir();
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let mut wiped = 0usize;
+    for e in rd.flatten() {
+        let p = e.path();
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if fname.starts_with(&prefix)
+            && std::path::Path::new(fname)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("kvbin"))
+            && crate::webchat::secure_wipe_file(&p).is_ok()
+        {
+            wiped += 1;
+        }
+    }
+    wiped
+}
+
+/// Securely shred all `.kvbin` KV-cache snapshots whose sanitized session ID starts with `prefix`.
+fn wipe_prefix_kv_snapshots(prefix_raw: &str) -> usize {
+    let Some(clean_prefix) = sanitize_session_id(prefix_raw) else {
+        return 0;
+    };
+    let dir = kv_cache_dir();
+    let Ok(rd) = std::fs::read_dir(&dir) else {
+        return 0;
+    };
+    let mut wiped = 0usize;
+    for e in rd.flatten() {
+        let p = e.path();
+        let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
+        if fname.starts_with(&clean_prefix)
+            && std::path::Path::new(fname)
+                .extension()
+                .is_some_and(|ext| ext.eq_ignore_ascii_case("kvbin"))
+            && crate::webchat::secure_wipe_file(&p).is_ok()
+        {
+            wiped += 1;
+        }
+    }
+    wiped
+}
+
+async fn discover_backend_slot_ids(state: &AppState) -> Vec<u32> {
+    let base = state.supervisor.backend_base_url_for(EngineCategory::Llm);
+    if let Ok(resp) = state
+        .http_client
+        .get(format!("{base}/slots"))
+        .timeout(std::time::Duration::from_secs(2))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            if let Ok(Value::Array(arr)) = resp.json::<Value>().await {
+                let ids: Vec<u32> = arr
+                    .iter()
+                    .filter_map(|s| {
+                        s.get("id")
+                            .and_then(Value::as_u64)
+                            .and_then(|v| u32::try_from(v).ok())
+                    })
+                    .collect();
+                if !ids.is_empty() {
+                    return ids;
+                }
+            }
+        }
+    }
+    vec![0]
+}
+
+/// Erase KV-cache tokens across all backend LLM slots, retrying briefly if a slot is finishing an aborted turn.
+async fn erase_all_backend_slots(state: &AppState) -> u64 {
+    let st = state.supervisor.state_for(EngineCategory::Llm);
+    if !st.running {
+        return 0;
+    }
+    let base = state.supervisor.backend_base_url_for(EngineCategory::Llm);
+    let slot_ids = discover_backend_slot_ids(state).await;
+    let mut total_erased = 0u64;
+
+    for slot_id in &slot_ids {
+        let url = format!("{base}/slots/{slot_id}?action=erase");
+        for attempt in 0..6 {
+            match state
+                .http_client
+                .post(&url)
+                .timeout(std::time::Duration::from_secs(5))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        total_erased = total_erased
+                            .saturating_add(v.get("n_erased").and_then(Value::as_u64).unwrap_or(0));
+                    }
+                    break;
+                }
+                Ok(resp)
+                    if (resp.status() == StatusCode::SERVICE_UNAVAILABLE
+                        || resp.status() == StatusCode::CONFLICT)
+                        && attempt < 5 =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                }
+                _ => break,
+            }
+        }
+    }
+
+    if total_erased > 0 {
+        state.supervisor.push_log(format!(
+            "[cobalt-server] Cleared LLM KV context ({} tokens erased across {} slot(s))",
+            total_erased,
+            slot_ids.len()
+        ));
+    }
+    total_erased
+}
+
+/// Save slot 0's active KV cache to a binary `.kvbin` file so resuming `session_id` later
+/// loads straight into the model without re-running prompt processing.
+async fn save_active_slot_snapshot(state: &AppState, session_id: &str) -> Option<u64> {
+    let st = state.supervisor.state_for(EngineCategory::Llm);
+    if !st.running || !engine_supports_kv_slots(st.engine) {
+        return None;
+    }
+    let sig = active_model_signature(state)?;
+    let fname = kv_snapshot_filename(session_id, &sig)?;
+    let cache_dir = kv_cache_dir();
+    let _unused = std::fs::create_dir_all(&cache_dir);
+
+    let base = state.supervisor.backend_base_url_for(EngineCategory::Llm);
+    let url = format!("{base}/slots/0?action=save");
+    let payload = json!({ "filename": fname });
+
+    for attempt in 0..5 {
+        match state
+            .http_client
+            .post(&url)
+            .json(&payload)
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let v = resp.json::<Value>().await.unwrap_or_else(|_| json!({}));
+                let n_saved = v.get("n_saved").and_then(Value::as_u64).unwrap_or(0);
+                if n_saved == 0 {
+                    let _unused = std::fs::remove_file(cache_dir.join(&fname));
+                    return None;
+                }
+                let n_written = v.get("n_written").and_then(Value::as_u64).unwrap_or(0);
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "display-only byte count to MiB formatting"
+                )]
+                let mib = (n_written as f64) / (1024.0 * 1024.0);
+                state.supervisor.push_log(format!(
+                    "[cobalt-server] Saved KV snapshot '{fname}' ({n_saved} tokens, {mib:.1} MiB) for session '{session_id}'"
+                ));
+                prune_kv_cache_dir();
+                return Some(n_saved);
+            }
+            Ok(resp)
+                if (resp.status() == StatusCode::SERVICE_UNAVAILABLE
+                    || resp.status() == StatusCode::CONFLICT)
+                    && attempt < 4 =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            }
+            _ => return None,
+        }
+    }
+    None
+}
+
+/// Restore a previously saved binary `.kvbin` snapshot into slot 0 so the model skips prompt prefill.
+async fn restore_slot_snapshot(state: &AppState, session_id: &str) -> Option<u64> {
+    let st = state.supervisor.state_for(EngineCategory::Llm);
+    if !st.running || !engine_supports_kv_slots(st.engine) {
+        return None;
+    }
+    let sig = active_model_signature(state)?;
+    let fname = kv_snapshot_filename(session_id, &sig)?;
+    let full_path = kv_cache_dir().join(&fname);
+    if !full_path.is_file() {
+        return None;
+    }
+
+    let base = state.supervisor.backend_base_url_for(EngineCategory::Llm);
+    let url = format!("{base}/slots/0?action=restore");
+    let payload = json!({ "filename": fname });
+
+    for attempt in 0..5 {
+        match state
+            .http_client
+            .post(&url)
+            .json(&payload)
+            .timeout(std::time::Duration::from_secs(30))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                let v = resp.json::<Value>().await.unwrap_or_else(|_| json!({}));
+                let n_restored = v.get("n_restored").and_then(Value::as_u64).unwrap_or(0);
+                if n_restored > 0 {
+                    let n_read = v.get("n_read").and_then(Value::as_u64).unwrap_or(0);
+                    #[expect(
+                        clippy::cast_precision_loss,
+                        reason = "display-only byte count to MiB formatting"
+                    )]
+                    let mib = (n_read as f64) / (1024.0 * 1024.0);
+                    state.supervisor.push_log(format!(
+                        "[cobalt-server] Restored KV snapshot '{fname}' ({n_restored} tokens, {mib:.1} MiB) for session '{session_id}' (no prompt reprocessing)"
+                    ));
+                    return Some(n_restored);
+                }
+                return None;
+            }
+            Ok(resp)
+                if (resp.status() == StatusCode::SERVICE_UNAVAILABLE
+                    || resp.status() == StatusCode::CONFLICT)
+                    && attempt < 4 =>
+            {
+                tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+            }
+            Ok(_) => {
+                // Snapshot incompatible with current model/settings or corrupted: drop it and start clean.
+                let _unused = std::fs::remove_file(&full_path);
+                let _ = erase_all_backend_slots(state).await;
+                return None;
+            }
+            Err(_) => return None,
+        }
+    }
+    None
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ContextClearRequest {
+    #[serde(default)]
+    session_id: Option<String>,
+    /// When true, save the active slot's binary KV snapshot to disk before erasing live tokens.
+    #[serde(default)]
+    save: bool,
+    /// When true, permanently shred any saved `.kvbin` snapshots for `session_id`.
+    #[serde(default)]
+    delete_cache: bool,
+    /// Optional session prefix (e.g. `"webchat-"`) to shred all matching `.kvbin` snapshots.
+    #[serde(default)]
+    wipe_prefix: Option<String>,
+    /// When true and `session_id` is set, only clear the live slot if it currently belongs to
+    /// `session_id` (or no session is tracked), preventing an unrelated idle tab close from
+    /// interrupting another user's active conversation.
+    #[serde(default)]
+    only_if_active: bool,
+}
+
+async fn handle_context_clear(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    body: Bytes,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
+    }
+    let mut req: ContextClearRequest = if body.is_empty() {
+        ContextClearRequest::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+    if req.session_id.as_deref().map_or("", str::trim).is_empty() {
+        req.session_id = headers
+            .get("x-session-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+    }
+
+    let _guard = state.context_lock.lock().await;
+    let active_sid = state.last_session_id.read().clone();
+
+    let mut wiped_files = 0usize;
+    if req.delete_cache {
+        if let Some(ref sid) = req.session_id {
+            wiped_files += wipe_session_kv_snapshots(sid);
+        }
+    }
+    if let Some(ref prefix) = req.wipe_prefix {
+        wiped_files += wipe_prefix_kv_snapshots(prefix);
+    }
+
+    if req.only_if_active {
+        if let (Some(req_sid), Some(act_sid)) = (&req.session_id, &active_sid) {
+            if req_sid != act_sid {
+                return Json(json!({
+                    "cleared": false,
+                    "skipped_inactive": true,
+                    "tokens_erased": 0,
+                    "tokens_saved": 0,
+                    "wiped_files": wiped_files,
+                }))
+                .into_response();
+            }
+        }
+    }
+
+    let mut tokens_saved = 0u64;
+    if req.save && !req.delete_cache && req.wipe_prefix.is_none() {
+        let save_target = match (&req.session_id, &active_sid) {
+            (Some(req_sid), Some(act_sid)) if req_sid == act_sid => Some(req_sid.clone()),
+            (Some(req_sid), None) => Some(req_sid.clone()),
+            (None, Some(act_sid)) => Some(act_sid.clone()),
+            _ => None,
+        };
+        if let Some(sid) = save_target {
+            tokens_saved = save_active_slot_snapshot(&state, &sid).await.unwrap_or(0);
+        }
+    }
+
+    let tokens_erased = erase_all_backend_slots(&state).await;
     *state.last_session_id.write() = None;
-    Json(json!({ "cleared": true })).into_response()
+
+    Json(json!({
+        "cleared": true,
+        "tokens_erased": tokens_erased,
+        "tokens_saved": tokens_saved,
+        "wiped_files": wiped_files,
+    }))
+    .into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct ContextRestoreRequest {
+    session_id: String,
+    #[serde(default = "default_true")]
+    save_previous: bool,
+}
+
+const fn default_true() -> bool {
+    true
+}
+
+async fn handle_context_restore(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+    Json(req): Json<ContextRestoreRequest>,
+) -> Response {
+    if !state.check_auth(&headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
+    }
+    let target = req.session_id.trim().to_string();
+    if target.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Missing non-empty session_id" })),
+        )
+            .into_response();
+    }
+
+    let _guard = state.context_lock.lock().await;
+    let prev = state.last_session_id.read().clone();
+    if prev.as_deref() == Some(target.as_str()) {
+        return Json(json!({
+            "restored": true,
+            "already_active": true,
+            "session_id": target,
+            "tokens_restored": 0,
+            "tokens_erased": 0,
+            "tokens_saved_previous": 0,
+        }))
+        .into_response();
+    }
+
+    let mut tokens_saved_prev = 0u64;
+    if req.save_previous {
+        if let Some(ref prev_sid) = prev {
+            tokens_saved_prev = save_active_slot_snapshot(&state, prev_sid)
+                .await
+                .unwrap_or(0);
+        }
+    }
+
+    let tokens_erased = erase_all_backend_slots(&state).await;
+    let restored = restore_slot_snapshot(&state, &target).await;
+    *state.last_session_id.write() = Some(target.clone());
+
+    Json(json!({
+        "restored": restored.is_some(),
+        "already_active": false,
+        "session_id": target,
+        "tokens_restored": restored.unwrap_or(0),
+        "tokens_erased": tokens_erased,
+        "tokens_saved_previous": tokens_saved_prev,
+    }))
+    .into_response()
+}
+
+async fn handle_context_status(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+    if !state.check_auth(&headers) {
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
+    }
+    let active_session = state.last_session_id.read().clone();
+    let cache_dir = kv_cache_dir();
+    let mut snapshots = Vec::new();
+    if let Ok(rd) = std::fs::read_dir(&cache_dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.extension().and_then(|s| s.to_str()) == Some("kvbin") {
+                if let Some(name) = p.file_name().and_then(|s| s.to_str()) {
+                    let size_bytes = e.metadata().map_or(0, |m| m.len());
+                    snapshots.push(json!({ "filename": name, "size_bytes": size_bytes }));
+                }
+            }
+        }
+    }
+    Json(json!({
+        "active_session_id": active_session,
+        "kv_cache_dir": cache_dir.display().to_string(),
+        "snapshot_count": snapshots.len(),
+        "snapshots": snapshots,
+    }))
+    .into_response()
 }
 
 async fn handle_completions(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
-    Json(mut body): Json<Value>,
+    Json(body): Json<Value>,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     if !state.supervisor.state_for(EngineCategory::Llm).running {
         return (
@@ -413,19 +972,33 @@ async fn handle_chat_completions(
     Json(mut body): Json<Value>,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
 
-    // Session isolation via X-Session-ID
-    if let Some(sid) = headers.get("x-session-id").and_then(|v| v.to_str().ok()) {
-        let switched = {
-            let mut last = state.last_session_id.write();
-            let changed = last.as_deref().is_some_and(|prev| prev != sid);
-            *last = Some(sid.to_string());
-            changed
-        };
-        if switched {
-            clear_backend_slot(&state).await;
+    // Session isolation & automatic KV snapshot save/erase/restore via X-Session-ID
+    {
+        let incoming_sid = headers
+            .get("x-session-id")
+            .and_then(|v| v.to_str().ok())
+            .map(str::trim)
+            .filter(|s| !s.is_empty())
+            .map(str::to_string);
+
+        let _guard = state.context_lock.lock().await;
+        let prev_sid = state.last_session_id.read().clone();
+        if incoming_sid != prev_sid {
+            if let Some(ref prev) = prev_sid {
+                let _ = save_active_slot_snapshot(&state, prev).await;
+            }
+            let _ = erase_all_backend_slots(&state).await;
+            if let Some(ref next) = incoming_sid {
+                let _ = restore_slot_snapshot(&state, next).await;
+            }
+            *state.last_session_id.write() = incoming_sid;
         }
     }
 
@@ -479,7 +1052,10 @@ async fn handle_chat_completions(
     if let Some(effort) = requested_effort {
         let normalized = normalize_effort_for_model(&active_model_id, &effort);
         if let Some(obj) = body.as_object_mut() {
-            obj.insert("reasoning_effort".to_string(), Value::String(normalized.clone()));
+            obj.insert(
+                "reasoning_effort".to_string(),
+                Value::String(normalized.clone()),
+            );
             let kwargs = obj
                 .entry("chat_template_kwargs".to_string())
                 .or_insert_with(|| json!({}));
@@ -521,9 +1097,9 @@ async fn proxy_post_passthrough(client: &reqwest::Client, url: &str, body: Value
         .to_string();
 
     if stream_req {
-        let byte_stream = resp.bytes_stream().map(|chunk| {
-            chunk.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
-        });
+        let byte_stream = resp
+            .bytes_stream()
+            .map(|chunk| chunk.map_err(std::io::Error::other));
         return Response::builder()
             .status(status)
             .header("content-type", content_type)
@@ -536,6 +1112,10 @@ async fn proxy_post_passthrough(client: &reqwest::Client, url: &str, body: Value
     (status, [("content-type", content_type)], text).into_response()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive Inkling-2 streaming and non-streaming chat translation handler"
+)]
 async fn handle_inkling2_chat(state: Arc<AppState>, body: Value, model_id: String) -> Response {
     let messages = body
         .get("messages")
@@ -545,7 +1125,10 @@ async fn handle_inkling2_chat(state: Arc<AppState>, body: Value, model_id: Strin
     let tools = body.get("tools").and_then(Value::as_array).cloned();
     let reasoning_effort = body.get("reasoning_effort");
     let stream_req = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
-    let temperature = body.get("temperature").and_then(Value::as_f64).unwrap_or(0.7);
+    let temperature = body
+        .get("temperature")
+        .and_then(Value::as_f64)
+        .unwrap_or(0.7);
     let top_p = body.get("top_p").and_then(Value::as_f64).unwrap_or(0.95);
     let n_predict = body
         .get("max_tokens")
@@ -554,7 +1137,7 @@ async fn handle_inkling2_chat(state: Arc<AppState>, body: Value, model_id: Strin
         .unwrap_or(-1);
 
     let prompt = render_inkling2_prompt(&messages, tools.as_deref(), reasoning_effort);
-    let mut stops: Vec<String> = INK2_DEFAULT_STOPS.iter().map(|s| s.to_string()).collect();
+    let mut stops: Vec<String> = INK2_DEFAULT_STOPS.iter().map(ToString::to_string).collect();
     if let Some(user_stop) = body.get("stop") {
         if let Some(s) = user_stop.as_str() {
             stops.push(s.to_string());
@@ -586,11 +1169,16 @@ async fn handle_inkling2_chat(state: Arc<AppState>, body: Value, model_id: Strin
     let chat_id = format!("chatcmpl-{}", uuid::Uuid::new_v4().simple());
     let created = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
 
     if !stream_req {
-        let resp = match state.http_client.post(&url).json(&completion_req).send().await {
+        let resp = match state
+            .http_client
+            .post(&url)
+            .json(&completion_req)
+            .send()
+            .await
+        {
             Ok(r) => r,
             Err(e) => {
                 return (
@@ -601,7 +1189,10 @@ async fn handle_inkling2_chat(state: Arc<AppState>, body: Value, model_id: Strin
             }
         };
         let raw_json: Value = resp.json().await.unwrap_or_else(|_| json!({}));
-        let raw_text = raw_json.get("content").and_then(Value::as_str).unwrap_or("");
+        let raw_text = raw_json
+            .get("content")
+            .and_then(Value::as_str)
+            .unwrap_or("");
         let mut parser = Ink2StreamParser::new();
         let mut events = parser.feed(raw_text);
         events.extend(parser.finish());
@@ -622,10 +1213,10 @@ async fn handle_inkling2_chat(state: Arc<AppState>, body: Value, model_id: Strin
                 }
             }
         }
-        let finish_reason = if !tool_calls.is_empty() {
-            "tool_calls"
-        } else {
+        let finish_reason = if tool_calls.is_empty() {
             "stop"
+        } else {
+            "tool_calls"
         };
         let mut msg = json!({
             "role": "assistant",
@@ -652,7 +1243,13 @@ async fn handle_inkling2_chat(state: Arc<AppState>, body: Value, model_id: Strin
     }
 
     // Streaming SSE mode
-    let resp = match state.http_client.post(&url).json(&completion_req).send().await {
+    let resp = match state
+        .http_client
+        .post(&url)
+        .json(&completion_req)
+        .send()
+        .await
+    {
         Ok(r) => r,
         Err(e) => {
             return (
@@ -685,7 +1282,7 @@ async fn handle_inkling2_chat(state: Arc<AppState>, body: Value, model_id: Strin
                     "finish_reason": finish_reason
                 }]
             });
-            let line = format!("data: {}\n\n", chunk);
+            let line = format!("data: {chunk}\n\n");
             tx.try_send(Ok(Bytes::from(line))).ok()
         };
 
@@ -693,7 +1290,7 @@ async fn handle_inkling2_chat(state: Arc<AppState>, body: Value, model_id: Strin
             let text = String::from_utf8_lossy(&bytes);
             line_buf.push_str(&text);
             while let Some(pos) = line_buf.find('\n') {
-                let line = line_buf[..pos].trim().to_string();
+                let line = line_buf.get(..pos).unwrap_or_default().trim().to_string();
                 line_buf.drain(..=pos);
                 let Some(payload) = line.strip_prefix("data:") else {
                     continue;
@@ -769,7 +1366,7 @@ async fn handle_inkling2_chat(state: Arc<AppState>, body: Value, model_id: Strin
 
         let finish = if emitted_tool { "tool_calls" } else { "stop" };
         send_delta(&tx, json!({}), Value::String(finish.to_string()));
-        let _ = tx.send(Ok(Bytes::from("data: [DONE]\n\n"))).await;
+        let _unused = tx.send(Ok(Bytes::from("data: [DONE]\n\n"))).await;
     });
 
     Response::builder()
@@ -788,7 +1385,11 @@ async fn handle_cobalt_status(
     headers: HeaderMap,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     state.supervisor.refresh_running_status();
     let cfg = state.config.read().clone();
@@ -802,20 +1403,15 @@ async fn handle_cobalt_status(
     };
     let active_supported_efforts = active_model_id
         .as_deref()
-        .map(supported_efforts_for_model)
-        .unwrap_or_default();
+        .map_or_default(supported_efforts_for_model);
     let active_reasoning_effort = active_model_id
         .as_deref()
         .and_then(|id| cfg.models.get(id))
         .and_then(|m| m.reasoning_effort.clone());
-    let active_supports_looping = active_model_id
-        .as_deref()
-        .map(supports_looping)
-        .unwrap_or(false);
+    let active_supports_looping = active_model_id.as_deref().is_some_and(supports_looping);
     let active_supported_loops = active_model_id
         .as_deref()
-        .map(supported_loops_for_model)
-        .unwrap_or_default();
+        .map_or_default(supported_loops_for_model);
     let active_loop_count = active_model_id.as_deref().and_then(|id| {
         cfg.models
             .get(id)
@@ -877,7 +1473,11 @@ async fn handle_cobalt_models(
     headers: HeaderMap,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let cfg = state.config.read().clone();
     let slot = state.supervisor.state_for(category);
@@ -891,7 +1491,11 @@ async fn handle_cobalt_models(
     let models = discover_models(&disc_cfg);
     let running_id = |cat: EngineCategory| {
         let s = state.supervisor.state_for(cat);
-        if s.running { s.model_id } else { None }
+        if s.running {
+            s.model_id
+        } else {
+            None
+        }
     };
     Json(json!({
         "category": category.as_str(),
@@ -909,7 +1513,11 @@ async fn handle_cobalt_models(
 }
 
 #[derive(Debug, Deserialize)]
-pub struct UpdateModelConfigRequest {
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "HTTP JSON API request payload with independent boolean action flags"
+)]
+pub(crate) struct UpdateModelConfigRequest {
     pub id: String,
     pub model_file: Option<PathBuf>,
     pub engram_table_file: Option<PathBuf>,
@@ -938,6 +1546,10 @@ pub struct UpdateModelConfigRequest {
     pub wait_healthy: bool,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive HTTP handler updating model config and optionally reloading"
+)]
 async fn handle_cobalt_modelconfig(
     State(state): State<Arc<AppState>>,
     Extension(category): Extension<EngineCategory>,
@@ -945,7 +1557,11 @@ async fn handle_cobalt_modelconfig(
     Json(req): Json<UpdateModelConfigRequest>,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
 
     let needs_engine_reload = req.model_file.is_some()
@@ -1057,7 +1673,7 @@ async fn handle_cobalt_modelconfig(
         entry.confirmed = true;
 
         cfg.models.insert(entry.id.clone(), entry.clone());
-        let _ = cfg.save();
+        let _unused = cfg.save();
         entry
     };
 
@@ -1067,7 +1683,8 @@ async fn handle_cobalt_modelconfig(
     };
     let slot_state = state.supervisor.state_for(target_cat);
     let should_reload = req.reload
-        || (needs_engine_reload && slot_state.model_id.as_deref() == Some(updated_model.id.as_str()));
+        || (needs_engine_reload
+            && slot_state.model_id.as_deref() == Some(updated_model.id.as_str()));
 
     let mut reload_error: Option<String> = None;
     let mut reloaded = false;
@@ -1076,7 +1693,11 @@ async fn handle_cobalt_modelconfig(
         if let Err(e) = state.supervisor.start_model(&cfg, &updated_model).await {
             reload_error = Some(e.to_string());
         } else if req.wait_healthy {
-            if let Err(e) = state.supervisor.wait_until_healthy_for(target_cat, 120).await {
+            if let Err(e) = state
+                .supervisor
+                .wait_until_healthy_for(target_cat, 120)
+                .await
+            {
                 reload_error = Some(e.to_string());
             } else {
                 reloaded = true;
@@ -1097,7 +1718,7 @@ async fn handle_cobalt_modelconfig(
 }
 
 #[derive(Debug, Deserialize)]
-pub struct SwitchModelRequest {
+pub(crate) struct SwitchModelRequest {
     pub id: String,
     pub engine: Option<EngineKind>,
     #[serde(default)]
@@ -1115,7 +1736,11 @@ async fn handle_cobalt_errors(
     headers: HeaderMap,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let limit = q.limit.unwrap_or(200).clamp(1, 1000);
     let errors = crate::logger::read_recent_errors(limit);
@@ -1128,6 +1753,10 @@ async fn handle_cobalt_errors(
     .into_response()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive HTTP handler for model discovery, calibration, and engine switch"
+)]
 async fn handle_cobalt_switch(
     State(state): State<Arc<AppState>>,
     Extension(category): Extension<EngineCategory>,
@@ -1135,7 +1764,11 @@ async fn handle_cobalt_switch(
     Json(req): Json<SwitchModelRequest>,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
 
     let (launch_cfg, model_cfg, target_cat) = {
@@ -1152,7 +1785,12 @@ async fn handle_cobalt_switch(
             .find(|m| m.id == req.id || m.id.eq_ignore_ascii_case(&req.id))
         {
             (found.config, Some(found.size_bytes))
-        } else if let Some(saved) = cfg.models.get(&req.id).filter(|m| m.model_file.exists()).cloned() {
+        } else if let Some(saved) = cfg
+            .models
+            .get(&req.id)
+            .filter(|m| m.model_file.exists())
+            .cloned()
+        {
             (saved, None)
         } else {
             return (
@@ -1168,11 +1806,7 @@ async fn handle_cobalt_switch(
             let metrics = sample_metrics();
             let target_vram = cfg.target_vram_mib.or_else(|| {
                 let prev_id = cfg.active_model.as_deref()?;
-                let prev_ctx = cfg
-                    .models
-                    .get(prev_id)
-                    .map(|m| m.ctx_size)
-                    .unwrap_or(cfg.ctx_size);
+                let prev_ctx = cfg.models.get(prev_id).map_or(cfg.ctx_size, |m| m.ctx_size);
                 let prev_est =
                     crate::memdb::estimate_context_memory(prev_ctx, Some(prev_id), None, &metrics);
                 Some(prev_est.vram_total_est_mib)
@@ -1200,7 +1834,8 @@ async fn handle_cobalt_switch(
             cfg.active_model = Some(model_cfg.id.clone());
         }
         cfg.models.insert(model_cfg.id.clone(), model_cfg.clone());
-        let _ = cfg.save();
+        let _unused = cfg.save();
+        drop(cfg);
         (disc_cfg, model_cfg, target_cat)
     };
 
@@ -1213,7 +1848,11 @@ async fn handle_cobalt_switch(
     }
 
     if req.wait_healthy {
-        if let Err(e) = state.supervisor.wait_until_healthy_for(target_cat, 120).await {
+        if let Err(e) = state
+            .supervisor
+            .wait_until_healthy_for(target_cat, 120)
+            .await
+        {
             return (
                 StatusCode::GATEWAY_TIMEOUT,
                 Json(json!({"error": e.to_string()})),
@@ -1246,7 +1885,11 @@ async fn handle_cobalt_stop(
     body: Bytes,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let req: StopRequest = if body.is_empty() {
         StopRequest::default()
@@ -1283,7 +1926,11 @@ async fn handle_cobalt_logs(
     headers: HeaderMap,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let n = q.lines.unwrap_or(100).clamp(1, 500);
     Json(LogsResponse {
@@ -1299,7 +1946,11 @@ async fn handle_audio_transcriptions(
     body: Bytes,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let (running, active_engine) = {
         let st = state.supervisor.state_for(EngineCategory::Stt);
@@ -1360,13 +2011,24 @@ async fn handle_audio_transcriptions(
 }
 
 /// OpenAI-compatible `/v1/audio/speech` -> audio.cpp, Higgs Audio v2 (full flags), or XTTS (`/tts_to_audio/`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive HTTP handler normalizing and proxying /v1/audio/speech across TTS backends"
+)]
 async fn handle_audio_speech(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(mut body): Json<Value>,
 ) -> Response {
+    const QWEN3_SPEAKERS: &[&str] = &[
+        "ryan", "vivian", "serena", "aiden", "dylan", "eric", "ono_anna", "sohee", "uncle_fu",
+    ];
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let (running, active_engine, active_model_id) = {
         let st = state.supervisor.state_for(EngineCategory::Tts);
@@ -1388,8 +2050,7 @@ async fn handle_audio_speech(
                     let missing_model = obj
                         .get("model")
                         .and_then(|v| v.as_str())
-                        .map(|s| s.trim().is_empty())
-                        .unwrap_or(true);
+                        .is_none_or(|s| s.trim().is_empty());
                     if missing_model {
                         obj.insert("model".to_string(), json!(model_id_str));
                     }
@@ -1408,7 +2069,11 @@ async fn handle_audio_speech(
 
                 // Normalize ISO language codes for Qwen3-TTS (expects full language names or Auto).
                 if is_qwen3 {
-                    if let Some(lang) = obj.get("language").and_then(|v| v.as_str()).map(|s| s.to_ascii_lowercase()) {
+                    if let Some(lang) = obj
+                        .get("language")
+                        .and_then(|v| v.as_str())
+                        .map(str::to_ascii_lowercase)
+                    {
                         let mapped = match lang.as_str() {
                             "auto" => "Auto",
                             "en" | "en-us" | "en-gb" => "english",
@@ -1429,9 +2094,6 @@ async fn handle_audio_speech(
                 }
 
                 // Resolve voice for audio.cpp (handle "random"/"none"/missing, CustomVoice built-ins, and sidecar .txt reference_text).
-                const QWEN3_SPEAKERS: &[&str] = &[
-                    "ryan", "vivian", "serena", "aiden", "dylan", "eric", "ono_anna", "sohee", "uncle_fu",
-                ];
                 let raw_voice = obj
                     .get("voice")
                     .and_then(|v| v.as_str())
@@ -1439,11 +2101,11 @@ async fn handle_audio_speech(
                     .trim()
                     .to_string();
                 let raw_lower = raw_voice.to_ascii_lowercase();
-                let is_placeholder = raw_lower.is_empty() || raw_lower == "none" || raw_lower == "random";
+                let is_placeholder =
+                    raw_lower.is_empty() || raw_lower == "none" || raw_lower == "random";
                 let nanos = std::time::SystemTime::now()
                     .duration_since(std::time::UNIX_EPOCH)
-                    .map(|d| d.subsec_nanos() as usize)
-                    .unwrap_or(0);
+                    .map_or(0, |d| d.subsec_nanos() as usize);
 
                 let voices_dir = crate::config::home_dir().join("cobalt-server/voices");
                 let list_dir_wavs = || -> Vec<String> {
@@ -1453,8 +2115,7 @@ async fn handle_audio_speech(
                             let p = e.path();
                             if p.extension()
                                 .and_then(|x| x.to_str())
-                                .map(|x| x.eq_ignore_ascii_case("wav"))
-                                .unwrap_or(false)
+                                .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
                             {
                                 if let Some(stem) = p.file_stem().and_then(|x| x.to_str()) {
                                     out.push(stem.to_string());
@@ -1493,20 +2154,19 @@ async fn handle_audio_speech(
                         None
                     }
                 } else {
-                    Some(raw_voice.clone())
+                    Some(raw_voice)
                 };
 
                 if let Some(v) = resolved_voice {
-                    obj.insert("voice".to_string(), json!(v.clone()));
+                    obj.insert("voice".to_string(), json!(v));
                     // Auto-attach matching `<voice>.txt` as `reference_text` when cloning from voices_dir
                     // (required by Qwen3-TTS Base ICL voice cloning).
                     let has_ref_text = obj
                         .get("reference_text")
                         .and_then(|x| x.as_str())
-                        .map(|s| !s.trim().is_empty())
-                        .unwrap_or(false);
+                        .is_some_and(|s| !s.trim().is_empty());
                     if !has_ref_text && !is_qwen3_custom {
-                        let txt_path = voices_dir.join(format!("{}.txt", v));
+                        let txt_path = voices_dir.join(format!("{v}.txt"));
                         if let Ok(txt) = std::fs::read_to_string(&txt_path) {
                             let trimmed = txt.trim();
                             if !trimmed.is_empty() {
@@ -1542,7 +2202,7 @@ async fn handle_audio_speech(
                     Some(active_engine.as_str()),
                     active_model_id.as_deref(),
                     Some(502),
-                    &format!("{} proxy error: {}", engine_label, e),
+                    &format!("{engine_label} proxy error: {e}"),
                     None,
                 );
                 return (
@@ -1584,9 +2244,9 @@ async fn handle_audio_speech(
                     out_headers.insert("x-cobalt-voice", v);
                 }
             }
-            let stream = resp.bytes_stream().map(|res| {
-                res.map_err(|e| std::io::Error::new(std::io::ErrorKind::Other, e))
-            });
+            let stream = resp
+                .bytes_stream()
+                .map(|res| res.map_err(std::io::Error::other));
             return (status, out_headers, Body::from_stream(stream)).into_response();
         }
 
@@ -1597,7 +2257,7 @@ async fn handle_audio_speech(
         // If an offline-only audio.cpp model rejected stream=true, retry once with stream=false.
         if active_engine == EngineKind::AudioCpp
             && !final_status.is_success()
-            && body.get("stream").and_then(|v| v.as_bool()) == Some(true)
+            && body.get("stream").and_then(Value::as_bool) == Some(true)
         {
             let err_s = String::from_utf8_lossy(&bytes);
             if err_s.contains("mode=streaming") {
@@ -1615,7 +2275,8 @@ async fn handle_audio_speech(
                     obj.insert("stream".to_string(), json!(false));
                 }
                 if let Ok(r2) = send_speech(&retry_body).await {
-                    final_status = StatusCode::from_u16(r2.status().as_u16()).unwrap_or(StatusCode::OK);
+                    final_status =
+                        StatusCode::from_u16(r2.status().as_u16()).unwrap_or(StatusCode::OK);
                     final_ct = r2
                         .headers()
                         .get("content-type")
@@ -1685,7 +2346,13 @@ async fn handle_audio_speech(
         "{}/tts_to_audio/",
         state.supervisor.backend_base_url_for(EngineCategory::Tts)
     );
-    match state.http_client.post(&url).json(&xtts_payload).send().await {
+    match state
+        .http_client
+        .post(&url)
+        .json(&xtts_payload)
+        .send()
+        .await
+    {
         Ok(resp) => {
             let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
             let ct = resp
@@ -1705,9 +2372,16 @@ async fn handle_audio_speech(
     }
 }
 
-async fn handle_audio_voices_get(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
+async fn handle_audio_voices_get(
+    State(state): State<Arc<AppState>>,
+    headers: HeaderMap,
+) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     if state.supervisor.state_for(EngineCategory::Tts).running {
         let url = format!(
@@ -1726,7 +2400,11 @@ async fn handle_audio_voices_get(State(state): State<Arc<AppState>>, headers: He
     if let Ok(rd) = std::fs::read_dir(&voices_dir) {
         for entry in rd.flatten() {
             let p = entry.path();
-            let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_ascii_lowercase();
+            let ext = p
+                .extension()
+                .and_then(|e| e.to_str())
+                .unwrap_or("")
+                .to_ascii_lowercase();
             if matches!(ext.as_str(), "wav" | "mp3" | "flac" | "ogg") {
                 if let Some(stem) = p.file_stem().and_then(|s| s.to_str()) {
                     list.push(json!({ "name": stem, "path": p.display().to_string() }));
@@ -1743,7 +2421,11 @@ async fn handle_audio_voices_post(
     body: Bytes,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let url = format!(
         "{}/v1/audio/voices",
@@ -1773,7 +2455,11 @@ async fn handle_audio_voices_delete(
     AxumPath(name): AxumPath<String>,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let url = format!(
         "{}/v1/audio/voices/{}",
@@ -1796,7 +2482,11 @@ async fn handle_audio_voices_delete(
 
 async fn handle_audio_settings(State(state): State<Arc<AppState>>, headers: HeaderMap) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let url = format!(
         "{}/v1/audio/settings",
@@ -1823,7 +2513,11 @@ async fn handle_xtts_passthrough(
     body: Bytes,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     if !state.supervisor.state_for(EngineCategory::Tts).running {
         return (
@@ -1862,11 +2556,19 @@ async fn handle_xtts_passthrough(
 
 fn encode_base64(input: &[u8]) -> String {
     const TABLE: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
-    let mut out = String::with_capacity(((input.len() + 2) / 3) * 4);
+    let mut out = String::with_capacity(input.len().div_ceil(3) * 4);
     for chunk in input.chunks(3) {
-        let b0 = chunk[0] as u32;
-        let b1 = if chunk.len() > 1 { chunk[1] as u32 } else { 0 };
-        let b2 = if chunk.len() > 2 { chunk[2] as u32 } else { 0 };
+        let b0 = u32::from(chunk[0]);
+        let b1 = if chunk.len() > 1 {
+            u32::from(chunk[1])
+        } else {
+            0
+        };
+        let b2 = if chunk.len() > 2 {
+            u32::from(chunk[2])
+        } else {
+            0
+        };
         let n = (b0 << 16) | (b1 << 8) | b2;
         out.push(TABLE[((n >> 18) & 63) as usize] as char);
         out.push(TABLE[((n >> 12) & 63) as usize] as char);
@@ -1885,14 +2587,22 @@ fn encode_base64(input: &[u8]) -> String {
 }
 
 /// OpenAI-compatible `POST /v1/images/generations` endpoint on `:8083` supporting
-/// ComfyUI, Stable Diffusion WebUI Forge, and stable-diffusion.cpp (`sd-server`).
+/// `ComfyUI`, Stable Diffusion `WebUI` Forge, and stable-diffusion.cpp (`sd-server`).
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive HTTP handler proxying /v1/images/generations across image backends"
+)]
 async fn handle_images_generations(
     State(state): State<Arc<AppState>>,
     headers: HeaderMap,
     Json(body): Json<Value>,
 ) -> Response {
     if !state.check_auth(&headers) {
-        return (StatusCode::UNAUTHORIZED, Json(json!({"error": "Unauthorized"}))).into_response();
+        return (
+            StatusCode::UNAUTHORIZED,
+            Json(json!({"error": "Unauthorized"})),
+        )
+            .into_response();
     }
     let st = state.supervisor.state_for(EngineCategory::Image);
     if !st.running {
@@ -1931,40 +2641,37 @@ async fn handle_images_generations(
             }
         }
     }
-    if let Some(w) = body.get("width").and_then(|v| v.as_u64()) {
-        width = (w as u32).clamp(64, 2048);
+    if let Some(w) = body.get("width").and_then(Value::as_u64) {
+        width = u32::try_from(w.clamp(64, 2048)).unwrap_or(2048);
     }
-    if let Some(h) = body.get("height").and_then(|v| v.as_u64()) {
-        height = (h as u32).clamp(64, 2048);
+    if let Some(h) = body.get("height").and_then(Value::as_u64) {
+        height = u32::try_from(h.clamp(64, 2048)).unwrap_or(2048);
     }
     let steps = body
         .get("steps")
-        .and_then(|v| v.as_u64())
+        .and_then(Value::as_u64)
         .unwrap_or(20)
         .clamp(1, 100) as u32;
     let cfg_scale = body
         .get("cfg_scale")
-        .and_then(|v| v.as_f64())
+        .and_then(Value::as_f64)
         .unwrap_or(7.0)
         .clamp(1.0, 20.0);
     let seed: u64 = body
         .get("seed")
-        .and_then(|v| v.as_i64())
-        .filter(|&s| s >= 0)
-        .map(|s| s as u64)
+        .and_then(Value::as_i64)
+        .and_then(|s| u64::try_from(s).ok())
         .unwrap_or_else(|| {
-            (std::time::SystemTime::now()
+            let nanos = std::time::SystemTime::now()
                 .duration_since(std::time::UNIX_EPOCH)
-                .map(|d| d.subsec_nanos() as u64)
-                .unwrap_or(42))
-                % 2_147_483_647
+                .map_or(42, |d| u64::from(d.subsec_nanos()));
+            nanos % 2_147_483_647
         });
 
     let base = state.supervisor.backend_base_url_for(EngineCategory::Image);
     let created = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_secs());
 
     let img_client = reqwest::Client::builder()
         .timeout(std::time::Duration::from_secs(300))
@@ -1980,7 +2687,7 @@ async fn handle_images_generations(
                 obj.entry("response_format".to_string())
                     .or_insert_with(|| json!("b64_json"));
             }
-            let url = format!("{}/v1/images/generations", base);
+            let url = format!("{base}/v1/images/generations");
             match img_client.post(&url).json(&payload).send().await {
                 Ok(resp) => {
                     let status =
@@ -2005,14 +2712,14 @@ async fn handle_images_generations(
                 "cfg_scale": cfg_scale,
                 "seed": seed,
             });
-            let url = format!("{}/sdapi/v1/txt2img", base);
+            let url = format!("{base}/sdapi/v1/txt2img");
             match img_client.post(&url).json(&payload).send().await {
                 Ok(resp) if resp.status().is_success() => {
                     let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
                     if let Some(b64) = v
                         .pointer("/images/0")
                         .and_then(|x| x.as_str())
-                        .map(|s| s.split(',').last().unwrap_or(s).to_string())
+                        .map(|s| s.split(',').next_back().unwrap_or(s).to_string())
                     {
                         Json(json!({
                             "created": created,
@@ -2066,7 +2773,11 @@ async fn handle_images_generations(
                                 if p.is_file() {
                                     if let Some(n) = p.file_name().and_then(|s| s.to_str()) {
                                         let lo = n.to_ascii_lowercase();
-                                        if lo.ends_with(".safetensors") || lo.ends_with(".gguf") || lo.ends_with(".pt") {
+                                        if lo.ends_with(".safetensors") || std::path::Path::new(&lo)
+                                            .extension()
+                                            .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf")) || std::path::Path::new(&lo)
+                                            .extension()
+                                            .is_some_and(|ext| ext.eq_ignore_ascii_case("pt")) {
                                             out.push(n.to_string());
                                         }
                                     }
@@ -2229,7 +2940,7 @@ async fn handle_images_generations(
                 })
             };
 
-            let prompt_url = format!("{}/prompt", base);
+            let prompt_url = format!("{base}/prompt");
             let resp = match img_client.post(&prompt_url).json(&workflow).send().await {
                 Ok(r) => r,
                 Err(e) => {
@@ -2258,7 +2969,7 @@ async fn handle_images_generations(
             };
 
             // Poll /history/<prompt_id> until image output appears (up to 240s).
-            let hist_url = format!("{}/history/{}", base, prompt_id);
+            let hist_url = format!("{base}/history/{prompt_id}");
             let deadline = std::time::Instant::now() + std::time::Duration::from_secs(240);
             let mut img_ref: Option<(String, String, String)> = None;
             while std::time::Instant::now() < deadline {
@@ -2316,13 +3027,12 @@ async fn handle_images_generations(
             };
 
             let view_url = format!(
-                "{}/view?filename={}&subfolder={}&type={}",
-                base, fname, sub, kind
+                "{base}/view?filename={fname}&subfolder={sub}&type={kind}"
             );
             match img_client.get(&view_url).send().await {
                 Ok(r) if r.status().is_success() => {
                     let png_bytes = r.bytes().await.unwrap_or_default();
-                    let _ = tokio::fs::write("/tmp/cobalt-last-image.png", &png_bytes).await;
+                    let _unused = tokio::fs::write("/tmp/cobalt-last-image.png", &png_bytes).await;
                     let b64 = encode_base64(&png_bytes);
                     Json(json!({
                         "created": created,

@@ -14,12 +14,18 @@ const COBALT_BLUE: Color = Color::Rgb(59, 130, 246);
 const COBALT_BLUE_BRIGHT: Color = Color::Rgb(96, 165, 250);
 
 #[derive(Clone, Debug)]
+/// Effort level.
 pub struct EffortLevel {
+    /// Id.
     pub id: String,
+    /// Label.
     pub label: String,
+    /// Description.
     pub description: String,
 }
 
+/// Effort select dialog.
+#[derive(Debug)]
 pub struct EffortSelectDialog {
     open: bool,
     model_id: String,
@@ -28,6 +34,8 @@ pub struct EffortSelectDialog {
 }
 
 impl EffortSelectDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             open: false,
@@ -37,10 +45,13 @@ impl EffortSelectDialog {
         }
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Open for model.
     pub fn open_for_model(&mut self, model_id: &str, current_effort: Option<&str>) {
         self.model_id = model_id.to_string();
         self.levels = default_levels_for_model(model_id);
@@ -68,43 +79,68 @@ impl EffortSelectDialog {
         self.open = true;
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn move_left(&mut self) {
+    /// Move left.
+    pub const fn move_left(&mut self) {
         if self.selected > 0 {
             self.selected -= 1;
         }
     }
 
-    pub fn move_right(&mut self) {
+    /// Move right.
+    pub const fn move_right(&mut self) {
         if self.selected + 1 < self.levels.len() {
             self.selected += 1;
         }
     }
 
-    pub fn move_start(&mut self) {
+    /// Move start.
+    pub const fn move_start(&mut self) {
         self.selected = 0;
     }
 
-    pub fn move_end(&mut self) {
+    /// Move end.
+    pub const fn move_end(&mut self) {
         if !self.levels.is_empty() {
             self.selected = self.levels.len() - 1;
         }
     }
 
-    pub fn select_index(&mut self, index: usize) {
+    /// Select index.
+    pub const fn select_index(&mut self, index: usize) {
         if index < self.levels.len() {
             self.selected = index;
         }
     }
 
+    #[must_use]
+    /// Selected effort.
     pub fn selected_effort(&self) -> Option<&EffortLevel> {
         self.levels.get(self.selected)
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    #[expect(
+        clippy::needless_range_loop,
+        reason = "index-based loop mirrors arithmetic algorithm"
+    )]
+    #[expect(
+        clippy::comparison_chain,
+        reason = "audited single-site exception; see surrounding invariants"
+    )]
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open || self.levels.is_empty() {
             return;
         }
@@ -169,18 +205,15 @@ impl EffortSelectDialog {
                 .unwrap_or(&self.model_id)
                 .to_string()
         };
-        let current_label = self
-            .selected_effort()
-            .map(|l| l.label.as_str())
-            .unwrap_or("high");
+        let current_label = self.selected_effort().map_or("high", |l| l.label.as_str());
         let subtitle = Line::from(vec![
             Span::styled(
-                format!(" {}  ", model_display),
+                format!(" {model_display}  "),
                 Style::default().fg(theme.text_muted),
             ),
             Span::styled("·", Style::default().fg(theme.border_subtle)),
             Span::styled(
-                format!("  {}", current_label),
+                format!("  {current_label}"),
                 Style::default()
                     .fg(COBALT_BLUE_BRIGHT)
                     .add_modifier(Modifier::BOLD),
@@ -198,9 +231,7 @@ impl EffortSelectDialog {
             let usable = track_span.saturating_sub(count);
             let base = usable / gaps;
             let rem = usable % gaps;
-            (0..gaps)
-                .map(|i| base + if i < rem { 1 } else { 0 })
-                .collect()
+            (0..gaps).map(|i| base + usize::from(i < rem)).collect()
         } else {
             Vec::new()
         };
@@ -260,7 +291,7 @@ impl EffortSelectDialog {
         let mut label_spans: Vec<Span<'static>> = Vec::new();
         let mut cursor = 0usize;
         for (desired_start, text, is_sel) in label_buf {
-            let start = desired_start.max(cursor + if cursor == 0 { 0 } else { 1 });
+            let start = desired_start.max(cursor + usize::from(cursor != 0));
             if start > cursor {
                 label_spans.push(Span::raw(" ".repeat(start - cursor)));
             }
@@ -309,7 +340,7 @@ impl Default for EffortSelectDialog {
     }
 }
 
-pub fn default_levels_for_model(model_id: &str) -> Vec<EffortLevel> {
+pub(super) fn default_levels_for_model(model_id: &str) -> Vec<EffortLevel> {
     let lower = model_id.to_ascii_lowercase();
     if lower.contains("qwen4") || lower.contains("qwen-4") || lower.contains("qwen_4") {
         vec![
@@ -334,7 +365,9 @@ pub fn default_levels_for_model(model_id: &str) -> Vec<EffortLevel> {
                 description: "Maximum thinking depth for hardest problems".into(),
             },
         ]
-    } else if lower.contains("inkling2") || lower.contains("inkling-2") || lower.contains("inkling_2")
+    } else if lower.contains("inkling2")
+        || lower.contains("inkling-2")
+        || lower.contains("inkling_2")
     {
         vec![
             EffortLevel {

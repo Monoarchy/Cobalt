@@ -461,6 +461,8 @@ let ttsVoicesByModel = {};
 let autoSpeak = false; // Muted/OFF by default per user request
 let autoSendVoice = false;
 let webMode = 'off'; // 'off' | 'search' | 'research'
+let ctxStatusTimer = null;
+let unloadContextCleared = false;
 
 let isStreaming = false;
 let abortCtrl = null;
@@ -613,6 +615,90 @@ async function onVoiceQuickChange() {
   }).catch(() => {});
 }
 
+// ── Context Clear & Binary KV-Cache Snapshot Helpers ──────────────────────────
+function showContextStatus(text) {
+  const hint = document.getElementById('composer-hint-right');
+  if (!hint || isStreaming) return;
+  hint.textContent = text;
+  if (ctxStatusTimer) clearTimeout(ctxStatusTimer);
+  ctxStatusTimer = setTimeout(() => {
+    if (!isStreaming && hint.textContent === text) hint.textContent = '';
+  }, 4500);
+}
+
+async function clearServerContext(chatId, opts = {}) {
+  try {
+    const r = await fetch('/api/context/clear', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        chat_id: chatId || null,
+        save: !!opts.save,
+        delete_cache: !!opts.deleteCache,
+        only_if_active: !!opts.onlyIfActive,
+      }),
+    });
+    if (!r.ok) return null;
+    const d = await r.json();
+    if (d.tokens_saved > 0 && d.tokens_erased > 0) {
+      showContextStatus(`Saved KV (${d.tokens_saved} tok) · Context cleared`);
+    } else if (d.tokens_erased > 0) {
+      showContextStatus(`Context cleared (${d.tokens_erased} tok)`);
+    }
+    return d;
+  } catch (_) {
+    return null;
+  }
+}
+
+async function restoreServerContext(chatId) {
+  if (!chatId) return null;
+  try {
+    const r = await fetch('/api/context/restore', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ chat_id: chatId, save_previous: true }),
+    });
+    if (!r.ok) return null;
+    const d = await r.json();
+    if (d.restored && d.tokens_restored > 0) {
+      showContextStatus(`⚡ KV cache restored (${d.tokens_restored} tok · instant resume)`);
+    } else if (!d.already_active && d.tokens_erased > 0) {
+      showContextStatus(`Context cleared (${d.tokens_erased} tok)`);
+    }
+    return d;
+  } catch (_) {
+    return null;
+  }
+}
+
+function clearContextOnUnload() {
+  if (unloadContextCleared) return;
+  unloadContextCleared = true;
+  if (isStreaming) stopGeneration();
+  const payload = JSON.stringify({
+    chat_id: activeChatId || null,
+    save: messages.length > 0,
+    only_if_active: true,
+  });
+  try {
+    if (navigator.sendBeacon) {
+      navigator.sendBeacon('/api/context/clear', new Blob([payload], { type: 'application/json' }));
+    } else {
+      fetch('/api/context/clear', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: payload,
+        keepalive: true,
+      }).catch(() => {});
+    }
+  } catch (_) {}
+}
+
+window.addEventListener('pagehide', clearContextOnUnload);
+window.addEventListener('beforeunload', clearContextOnUnload);
+window.addEventListener('pageshow', () => { unloadContextCleared = false; });
+
 // ── Server-Side Chats & Secure Wipe ───────────────────────────────────────────
 async function loadChats() {
   try {
@@ -631,6 +717,10 @@ async function loadChats() {
 
 async function createNewChat() {
   if (isStreaming) stopGeneration();
+  const prevId = activeChatId;
+  const prevHasMessages = messages.length > 0;
+  // Save previous chat's binary KV snapshot (if non-empty) and clear ALL tokens from live LLM context
+  await clearServerContext(prevId, { save: prevHasMessages });
   try {
     const r = await fetch('/api/chats', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
@@ -649,6 +739,7 @@ async function createNewChat() {
 
 async function selectChat(id) {
   if (isStreaming) stopGeneration();
+  const isSwitch = activeChatId !== id;
   try {
     const r = await fetch('/api/chats/' + encodeURIComponent(id));
     if (!r.ok) return;
@@ -657,6 +748,9 @@ async function selectChat(id) {
     messages = chat.messages || [];
     renderChatList();
     renderMessages();
+    if (isSwitch) {
+      await restoreServerContext(chat.id);
+    }
   } catch (_) {}
 }
 
@@ -686,6 +780,7 @@ async function persistActiveChat() {
 async function deleteChat(id, ev) {
   if (ev) ev.stopPropagation();
   if (!confirm('Permanently wipe this chat from the drive?\n\nThe file will be overwritten and shredded — it can never be recovered.')) return;
+  if (activeChatId === id && isStreaming) stopGeneration();
   try {
     const r = await fetch('/api/chats/' + encodeURIComponent(id), { method: 'DELETE' });
     if (r.ok) {
@@ -1008,10 +1103,15 @@ async function runStream() {
       model: activeModel || '',
       stream: true,
       messages: apiMessages,
+      chat_id: activeChatId || undefined,
     };
+    const streamHeaders = { 'Content-Type': 'application/json' };
+    if (activeChatId) {
+      streamHeaders['X-Session-ID'] = 'webchat-' + activeChatId;
+    }
     const resp = await fetch('/api/chat/stream', {
       method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
+      headers: streamHeaders,
       body: JSON.stringify(payload),
       signal: abortCtrl.signal,
     });

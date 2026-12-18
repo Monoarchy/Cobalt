@@ -11,6 +11,7 @@ use parking_lot::RwLock;
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs::{File, OpenOptions};
 use std::io::{Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
@@ -26,24 +27,24 @@ use crate::config::{home_dir, CobaltServerConfig};
 use crate::engines::{detect_audiocpp_meta, resolve_audiocpp_cli_bin};
 use crate::hwdb::{load_or_scan_hardware, recommended_audiocpp_tuning};
 
-pub const EMBEDDED_WEBCHAT_HTML: &str =
+pub(crate) const EMBEDDED_WEBCHAT_HTML: &str =
     include_str!("../../cobalt-addons/webchat/webchat.html");
-pub const EMBEDDED_WEBCHAT_MANIFEST: &str =
+pub(crate) const EMBEDDED_WEBCHAT_MANIFEST: &str =
     include_str!("../../cobalt-addons/webchat/addon.json");
-pub const EMBEDDED_WEBCHAT_LAN_SCRIPT: &str =
+pub(crate) const EMBEDDED_WEBCHAT_LAN_SCRIPT: &str =
     include_str!("../../cobalt-addons/webchat/setup-lan-hostname.sh");
 
-pub const QWEN3_CUSTOM_SPEAKERS: &[&str] = &[
+pub(crate) const QWEN3_CUSTOM_SPEAKERS: &[&str] = &[
     "ryan", "vivian", "serena", "aiden", "dylan", "eric", "ono_anna", "sohee", "uncle_fu",
 ];
 
-pub const POCKET_BUILTIN_VOICES: &[&str] = &[
+pub(crate) const POCKET_BUILTIN_VOICES: &[&str] = &[
     "alba", "azelma", "cosette", "eponine", "fantine", "javert", "jean", "marius",
 ];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct WebchatAddonConfig {
+pub(crate) struct WebchatAddonConfig {
     pub host: String,
     pub port: u16,
     pub https: bool,
@@ -58,10 +59,10 @@ pub struct WebchatAddonConfig {
     /// Optional LAN mDNS hostname (blank = auto `chat.<hostname>.local`, e.g. `chat.debian.local`).
     #[serde(default)]
     pub lan_hostname: String,
-    /// LLM engine to auto-launch when starting WebChat (blank = Cobalt Server's active LLM engine).
+    /// LLM engine to auto-launch when starting `WebChat` (blank = Cobalt Server's active LLM engine).
     #[serde(default)]
     pub llm_engine: String,
-    /// LLM model ID to auto-launch on :8080 when starting WebChat (blank = active/first LLM model).
+    /// LLM model ID to auto-launch on :8080 when starting `WebChat` (blank = active/first LLM model).
     #[serde(default)]
     pub llm_model: String,
     /// Dedicated VRAM pool (MiB) reserved for Whisper STT + audio.cpp TTS (default 2560 MiB).
@@ -72,11 +73,11 @@ pub struct WebchatAddonConfig {
     pub voice_gpu_device: i32,
 }
 
-fn default_voice_vram_reserve_mb() -> u32 {
+const fn default_voice_vram_reserve_mb() -> u32 {
     2560
 }
 
-fn default_voice_gpu_device() -> i32 {
+const fn default_voice_gpu_device() -> i32 {
     -1
 }
 
@@ -104,7 +105,7 @@ impl Default for WebchatAddonConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct VoiceLlmVramPlan {
+pub(crate) struct VoiceLlmVramPlan {
     pub gpu_count: usize,
     pub voice_gpu: usize,
     pub voice_reserve_mib: u64,
@@ -115,10 +116,10 @@ pub struct VoiceLlmVramPlan {
 
 /// Computes the dedicated Voice VRAM pool (Whisper STT + audio.cpp TTS) and the remaining
 /// VRAM budget + per-GPU tensor-split for the LLM on `:8080`.
-pub fn compute_voice_and_llm_vram_plan(wcfg: &WebchatAddonConfig) -> VoiceLlmVramPlan {
+pub(crate) fn compute_voice_and_llm_vram_plan(wcfg: &WebchatAddonConfig) -> VoiceLlmVramPlan {
     let metrics = crate::monitor::sample_metrics();
     let gpu_count = metrics.gpus.len();
-    let voice_reserve_mib = (wcfg.voice_vram_reserve_mb.max(512)) as u64;
+    let voice_reserve_mib = u64::from(wcfg.voice_vram_reserve_mb.max(512));
 
     if gpu_count == 0 {
         return VoiceLlmVramPlan {
@@ -131,14 +132,11 @@ pub fn compute_voice_and_llm_vram_plan(wcfg: &WebchatAddonConfig) -> VoiceLlmVra
         };
     }
 
-    let voice_gpu = if wcfg.voice_gpu_device >= 0 {
-        (wcfg.voice_gpu_device as usize).min(gpu_count - 1)
-    } else if gpu_count >= 2 {
-        // Multi-GPU: put Whisper + TTS on the last GPU so GPU 0 stays wide open for LLM
-        gpu_count - 1
-    } else {
-        0
-    };
+    // Multi-GPU default: put Whisper + TTS on the last GPU so GPU 0 stays wide open for LLM
+    let voice_gpu = usize::try_from(wcfg.voice_gpu_device).map_or_else(
+        |_| if gpu_count >= 2 { gpu_count - 1 } else { 0 },
+        |dev| dev.min(gpu_count - 1),
+    );
 
     let mut total_vram_mib = 0u64;
     let mut llm_per_gpu: Vec<u64> = Vec::with_capacity(gpu_count);
@@ -158,9 +156,21 @@ pub fn compute_voice_and_llm_vram_plan(wcfg: &WebchatAddonConfig) -> VoiceLlmVra
     let llm_vram_budget_mib = llm_sum.saturating_sub(512);
 
     let tensor_split = if gpu_count >= 2 && llm_sum > 0 {
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "VRAM MiB ratios fit well within f64 mantissa for tensor split formatting"
+        )]
+        let llm_sum_f64 = llm_sum as f64;
         let parts: Vec<String> = llm_per_gpu
             .iter()
-            .map(|&v| format!("{:.2}", (v as f64) / (llm_sum as f64)))
+            .map(|&v| {
+                #[expect(
+                    clippy::cast_precision_loss,
+                    reason = "VRAM MiB ratios fit well within f64 mantissa for tensor split formatting"
+                )]
+                let ratio = (v as f64) / llm_sum_f64;
+                format!("{ratio:.2}")
+            })
             .collect();
         Some(parts.join(","))
     } else {
@@ -177,16 +187,16 @@ pub fn compute_voice_and_llm_vram_plan(wcfg: &WebchatAddonConfig) -> VoiceLlmVra
     }
 }
 
-pub fn webchat_config_path() -> PathBuf {
+pub(crate) fn webchat_config_path() -> PathBuf {
     addons_config_dir().join("webchat.toml")
 }
 
-pub fn webchat_chats_dir() -> PathBuf {
+pub(crate) fn webchat_chats_dir() -> PathBuf {
     addons_data_dir().join("webchat").join("chats")
 }
 
 impl WebchatAddonConfig {
-    pub fn load() -> Self {
+    pub(crate) fn load() -> Self {
         let p = webchat_config_path();
         if let Ok(s) = std::fs::read_to_string(&p) {
             if let Ok(cfg) = toml::from_str::<Self>(&s) {
@@ -196,7 +206,7 @@ impl WebchatAddonConfig {
         Self::default()
     }
 
-    pub fn save(&self) -> Result<()> {
+    pub(crate) fn save(&self) -> Result<()> {
         let dir = addons_config_dir();
         std::fs::create_dir_all(&dir)?;
         let text = toml::to_string_pretty(self)?;
@@ -206,7 +216,7 @@ impl WebchatAddonConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InstalledAudioCppModel {
+pub(crate) struct InstalledAudioCppModel {
     pub id: String,
     pub filename: String,
     pub path: String,
@@ -215,7 +225,7 @@ pub struct InstalledAudioCppModel {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChatMessage {
+pub(crate) struct ChatMessage {
     pub id: String,
     pub role: String,
     #[serde(default)]
@@ -231,7 +241,7 @@ pub struct ChatMessage {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChatConversation {
+pub(crate) struct ChatConversation {
     pub id: String,
     pub title: String,
     pub created_at: u64,
@@ -241,7 +251,7 @@ pub struct ChatConversation {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct ChatSummary {
+pub(crate) struct ChatSummary {
     pub id: String,
     pub title: String,
     pub updated_at: u64,
@@ -251,12 +261,11 @@ pub struct ChatSummary {
 fn now_unix() -> u64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs())
-        .unwrap_or(0)
+        .map_or(0, |d| d.as_secs())
 }
 
 /// Sanitize a chat ID so path traversal is impossible.
-pub fn sanitize_chat_id(raw: &str) -> Option<String> {
+pub(crate) fn sanitize_chat_id(raw: &str) -> Option<String> {
     let clean: String = raw
         .trim()
         .chars()
@@ -275,55 +284,58 @@ pub fn sanitize_chat_id(raw: &str) -> Option<String> {
 /// 3) Truncate to 0 bytes + fsync
 /// 4) Rename to a random filename in the same directory (scrubs dirent name)
 /// 5) Remove file + fsync parent directory
-pub fn secure_wipe_file(path: &Path) -> Result<()> {
+pub(crate) fn secure_wipe_file(path: &Path) -> Result<()> {
     if !path.exists() {
         return Ok(());
     }
     if let Ok(meta) = std::fs::metadata(path) {
-        let len = meta.len() as usize;
+        let len = meta.len();
         if let Ok(mut f) = OpenOptions::new().write(true).open(path) {
             if len > 0 {
                 // Pass 1: random bytes
                 let mut rem = len;
                 let mut buf = [0u8; 4096];
                 while rem > 0 {
-                    let chunk = rem.min(buf.len());
+                    let chunk_u64 = rem.min(4096);
+                    let chunk = usize::try_from(chunk_u64).unwrap_or(buf.len());
                     for slot in buf[..chunk].chunks_mut(16) {
                         let rb = *Uuid::new_v4().as_bytes();
                         slot.copy_from_slice(&rb[..slot.len()]);
                     }
-                    let _ = f.write_all(&buf[..chunk]);
-                    rem -= chunk;
+                    let _unused = f.write_all(&buf[..chunk]);
+                    rem -= chunk_u64;
                 }
-                let _ = f.sync_all();
+                let _unused = f.sync_all();
 
                 // Pass 2: zeroes
-                let _ = f.seek(SeekFrom::Start(0));
+                let _unused = f.seek(SeekFrom::Start(0));
                 buf.fill(0);
                 let mut rem2 = len;
                 while rem2 > 0 {
-                    let chunk = rem2.min(buf.len());
-                    let _ = f.write_all(&buf[..chunk]);
-                    rem2 -= chunk;
+                    let chunk_u64 = rem2.min(4096);
+                    let chunk = usize::try_from(chunk_u64).unwrap_or(buf.len());
+                    let _unused = f.write_all(&buf[..chunk]);
+                    rem2 -= chunk_u64;
                 }
-                let _ = f.sync_all();
+                let _unused = f.sync_all();
             }
-            let _ = f.set_len(0);
-            let _ = f.sync_all();
+            let _unused = f.set_len(0);
+            let _unused = f.sync_all();
         }
     }
 
-    let parent = path.parent().map(|p| p.to_path_buf());
-    let final_path = if let Some(ref dir) = parent {
-        let scrambled = dir.join(format!(".wipe-{}", Uuid::new_v4().simple()));
-        if std::fs::rename(path, &scrambled).is_ok() {
-            scrambled
-        } else {
-            path.to_path_buf()
-        }
-    } else {
-        path.to_path_buf()
-    };
+    let parent = path.parent().map(Path::to_path_buf);
+    let final_path = parent.as_ref().map_or_else(
+        || path.to_path_buf(),
+        |dir| {
+            let scrambled = dir.join(format!(".wipe-{}", Uuid::new_v4().simple()));
+            if std::fs::rename(path, &scrambled).is_ok() {
+                scrambled
+            } else {
+                path.to_path_buf()
+            }
+        },
+    );
 
     if final_path.exists() {
         std::fs::remove_file(&final_path)
@@ -332,14 +344,14 @@ pub fn secure_wipe_file(path: &Path) -> Result<()> {
 
     if let Some(dir) = parent {
         if let Ok(d) = File::open(&dir) {
-            let _ = d.sync_all();
+            let _unused = d.sync_all();
         }
     }
     Ok(())
 }
 
 /// Scan `~/cobalt-server/models/audiocpp/` for installed GGUF TTS models.
-pub fn list_installed_audiocpp_models() -> Vec<InstalledAudioCppModel> {
+pub(crate) fn list_installed_audiocpp_models() -> Vec<InstalledAudioCppModel> {
     let root = home_dir().join("cobalt-server/models/audiocpp");
     let mut out = Vec::new();
     let mut stack = vec![root];
@@ -370,31 +382,29 @@ pub fn list_installed_audiocpp_models() -> Vec<InstalledAudioCppModel> {
             }
             let fname = p
                 .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
+                .map_or_default(|s| s.to_string_lossy().to_string());
             let parent_name = p
                 .parent()
                 .and_then(|pr| pr.file_name())
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
+                .map_or_default(|s| s.to_string_lossy().to_string());
             let id = if !parent_name.is_empty() && !parent_name.eq_ignore_ascii_case("audiocpp") {
                 parent_name
             } else {
                 p.file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| fname.clone())
+                    .map_or_else(|| fname.clone(), |s| s.to_string_lossy().to_string())
             };
-            let family = detect_audiocpp_meta(&p)
-                .map(|m| m.family)
-                .unwrap_or_else(|| {
+            let family = detect_audiocpp_meta(&p).map_or_else(
+                || {
                     let lo = id.to_ascii_lowercase();
                     if lo.contains("pocket") {
                         "pocket_tts".to_string()
                     } else {
                         "qwen3_tts".to_string()
                     }
-                });
-            let size_bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                },
+                |m| m.family,
+            );
+            let size_bytes = std::fs::metadata(&p).map_or(0, |m| m.len());
             out.push(InstalledAudioCppModel {
                 id,
                 filename: fname,
@@ -422,7 +432,7 @@ pub fn list_installed_audiocpp_models() -> Vec<InstalledAudioCppModel> {
     out
 }
 
-pub fn list_custom_wav_voices() -> Vec<String> {
+pub(crate) fn list_custom_wav_voices() -> Vec<String> {
     let voices_dir = home_dir().join("cobalt-server/voices");
     let mut out = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&voices_dir) {
@@ -430,8 +440,7 @@ pub fn list_custom_wav_voices() -> Vec<String> {
             let p = e.path();
             if p.extension()
                 .and_then(|x| x.to_str())
-                .map(|x| x.eq_ignore_ascii_case("wav"))
-                .unwrap_or(false)
+                .is_some_and(|x| x.eq_ignore_ascii_case("wav"))
             {
                 if let Some(stem) = p.file_stem().and_then(|x| x.to_str()) {
                     out.push(stem.to_string());
@@ -443,10 +452,13 @@ pub fn list_custom_wav_voices() -> Vec<String> {
     out
 }
 
-pub fn list_voices_for_model(model: &InstalledAudioCppModel) -> Vec<String> {
+pub(crate) fn list_voices_for_model(model: &InstalledAudioCppModel) -> Vec<String> {
     let lo = model.id.to_ascii_lowercase();
     if lo.contains("customvoice") || lo.contains("custom_voice") || lo.contains("custom-voice") {
-        return QWEN3_CUSTOM_SPEAKERS.iter().map(|s| s.to_string()).collect();
+        return QWEN3_CUSTOM_SPEAKERS
+            .iter()
+            .map(ToString::to_string)
+            .collect();
     }
     if model.family == "pocket_tts" || lo.contains("pocket") {
         let mut voices: Vec<String> = Vec::new();
@@ -461,7 +473,10 @@ pub fn list_voices_for_model(model: &InstalledAudioCppModel) -> Vec<String> {
             }
         }
         if voices.is_empty() {
-            voices = POCKET_BUILTIN_VOICES.iter().map(|s| s.to_string()).collect();
+            voices = POCKET_BUILTIN_VOICES
+                .iter()
+                .map(ToString::to_string)
+                .collect();
         }
         for w in list_custom_wav_voices() {
             if !voices.iter().any(|x| x.eq_ignore_ascii_case(&w)) {
@@ -474,7 +489,10 @@ pub fn list_voices_for_model(model: &InstalledAudioCppModel) -> Vec<String> {
     // Qwen3-TTS Base (including 0.6B-Base): uses reference WAV voices from ~/cobalt-server/voices
     let mut wavs = list_custom_wav_voices();
     if wavs.is_empty() {
-        wavs = QWEN3_CUSTOM_SPEAKERS.iter().map(|s| s.to_string()).collect();
+        wavs = QWEN3_CUSTOM_SPEAKERS
+            .iter()
+            .map(ToString::to_string)
+            .collect();
     }
     wavs
 }
@@ -502,21 +520,21 @@ struct WebchatState {
 
 async fn handle_index() -> Response {
     let custom_html = addons_data_dir().join("webchat").join("webchat.html");
-    let html = std::fs::read_to_string(&custom_html)
-        .unwrap_or_else(|_| EMBEDDED_WEBCHAT_HTML.to_string());
+    let html =
+        std::fs::read_to_string(&custom_html).unwrap_or_else(|_| EMBEDDED_WEBCHAT_HTML.to_string());
     Html(html).into_response()
 }
 
 const LLM_8080_BASE: &str = "http://127.0.0.1:8080";
 
 /// Query Cobalt Server on `:8080` for whatever LLM is currently loaded.
-/// Falls back to `/v1/models` if a non-Cobalt OpenAI server is bound to `:8080`.
+/// Falls back to `/v1/models` if a non-Cobalt `OpenAI` server is bound to `:8080`.
 async fn resolve_active_llm_on_8080(
     client: &reqwest::Client,
     api_key: &str,
 ) -> (bool, Option<String>) {
     let mut req = client
-        .get(format!("{}/api/v1/cobalt/status", LLM_8080_BASE))
+        .get(format!("{LLM_8080_BASE}/api/v1/cobalt/status"))
         .timeout(Duration::from_secs(2));
     if !api_key.trim().is_empty() {
         req = req.bearer_auth(api_key.trim());
@@ -526,8 +544,8 @@ async fn resolve_active_llm_on_8080(
             if let Ok(v) = resp.json::<Value>().await {
                 let llm_running = v
                     .pointer("/backends/llm/running")
-                    .and_then(|x| x.as_bool())
-                    .or_else(|| v.pointer("/backend/running").and_then(|x| x.as_bool()))
+                    .and_then(Value::as_bool)
+                    .or_else(|| v.pointer("/backend/running").and_then(Value::as_bool))
                     .unwrap_or(false);
                 let llm_model = v
                     .pointer("/backends/llm/model_id")
@@ -540,7 +558,7 @@ async fn resolve_active_llm_on_8080(
     }
     // Fallback for any generic OpenAI-compatible server on :8080
     let mut mreq = client
-        .get(format!("{}/v1/models", LLM_8080_BASE))
+        .get(format!("{LLM_8080_BASE}/v1/models"))
         .timeout(Duration::from_secs(2));
     if !api_key.trim().is_empty() {
         mreq = mreq.bearer_auth(api_key.trim());
@@ -566,10 +584,10 @@ async fn handle_health(State(st): State<Arc<WebchatState>>) -> Json<Value> {
     let whisper_running = is_whisper_addon_running();
     let audiocpp_available =
         resolve_audiocpp_cli_bin().is_some() && !list_installed_audiocpp_models().is_empty();
-    let key = if !wcfg.api_key.trim().is_empty() {
-        wcfg.api_key.as_str()
-    } else {
+    let key = if wcfg.api_key.trim().is_empty() {
         st.server_cfg.api_key.as_str()
+    } else {
+        wcfg.api_key.as_str()
     };
     let (llm_running, active_model) = resolve_active_llm_on_8080(&st.client, key).await;
 
@@ -609,10 +627,10 @@ async fn handle_config_post(
 
 async fn handle_models(State(st): State<Arc<WebchatState>>) -> Response {
     let wcfg = st.cfg.read().clone();
-    let key = if !wcfg.api_key.trim().is_empty() {
-        wcfg.api_key.as_str()
-    } else {
+    let key = if wcfg.api_key.trim().is_empty() {
         st.server_cfg.api_key.as_str()
+    } else {
+        wcfg.api_key.as_str()
     };
     let (running, active_model) = resolve_active_llm_on_8080(&st.client, key).await;
     let data: Vec<Value> = match &active_model {
@@ -629,16 +647,70 @@ async fn handle_models(State(st): State<Arc<WebchatState>>) -> Response {
     .into_response()
 }
 
+fn resolve_webchat_api_key(st: &WebchatState) -> String {
+    let wcfg = st.cfg.read();
+    if wcfg.api_key.trim().is_empty() {
+        st.server_cfg.api_key.clone()
+    } else {
+        wcfg.api_key.clone()
+    }
+}
+
+fn webchat_session_id(chat_id: &str) -> Option<String> {
+    let trimmed = chat_id.trim();
+    if trimmed.is_empty() {
+        return None;
+    }
+    let bare = trimmed.strip_prefix("webchat-").unwrap_or(trimmed);
+    sanitize_chat_id(bare).map(|c| format!("webchat-{c}"))
+}
+
+async fn forward_llm_context_post(
+    st: &WebchatState,
+    endpoint: &str,
+    payload: Value,
+) -> (StatusCode, Value) {
+    let key = resolve_webchat_api_key(st);
+    let url = format!("{LLM_8080_BASE}{endpoint}");
+    let mut req = st
+        .client
+        .post(&url)
+        .json(&payload)
+        .timeout(Duration::from_secs(30));
+    if !key.trim().is_empty() {
+        req = req.bearer_auth(key.trim());
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let val = resp.json::<Value>().await.unwrap_or_else(|_| json!({}));
+            (status, val)
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            json!({ "ok": false, "error": format!("Failed to reach {}: {}", url, e) }),
+        ),
+    }
+}
+
 async fn handle_chat_stream(
     State(st): State<Arc<WebchatState>>,
+    headers: HeaderMap,
     Json(mut body): Json<Value>,
 ) -> Response {
-    let wcfg = st.cfg.read().clone();
-    let key = if !wcfg.api_key.trim().is_empty() {
-        wcfg.api_key.clone()
-    } else {
-        st.server_cfg.api_key.clone()
-    };
+    let key = resolve_webchat_api_key(&st);
+
+    // Extract WebChat session/chat ID from header or request body (strip chat_id before OpenAI forward).
+    let header_sid = headers
+        .get("x-session-id")
+        .and_then(|v| v.to_str().ok())
+        .and_then(webchat_session_id);
+    let body_sid = body
+        .as_object_mut()
+        .and_then(|obj| obj.remove("chat_id"))
+        .and_then(|v| v.as_str().map(str::to_string))
+        .and_then(|s| webchat_session_id(&s));
+    let session_id = header_sid.or(body_sid);
 
     // Always use whatever LLM is currently loaded on port :8080.
     let (running, active_model) = resolve_active_llm_on_8080(&st.client, &key).await;
@@ -655,7 +727,7 @@ async fn handle_chat_stream(
         obj.insert("model".to_string(), json!(mid));
     }
 
-    let url = format!("{}/v1/chat/completions", LLM_8080_BASE);
+    let url = format!("{LLM_8080_BASE}/v1/chat/completions");
     let mut req = st
         .client
         .post(&url)
@@ -663,6 +735,9 @@ async fn handle_chat_stream(
         .timeout(Duration::from_secs(600));
     if !key.trim().is_empty() {
         req = req.bearer_auth(key.trim());
+    }
+    if let Some(ref sid) = session_id {
+        req = req.header("X-Session-ID", sid);
     }
 
     match req.send().await {
@@ -692,7 +767,7 @@ async fn handle_chat_stream(
 
 async fn handle_chats_list() -> Json<Value> {
     let dir = webchat_chats_dir();
-    let _ = std::fs::create_dir_all(&dir);
+    let _unused = std::fs::create_dir_all(&dir);
     let mut summaries = Vec::new();
     if let Ok(rd) = std::fs::read_dir(&dir) {
         for e in rd.flatten() {
@@ -712,7 +787,7 @@ async fn handle_chats_list() -> Json<Value> {
             }
         }
     }
-    summaries.sort_by(|a, b| b.updated_at.cmp(&a.updated_at));
+    summaries.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
     Json(json!({ "chats": summaries }))
 }
 
@@ -765,12 +840,22 @@ async fn handle_chats_create(Json(req): Json<CreateChatReq>) -> Response {
 
 async fn handle_chat_get(AxumPath(id): AxumPath<String>) -> Response {
     let Some(clean) = sanitize_chat_id(&id) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid chat id" })))
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid chat id" })),
+        )
             .into_response();
     };
-    let path = webchat_chats_dir().join(format!("{}.json", clean));
-    match std::fs::read_to_string(&path) {
-        Ok(raw) => match serde_json::from_str::<ChatConversation>(&raw) {
+    let path = webchat_chats_dir().join(format!("{clean}.json"));
+    std::fs::read_to_string(&path).map_or_else(
+        |_| {
+            (
+                StatusCode::NOT_FOUND,
+                Json(json!({ "error": "Chat not found" })),
+            )
+                .into_response()
+        },
+        |raw| match serde_json::from_str::<ChatConversation>(&raw) {
             Ok(chat) => Json(chat).into_response(),
             Err(e) => (
                 StatusCode::INTERNAL_SERVER_ERROR,
@@ -778,9 +863,7 @@ async fn handle_chat_get(AxumPath(id): AxumPath<String>) -> Response {
             )
                 .into_response(),
         },
-        Err(_) => (StatusCode::NOT_FOUND, Json(json!({ "error": "Chat not found" })))
-            .into_response(),
-    }
+    )
 }
 
 #[derive(Deserialize)]
@@ -789,22 +872,21 @@ struct SaveChatReq {
     messages: Vec<ChatMessage>,
 }
 
-async fn handle_chat_put(
-    AxumPath(id): AxumPath<String>,
-    Json(req): Json<SaveChatReq>,
-) -> Response {
+async fn handle_chat_put(AxumPath(id): AxumPath<String>, Json(req): Json<SaveChatReq>) -> Response {
     let Some(clean) = sanitize_chat_id(&id) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid chat id" })))
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid chat id" })),
+        )
             .into_response();
     };
     let dir = webchat_chats_dir();
-    let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("{}.json", clean));
+    let _unused = std::fs::create_dir_all(&dir);
+    let path = dir.join(format!("{clean}.json"));
     let created_at = std::fs::read_to_string(&path)
         .ok()
         .and_then(|s| serde_json::from_str::<ChatConversation>(&s).ok())
-        .map(|c| c.created_at)
-        .unwrap_or_else(now_unix);
+        .map_or_else(now_unix, |c| c.created_at);
 
     let chat = ChatConversation {
         id: clean,
@@ -837,14 +919,94 @@ async fn handle_chat_put(
     }
 }
 
-async fn handle_chat_delete(AxumPath(id): AxumPath<String>) -> Response {
-    let Some(clean) = sanitize_chat_id(&id) else {
-        return (StatusCode::BAD_REQUEST, Json(json!({ "error": "Invalid chat id" })))
+#[derive(Debug, Deserialize, Default)]
+struct WebchatContextClearReq {
+    #[serde(default)]
+    chat_id: Option<String>,
+    #[serde(default)]
+    save: bool,
+    #[serde(default)]
+    delete_cache: bool,
+    #[serde(default)]
+    only_if_active: bool,
+}
+
+async fn handle_context_clear(State(st): State<Arc<WebchatState>>, body: Bytes) -> Response {
+    let req: WebchatContextClearReq = if body.is_empty() {
+        WebchatContextClearReq::default()
+    } else {
+        serde_json::from_slice(&body).unwrap_or_default()
+    };
+    let sid = req.chat_id.as_deref().and_then(webchat_session_id);
+    let payload = json!({
+        "session_id": sid,
+        "save": req.save,
+        "delete_cache": req.delete_cache,
+        "only_if_active": req.only_if_active,
+    });
+    let (status, val) = forward_llm_context_post(&st, "/v1/context/clear", payload).await;
+    (status, Json(val)).into_response()
+}
+
+#[derive(Debug, Deserialize)]
+struct WebchatContextRestoreReq {
+    chat_id: String,
+    #[serde(default = "default_restore_save_prev")]
+    save_previous: bool,
+}
+
+const fn default_restore_save_prev() -> bool {
+    true
+}
+
+async fn handle_context_restore(
+    State(st): State<Arc<WebchatState>>,
+    Json(req): Json<WebchatContextRestoreReq>,
+) -> Response {
+    let Some(sid) = webchat_session_id(&req.chat_id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid chat_id" })),
+        )
             .into_response();
     };
-    let path = webchat_chats_dir().join(format!("{}.json", clean));
-    match secure_wipe_file(&path) {
-        Ok(()) => Json(json!({ "ok": true, "wiped": true, "id": clean })).into_response(),
+    let payload = json!({
+        "session_id": sid,
+        "save_previous": req.save_previous,
+    });
+    let (status, val) = forward_llm_context_post(&st, "/v1/context/restore", payload).await;
+    (status, Json(val)).into_response()
+}
+
+async fn handle_chat_delete(
+    State(st): State<Arc<WebchatState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Response {
+    let Some(clean) = sanitize_chat_id(&id) else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Invalid chat id" })),
+        )
+            .into_response();
+    };
+    let path = webchat_chats_dir().join(format!("{clean}.json"));
+    let wipe_res = secure_wipe_file(&path);
+    // Always clear live LLM KV tokens (if active) and shred any saved `.kvbin` snapshot for this chat.
+    let sid = format!("webchat-{clean}");
+    let (_, ctx_val) = forward_llm_context_post(
+        &st,
+        "/v1/context/clear",
+        json!({
+            "session_id": sid,
+            "save": false,
+            "delete_cache": true,
+            "only_if_active": true,
+        }),
+    )
+    .await;
+    match wipe_res {
+        Ok(()) => Json(json!({ "ok": true, "wiped": true, "id": clean, "context": ctx_val }))
+            .into_response(),
         Err(e) => (
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "ok": false, "error": e.to_string() })),
@@ -853,7 +1015,7 @@ async fn handle_chat_delete(AxumPath(id): AxumPath<String>) -> Response {
     }
 }
 
-async fn handle_chats_wipe_all() -> Response {
+async fn handle_chats_wipe_all(State(st): State<Arc<WebchatState>>) -> Response {
     let dir = webchat_chats_dir();
     let mut wiped = 0usize;
     if let Ok(rd) = std::fs::read_dir(&dir) {
@@ -864,7 +1026,16 @@ async fn handle_chats_wipe_all() -> Response {
             }
         }
     }
-    Json(json!({ "ok": true, "wiped_count": wiped })).into_response()
+    let (_, ctx_val) = forward_llm_context_post(
+        &st,
+        "/v1/context/clear",
+        json!({
+            "save": false,
+            "wipe_prefix": "webchat-",
+        }),
+    )
+    .await;
+    Json(json!({ "ok": true, "wiped_count": wiped, "context": ctx_val })).into_response()
 }
 
 async fn handle_stt_transcribe(
@@ -876,7 +1047,7 @@ async fn handle_stt_transcribe(
     let url = if !wcfg.whisper_url.trim().is_empty() {
         wcfg.whisper_url.trim().to_string()
     } else if is_whisper_addon_running() {
-        format!("http://127.0.0.1:{}/inference", WHISPER_ADDON_INTERNAL_PORT)
+        format!("http://127.0.0.1:{WHISPER_ADDON_INTERNAL_PORT}/inference")
     } else {
         "http://127.0.0.1:8081/v1/audio/transcriptions".to_string()
     };
@@ -886,7 +1057,10 @@ async fn handle_stt_transcribe(
         .post(&url)
         .body(body)
         .timeout(Duration::from_secs(60));
-    if let Some(ct) = headers.get(header::CONTENT_TYPE).and_then(|v| v.to_str().ok()) {
+    if let Some(ct) = headers
+        .get(header::CONTENT_TYPE)
+        .and_then(|v| v.to_str().ok())
+    {
         req = req.header(header::CONTENT_TYPE, ct);
     }
 
@@ -916,8 +1090,7 @@ async fn handle_tts_voices() -> Json<Value> {
     let models = list_installed_audiocpp_models();
     let default_model = models
         .first()
-        .map(|m| m.id.clone())
-        .unwrap_or_else(|| "Qwen3-TTS-12Hz-0.6B-Base".to_string());
+        .map_or_else(|| "Qwen3-TTS-12Hz-0.6B-Base".to_string(), |m| m.id.clone());
     let mut voices_by_model: HashMap<String, Vec<String>> = HashMap::new();
     for m in &models {
         voices_by_model.insert(m.id.clone(), list_voices_for_model(m));
@@ -941,6 +1114,10 @@ struct TtsSpeakReq {
     language: String,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive HTTP handler synthesizing TTS audio via audio.cpp CLI"
+)]
 async fn handle_tts_speak(
     State(st): State<Arc<WebchatState>>,
     Json(req): Json<TtsSpeakReq>,
@@ -960,7 +1137,9 @@ async fn handle_tts_speak(
 
     let installed = list_installed_audiocpp_models();
     let want = req.model_id.trim();
-    let chosen = if !want.is_empty() {
+    let chosen = if want.is_empty() {
+        installed.first()
+    } else {
         installed
             .iter()
             .find(|m| m.id.eq_ignore_ascii_case(want))
@@ -971,8 +1150,6 @@ async fn handle_tts_speak(
                     .find(|m| m.id.to_ascii_lowercase().contains(&lo))
             })
             .or_else(|| installed.first())
-    } else {
-        installed.first()
     };
 
     let Some(model) = chosen else {
@@ -1014,7 +1191,7 @@ async fn handle_tts_speak(
         cmd.arg("--device").arg(voice_gpu.to_string());
     }
     for (k, v) in &tuning.session_options {
-        cmd.arg("--session-option").arg(format!("{}={}", k, v));
+        cmd.arg("--session-option").arg(format!("{k}={v}"));
     }
 
     let mid_lower = model.id.to_ascii_lowercase();
@@ -1045,10 +1222,10 @@ async fn handle_tts_speak(
         };
         cmd.arg("--speaker").arg(spk);
     } else if !voice.is_empty() && !voice.eq_ignore_ascii_case("none") {
-        let wav_ref = voices_dir.join(format!("{}.wav", voice));
+        let wav_ref = voices_dir.join(format!("{voice}.wav"));
         if wav_ref.is_file() {
             cmd.arg("--voice-ref").arg(&wav_ref);
-            let txt_ref = voices_dir.join(format!("{}.txt", voice));
+            let txt_ref = voices_dir.join(format!("{voice}.txt"));
             if let Ok(txt) = std::fs::read_to_string(&txt_ref) {
                 let trimmed = txt.trim();
                 if !trimmed.is_empty() {
@@ -1064,7 +1241,7 @@ async fn handle_tts_speak(
     match res {
         Ok(out) if out.status.success() => {
             let wav_bytes = std::fs::read(&out_path).ok();
-            let _ = secure_wipe_file(&out_path);
+            let _unused = secure_wipe_file(&out_path);
             match wav_bytes {
                 Some(bytes) if bytes.len() > 44 => (
                     StatusCode::OK,
@@ -1083,7 +1260,7 @@ async fn handle_tts_speak(
             }
         }
         Ok(out) => {
-            let _ = secure_wipe_file(&out_path);
+            let _unused = secure_wipe_file(&out_path);
             let stderr = String::from_utf8_lossy(&out.stderr);
             let stdout = String::from_utf8_lossy(&out.stdout);
             let combined = format!("{}\n{}", stdout.trim(), stderr.trim());
@@ -1095,17 +1272,20 @@ async fn handle_tts_speak(
             (StatusCode::INTERNAL_SERVER_ERROR, last.to_string()).into_response()
         }
         Err(e) => {
-            let _ = secure_wipe_file(&out_path);
+            let _unused = secure_wipe_file(&out_path);
             (
                 StatusCode::INTERNAL_SERVER_ERROR,
-                format!("Failed to execute audiocpp_cli: {}", e),
+                format!("Failed to execute audiocpp_cli: {e}"),
             )
                 .into_response()
         }
     }
 }
 
-pub fn build_webchat_router(server_cfg: CobaltServerConfig, wcfg: WebchatAddonConfig) -> Router {
+pub(crate) fn build_webchat_router(
+    server_cfg: CobaltServerConfig,
+    wcfg: WebchatAddonConfig,
+) -> Router {
     let state = Arc::new(WebchatState {
         client: reqwest::Client::builder()
             .timeout(Duration::from_secs(300))
@@ -1118,10 +1298,18 @@ pub fn build_webchat_router(server_cfg: CobaltServerConfig, wcfg: WebchatAddonCo
     Router::new()
         .route("/", get(handle_index))
         .route("/health", get(handle_health))
-        .route("/api/config", get(handle_config_get).post(handle_config_post))
+        .route(
+            "/api/config",
+            get(handle_config_get).post(handle_config_post),
+        )
         .route("/api/models", get(handle_models))
         .route("/api/chat/stream", post(handle_chat_stream))
-        .route("/api/chats", get(handle_chats_list).post(handle_chats_create))
+        .route("/api/context/clear", post(handle_context_clear))
+        .route("/api/context/restore", post(handle_context_restore))
+        .route(
+            "/api/chats",
+            get(handle_chats_list).post(handle_chats_create),
+        )
         .route("/api/chats/wipe-all", post(handle_chats_wipe_all))
         .route(
             "/api/chats/{id}",
@@ -1163,44 +1351,37 @@ fn strip_tensor_split_args(args: &[String]) -> Vec<String> {
 /// Automatically configures the chosen LLM model for the VRAM remaining after the dedicated
 /// Voice VRAM pool (Whisper + TTS) and launches it on `:8080` if not already running.
 async fn auto_launch_llm_for_webchat(server_cfg: CobaltServerConfig, wcfg: WebchatAddonConfig) {
-    let client = match reqwest::Client::builder()
+    let Ok(client) = reqwest::Client::builder()
         .timeout(Duration::from_secs(180))
         .build()
-    {
-        Ok(c) => c,
-        Err(_) => return,
+    else {
+        return;
     };
 
     // Check if Cobalt Server :8080 is reachable and whether an LLM is already loaded.
-    let (already_running, current_model) =
-        resolve_active_llm_on_8080(&client, &wcfg.api_key).await;
+    let (already_running, current_model) = resolve_active_llm_on_8080(&client, &wcfg.api_key).await;
 
     let want_model = wcfg.llm_model.trim().to_string();
-    if already_running {
-        if want_model.is_empty()
+    if already_running
+        && (want_model.is_empty()
             || current_model
                 .as_deref()
-                .map(|m| m.eq_ignore_ascii_case(&want_model))
-                .unwrap_or(false)
-        {
-            return;
-        }
+                .is_some_and(|m| m.eq_ignore_ascii_case(&want_model)))
+    {
+        return;
     }
 
     // Pick target engine
-    let target_engine = if !wcfg.llm_engine.trim().is_empty() {
-        crate::config::EngineKind::from_str_loose(wcfg.llm_engine.trim())
-            .filter(|e| e.is_llm())
-            .unwrap_or(if server_cfg.engine.is_llm() {
-                server_cfg.engine
-            } else {
-                crate::config::EngineKind::Pxa
-            })
-    } else if server_cfg.engine.is_llm() {
+    let default_engine = if server_cfg.engine.is_llm() {
         server_cfg.engine
     } else {
         crate::config::EngineKind::Pxa
     };
+    let target_engine = Some(wcfg.llm_engine.trim())
+        .filter(|s| !s.is_empty())
+        .and_then(crate::config::EngineKind::from_str_loose)
+        .filter(crate::config::EngineKind::is_llm)
+        .unwrap_or(default_engine);
 
     let mut disc_cfg = server_cfg.clone();
     disc_cfg.engine = target_engine;
@@ -1220,9 +1401,7 @@ async fn auto_launch_llm_for_webchat(server_cfg: CobaltServerConfig, wcfg: Webch
         discovered.first()
     };
 
-    let Some(model) = chosen else {
-        return;
-    };
+    let Some(model) = chosen else { return };
 
     // Compute remaining LLM VRAM pool after subtracting the dedicated Voice VRAM pool
     let plan = compute_voice_and_llm_vram_plan(&wcfg);
@@ -1252,13 +1431,12 @@ async fn auto_launch_llm_for_webchat(server_cfg: CobaltServerConfig, wcfg: Webch
     );
     if supports_ts {
         if let Some(ref ts) = plan.tensor_split {
-            extra_args.push("-ts".to_string());
-            extra_args.push(ts.clone());
+            extra_args.extend(["-ts".to_string(), ts.clone()]);
         }
     }
 
     let mut req_cfg = client
-        .post(format!("{}/api/v1/cobalt/modelconfig", LLM_8080_BASE))
+        .post(format!("{LLM_8080_BASE}/api/v1/cobalt/modelconfig"))
         .json(&json!({
             "id": model.id,
             "engine": target_engine.as_str(),
@@ -1269,10 +1447,10 @@ async fn auto_launch_llm_for_webchat(server_cfg: CobaltServerConfig, wcfg: Webch
     if !wcfg.api_key.trim().is_empty() {
         req_cfg = req_cfg.bearer_auth(wcfg.api_key.trim());
     }
-    let _ = req_cfg.send().await;
+    let _unused = req_cfg.send().await;
 
     let mut req_sw = client
-        .post(format!("{}/api/v1/cobalt/switch", LLM_8080_BASE))
+        .post(format!("{LLM_8080_BASE}/api/v1/cobalt/switch"))
         .json(&json!({
             "id": model.id,
             "engine": target_engine.as_str(),
@@ -1280,14 +1458,14 @@ async fn auto_launch_llm_for_webchat(server_cfg: CobaltServerConfig, wcfg: Webch
     if !wcfg.api_key.trim().is_empty() {
         req_sw = req_sw.bearer_auth(wcfg.api_key.trim());
     }
-    let _ = req_sw.send().await;
+    let _unused = req_sw.send().await;
 }
 
-pub async fn serve_webchat(
+pub(crate) async fn serve_webchat(
     server_cfg: CobaltServerConfig,
     wcfg: WebchatAddonConfig,
 ) -> Result<()> {
-    let _ = std::fs::create_dir_all(webchat_chats_dir());
+    let _unused = std::fs::create_dir_all(webchat_chats_dir());
     let app = build_webchat_router(server_cfg.clone(), wcfg.clone());
     tokio::spawn(auto_launch_llm_for_webchat(server_cfg, wcfg.clone()));
     let bind_addr: std::net::SocketAddr = format!("{}:{}", wcfg.host, wcfg.port)
@@ -1295,7 +1473,11 @@ pub async fn serve_webchat(
         .with_context(|| format!("Invalid webchat bind address {}:{}", wcfg.host, wcfg.port))?;
 
     if wcfg.https {
-        let _ = rustls::crypto::ring::default_provider().install_default();
+        #[expect(
+            deprecated,
+            reason = "ring crypto provider intentionally used to avoid aws-lc-sys cmake dependency"
+        )]
+        drop(rustls::crypto::ring::default_provider().install_default());
         let hostname = std::fs::read_to_string("/etc/hostname")
             .ok()
             .map(|s| s.trim().to_string())
@@ -1319,7 +1501,7 @@ pub async fn serve_webchat(
     } else {
         let listener = tokio::net::TcpListener::bind(bind_addr)
             .await
-            .with_context(|| format!("Failed to bind webchat on {}", bind_addr))?;
+            .with_context(|| format!("Failed to bind webchat on {bind_addr}"))?;
         axum::serve(listener, app)
             .with_graceful_shutdown(wait_for_shutdown_signal())
             .await
@@ -1330,7 +1512,7 @@ pub async fn serve_webchat(
 
 async fn wait_for_shutdown_signal() {
     let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
+        let _unused = tokio::signal::ctrl_c().await;
     };
     #[cfg(unix)]
     let term = async {
@@ -1346,15 +1528,15 @@ async fn wait_for_shutdown_signal() {
     let term = std::future::pending::<()>();
 
     tokio::select! {
-        _ = ctrl_c => {},
-        _ = term => {},
+        () = ctrl_c => {},
+        () = term => {},
     }
 }
 
 // ── Internet Search & Research API (/api/web/search, /api/web/fetch, /api/web/research) ──
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WebSearchResult {
+pub(crate) struct WebSearchResult {
     pub title: String,
     pub url: String,
     pub snippet: String,
@@ -1366,7 +1548,7 @@ struct WebSearchRequest {
     #[serde(default = "default_max_results")]
     max_results: usize,
 }
-fn default_max_results() -> usize {
+const fn default_max_results() -> usize {
     6
 }
 
@@ -1376,7 +1558,7 @@ struct WebFetchRequest {
     #[serde(default = "default_fetch_chars")]
     max_chars: usize,
 }
-fn default_fetch_chars() -> usize {
+const fn default_fetch_chars() -> usize {
     8000
 }
 
@@ -1390,13 +1572,13 @@ struct WebResearchRequest {
     #[serde(default = "default_research_chars")]
     max_chars_per_page: usize,
 }
-fn default_research_results() -> usize {
+const fn default_research_results() -> usize {
     5
 }
-fn default_research_fetch() -> usize {
+const fn default_research_fetch() -> usize {
     3
 }
-fn default_research_chars() -> usize {
+const fn default_research_chars() -> usize {
     3500
 }
 
@@ -1408,7 +1590,9 @@ fn percent_encode(s: &str) -> String {
                 out.push(b as char);
             }
             b' ' => out.push('+'),
-            _ => out.push_str(&format!("%{:02X}", b)),
+            _ => {
+                let _unused = write!(out, "%{b:02X}");
+            }
         }
     }
     out
@@ -1452,20 +1636,16 @@ fn decode_html_entities(s: &str) -> String {
 pub(crate) fn html_to_plain_text(html: &str) -> (String, String) {
     let lower = html.to_ascii_lowercase();
     // Extract <title>...</title>
-    let title = if let Some(ts) = lower.find("<title") {
-        if let Some(gt) = lower[ts..].find('>') {
+    let title = lower
+        .find("<title")
+        .and_then(|ts| {
+            let gt = lower.get(ts..)?.find('>')?;
             let start = ts + gt + 1;
-            if let Some(end_rel) = lower[start..].find("</title>") {
-                decode_html_entities(html[start..start + end_rel].trim())
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        }
-    } else {
-        String::new()
-    };
+            let end_rel = lower.get(start..)?.find("</title>")?;
+            html.get(start..start + end_rel)
+                .map(|s| decode_html_entities(s.trim()))
+        })
+        .unwrap_or_default();
 
     // Drop script/style/noscript/svg blocks
     let mut cleaned = String::with_capacity(html.len());
@@ -1473,23 +1653,23 @@ pub(crate) fn html_to_plain_text(html: &str) -> (String, String) {
     let h_bytes = html.as_bytes();
     while i < h_bytes.len() {
         if h_bytes[i] == b'<' {
-            let rest_lo = &lower[i..];
+            let rest_lo = lower.get(i..).unwrap_or("");
             let skip_tag = ["<script", "<style", "<noscript", "<svg", "<title"]
                 .iter()
                 .find(|t| rest_lo.starts_with(*t));
             if let Some(tag) = skip_tag {
-                let close = format!("</{}", &tag[1..]);
+                let close = format!("</{}", tag.trim_start_matches('<'));
                 if let Some(end_rel) = rest_lo.find(&close) {
                     let after = i + end_rel + close.len();
-                    if let Some(gt) = lower[after..].find('>') {
+                    if let Some(gt) = lower.get(after..).and_then(|s| s.find('>')) {
                         i = after + gt + 1;
                         cleaned.push(' ');
                         continue;
                     }
                 }
             }
-            if let Some(gt) = html[i..].find('>') {
-                let tag_str = &lower[i..i + gt + 1];
+            if let Some(gt) = html.get(i..).and_then(|s| s.find('>')) {
+                let tag_str = lower.get(i..=(i + gt)).unwrap_or("");
                 if tag_str.starts_with("<p")
                     || tag_str.starts_with("<br")
                     || tag_str.starts_with("<li")
@@ -1504,12 +1684,11 @@ pub(crate) fn html_to_plain_text(html: &str) -> (String, String) {
             }
         }
         // Copy next UTF-8 char
-        if let Some(ch) = html[i..].chars().next() {
-            cleaned.push(ch);
-            i += ch.len_utf8();
-        } else {
+        let Some(ch) = html.get(i..).and_then(|s| s.chars().next()) else {
             break;
-        }
+        };
+        cleaned.push(ch);
+        i += ch.len_utf8();
     }
 
     let decoded = decode_html_entities(&cleaned);
@@ -1536,8 +1715,7 @@ pub(crate) fn is_safe_public_url(raw: &str) -> bool {
     let host_port = rest.split(['/', '?', '#']).next().unwrap_or("");
     let host = host_port
         .rsplit_once('@')
-        .map(|(_, h)| h)
-        .unwrap_or(host_port)
+        .map_or(host_port, |(_, h)| h)
         .trim_start_matches('[')
         .split([':', ']'])
         .next()
@@ -1545,7 +1723,9 @@ pub(crate) fn is_safe_public_url(raw: &str) -> bool {
         .to_ascii_lowercase();
     if host.is_empty()
         || host == "localhost"
-        || host.ends_with(".local")
+        || Path::new(&host)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("local"))
         || host.ends_with(".internal")
         || host == "0.0.0.0"
         || host == "::1"
@@ -1567,67 +1747,66 @@ pub(crate) fn is_safe_public_url(raw: &str) -> bool {
     host.contains('.')
 }
 
-/// Parse DuckDuckGo HTML search results (`class="result__a"` + `class="result__snippet"`).
+/// Parse `DuckDuckGo` HTML search results (`class="result__a"` + `class="result__snippet"`).
 pub(crate) fn parse_ddg_html(html: &str, max_results: usize) -> Vec<WebSearchResult> {
     let mut results = Vec::new();
     let mut pos = 0usize;
     while results.len() < max_results {
-        let Some(rel) = html[pos..].find("result__a") else {
+        let Some(rel) = html.get(pos..).and_then(|s| s.find("result__a")) else {
             break;
         };
         let marker = pos + rel;
-        let tag_start = html[..marker].rfind('<').unwrap_or(marker);
-        let Some(tag_end_rel) = html[marker..].find('>') else {
+        let tag_start = html
+            .get(..marker)
+            .and_then(|s| s.rfind('<'))
+            .unwrap_or(marker);
+        let Some(tag_end_rel) = html.get(marker..).and_then(|s| s.find('>')) else {
             break;
         };
         let tag_end = marker + tag_end_rel;
-        let tag_str = &html[tag_start..=tag_end];
+        let tag_str = html.get(tag_start..=tag_end).unwrap_or("");
         let mut href = String::new();
-        if let Some(hpos) = tag_str.find("href=\"") {
-            let hstart = hpos + 6;
-            if let Some(hend) = tag_str[hstart..].find('"') {
-                href = decode_html_entities(&tag_str[hstart..hstart + hend]);
+        if let Some((_, after_href)) = tag_str.split_once("href=\"") {
+            if let Some((raw_href, _)) = after_href.split_once('"') {
+                href = decode_html_entities(raw_href);
             }
         }
         // Unwrap DDG redirect URL `//duckduckgo.com/l/?uddg=https%3A%2F%2F...`
-        if let Some(u_pos) = href.find("uddg=") {
-            let u_rest = &href[u_pos + 5..];
+        if let Some((_, u_rest)) = href.split_once("uddg=") {
             let u_enc = u_rest.split('&').next().unwrap_or(u_rest);
             href = percent_decode(u_enc);
         } else if href.starts_with("//") {
-            href = format!("https:{}", href);
+            href = format!("https:{href}");
         }
 
         let title_start = tag_end + 1;
-        let title_end = html[title_start..]
-            .find("</a>")
-            .map(|r| title_start + r)
-            .unwrap_or(title_start);
-        let (_, title_clean) = html_to_plain_text(&html[title_start..title_end]);
+        let title_end = html
+            .get(title_start..)
+            .and_then(|s| s.find("</a>"))
+            .map_or(title_start, |r| title_start + r);
+        let (_, title_clean) = html_to_plain_text(html.get(title_start..title_end).unwrap_or(""));
         let title = title_clean.replace('\n', " ").trim().to_string();
 
         // Look ahead for the matching result__snippet before the next result__a
-        let next_a = html[title_end..]
-            .find("result__a")
-            .map(|r| title_end + r)
-            .unwrap_or(html.len());
-        let window = &html[title_end..next_a];
-        let snippet = if let Some(spos) = window.find("result__snippet") {
-            if let Some(sgt) = window[spos..].find('>') {
+        let next_a = html
+            .get(title_end..)
+            .and_then(|s| s.find("result__a"))
+            .map_or(html.len(), |r| title_end + r);
+        let window = html.get(title_end..next_a).unwrap_or("");
+        let snippet = window
+            .find("result__snippet")
+            .and_then(|spos| {
+                let sgt = window.get(spos..)?.find('>')?;
                 let sstart = spos + sgt + 1;
-                let send = window[sstart..]
+                let rest = window.get(sstart..)?;
+                let send = rest
                     .find("</a>")
-                    .or_else(|| window[sstart..].find("</div>"))
-                    .map(|r| sstart + r)
-                    .unwrap_or(window.len());
-                let (_, sc) = html_to_plain_text(&window[sstart..send]);
-                sc.replace('\n', " ").trim().to_string()
-            } else {
-                String::new()
-            }
-        } else {
-            String::new()
-        };
+                    .or_else(|| rest.find("</div>"))
+                    .map_or(window.len(), |r| sstart + r);
+                let (_, sc) = html_to_plain_text(window.get(sstart..send)?);
+                Some(sc.replace('\n', " ").trim().to_string())
+            })
+            .unwrap_or_default();
 
         if !title.is_empty() && is_safe_public_url(&href) {
             results.push(WebSearchResult {
@@ -1647,7 +1826,7 @@ async fn perform_web_search(
     max_results: usize,
 ) -> Result<(String, Vec<WebSearchResult>), String> {
     let q_enc = percent_encode(query);
-    let ddg_url = format!("https://html.duckduckgo.com/html/?q={}", q_enc);
+    let ddg_url = format!("https://html.duckduckgo.com/html/?q={q_enc}");
     if let Ok(resp) = client
         .get(&ddg_url)
         .header(
@@ -1670,31 +1849,40 @@ async fn perform_web_search(
 
     // Fallback: Wikipedia search API (reliable, zero-key, fast)
     let wiki_url = format!(
-        "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={}&srlimit={}&utf8=&format=json",
-        q_enc, max_results
+        "https://en.wikipedia.org/w/api.php?action=query&list=search&srsearch={q_enc}&srlimit={max_results}&utf8=&format=json"
     );
     let resp = client
         .get(&wiki_url)
-        .header(header::USER_AGENT, "CobaltServer/0.1 (https://github.com/Monoarchy/Cobalt)")
+        .header(
+            header::USER_AGENT,
+            "CobaltServer/0.1 (https://github.com/Monoarchy/Cobalt)",
+        )
         .timeout(Duration::from_secs(10))
         .send()
         .await
-        .map_err(|e| format!("Web search failed: {}", e))?;
+        .map_err(|e| format!("Web search failed: {e}"))?;
     let v: Value = resp
         .json()
         .await
-        .map_err(|e| format!("Search parse failed: {}", e))?;
+        .map_err(|e| format!("Search parse failed: {e}"))?;
     let mut out = Vec::new();
     if let Some(arr) = v.pointer("/query/search").and_then(|a| a.as_array()) {
         for item in arr.iter().take(max_results) {
-            let title = item.get("title").and_then(|s| s.as_str()).unwrap_or("").to_string();
+            let title = item
+                .get("title")
+                .and_then(|s| s.as_str())
+                .unwrap_or("")
+                .to_string();
             let raw_snip = item.get("snippet").and_then(|s| s.as_str()).unwrap_or("");
             let (_, snip) = html_to_plain_text(raw_snip);
             let slug = title.replace(' ', "_");
             if !title.is_empty() {
                 out.push(WebSearchResult {
                     title,
-                    url: format!("https://en.wikipedia.org/wiki/{}", percent_encode(&slug).replace("%5F", "_")),
+                    url: format!(
+                        "https://en.wikipedia.org/wiki/{}",
+                        percent_encode(&slug).replace("%5F", "_")
+                    ),
                     snippet: snip.replace('\n', " "),
                 });
             }
@@ -1720,11 +1908,11 @@ async fn perform_web_fetch(
         .timeout(Duration::from_secs(12))
         .send()
         .await
-        .map_err(|e| format!("Fetch error: {}", e))?;
+        .map_err(|e| format!("Fetch error: {e}"))?;
     if !resp.status().is_success() {
         return Err(format!("HTTP {}", resp.status().as_u16()));
     }
-    let body = resp.text().await.map_err(|e| format!("Read error: {}", e))?;
+    let body = resp.text().await.map_err(|e| format!("Read error: {e}"))?;
     let (title, mut text) = html_to_plain_text(&body);
     if text.chars().count() > max_chars {
         text = text.chars().take(max_chars).collect::<String>() + "…";
@@ -1826,21 +2014,20 @@ async fn handle_web_research(
     let fetched_pages = futures_util::future::join_all(futs).await;
 
     let mut sources = Vec::new();
-    let mut md = format!("### Live Web Research Results for: \"{}\"\n\n", q);
-    for (i, (r, fetched)) in results.iter().zip(fetched_pages.into_iter()).enumerate() {
+    let mut md = format!("### Live Web Research Results for: \"{q}\"\n\n");
+    for (i, (r, fetched)) in results.iter().zip(fetched_pages).enumerate() {
         let num = i + 1;
         let (page_title, excerpt, did_fetch) = match fetched {
-            Some((t, txt)) if !txt.is_empty() => (
-                if t.is_empty() { r.title.clone() } else { t },
-                txt,
-                true,
-            ),
+            Some((t, txt)) if !txt.is_empty() => {
+                (if t.is_empty() { r.title.clone() } else { t }, txt, true)
+            }
             _ => (r.title.clone(), r.snippet.clone(), false),
         };
-        md.push_str(&format!(
-            "[{}] **{}**\nURL: {}\n{}\n\n",
-            num, page_title, r.url, excerpt
-        ));
+        let _unused = write!(
+            md,
+            "[{num}] **{page_title}**\nURL: {}\n{excerpt}\n\n",
+            r.url
+        );
         sources.push(json!({
             "index": num,
             "title": page_title,
@@ -1868,14 +2055,18 @@ mod tests {
 
     #[test]
     fn sanitize_chat_id_blocks_traversal() {
-        assert_eq!(sanitize_chat_id("chat-abc_123"), Some("chat-abc_123".into()));
+        assert_eq!(
+            sanitize_chat_id("chat-abc_123"),
+            Some("chat-abc_123".into())
+        );
         assert_eq!(sanitize_chat_id("../etc/passwd"), Some("etcpasswd".into()));
         assert_eq!(sanitize_chat_id("...///"), None);
     }
 
     #[test]
     fn secure_wipe_file_shreds_and_removes_file() {
-        let tmp = std::env::temp_dir().join(format!("cobalt-wipe-test-{}.json", Uuid::new_v4().simple()));
+        let tmp =
+            std::env::temp_dir().join(format!("cobalt-wipe-test-{}.json", Uuid::new_v4().simple()));
         std::fs::write(&tmp, b"top secret conversation payload 1234567890").unwrap();
         assert!(tmp.exists());
         secure_wipe_file(&tmp).unwrap();
@@ -1897,7 +2088,7 @@ mod tests {
         assert!(!is_safe_public_url("http://192.168.1.1/admin"));
         assert!(!is_safe_public_url("file:///etc/passwd"));
         let (title, txt) = html_to_plain_text(
-            "<html><head><title>Test &amp; Demo</title><style>body{color:red}</style></head><body><script>alert(1)</script><p>Hello <b>world</b></p></body></html>",
+            "<html><head><title>Test &amp; Demo</title><style>body { color: red; }</style></head><body><script>alert(1)</script><p>Hello <b>world</b></p></body></html>",
         );
         assert_eq!(title, "Test & Demo");
         assert_eq!(txt, "Hello world");

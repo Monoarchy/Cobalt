@@ -1,15 +1,20 @@
 use async_trait::async_trait;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 use std::time::SystemTime;
 use walkdir::WalkDir;
 
 use crate::{Metadata, Tool, ToolContext, ToolError, ToolResult};
 
+/// Glob tool.
+#[derive(Debug)]
 pub struct GlobTool {
     directory: PathBuf,
 }
 
 impl GlobTool {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             directory: std::env::current_dir().unwrap_or_default(),
@@ -25,11 +30,11 @@ impl Default for GlobTool {
 
 #[async_trait]
 impl Tool for GlobTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "glob"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Fast file pattern matching tool. Supports glob patterns like '**/*.js' or 'src/**/*.ts'. Returns files sorted by modification time (most recent first)."
     }
 
@@ -62,8 +67,7 @@ impl Tool for GlobTool {
 
         let search_path: String = args["path"]
             .as_str()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| ctx.directory.clone());
+            .map_or_else(|| ctx.directory.clone(), ToString::to_string);
 
         let base_dir = if search_path.is_empty() {
             &self.directory
@@ -76,7 +80,7 @@ impl Tool for GlobTool {
         if ctx.is_external_path(&base_dir_str) {
             ctx.ask_permission(
                 crate::PermissionRequest::new("external_directory")
-                    .with_pattern(format!("{}/*", base_dir_str))
+                    .with_pattern(format!("{base_dir_str}/*"))
                     .with_metadata("path", serde_json::json!(&base_dir_str)),
             )
             .await?;
@@ -91,14 +95,14 @@ impl Tool for GlobTool {
         .await?;
 
         let glob_pattern = glob::Pattern::new(&pattern)
-            .map_err(|e| ToolError::InvalidArguments(format!("Invalid glob pattern: {}", e)))?;
+            .map_err(|e| ToolError::InvalidArguments(format!("Invalid glob pattern: {e}")))?;
 
         let mut files_with_mtime: Vec<(String, SystemTime)> = Vec::new();
 
         for entry in WalkDir::new(base_dir)
             .follow_links(true)
             .into_iter()
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
         {
             let path = entry.path();
             if !path.is_file() {
@@ -112,12 +116,12 @@ impl Tool for GlobTool {
                 let mtime = path
                     .metadata()
                     .and_then(|m| m.modified())
-                    .unwrap_or_else(|_| SystemTime::UNIX_EPOCH);
+                    .unwrap_or(SystemTime::UNIX_EPOCH);
                 files_with_mtime.push((path.to_string_lossy().to_string(), mtime));
             }
         }
 
-        files_with_mtime.sort_by(|a, b| b.1.cmp(&a.1));
+        files_with_mtime.sort_by_key(|a| std::cmp::Reverse(a.1));
 
         let total = files_with_mtime.len();
         let truncated = files_with_mtime.len() > 100;
@@ -127,15 +131,15 @@ impl Tool for GlobTool {
             .map(|(p, _)| p.as_str())
             .collect();
 
-        let title = format!("glob '{}'", pattern);
+        let title = format!("glob '{pattern}'");
         let output = if matches.is_empty() {
-            format!("No files matching pattern '{}' found", pattern)
+            format!("No files matching pattern '{pattern}' found")
         } else {
             let mut result = matches.join("\n");
             if truncated {
-                result.push_str(&format!("\n\n(Results are truncated: showing first 100 of {}. Consider using a more specific path or pattern.)", total));
+                let _ = write!(result, "\n\n(Results are truncated: showing first 100 of {total}. Consider using a more specific path or pattern.)");
             } else {
-                result.push_str(&format!("\n\n({} files)", total));
+                let _ = write!(result, "\n\n({total} files)");
             }
             result
         };

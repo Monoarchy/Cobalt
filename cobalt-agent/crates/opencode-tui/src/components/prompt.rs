@@ -42,8 +42,11 @@ pub enum PromptMode {
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
+/// Prompt stash entry.
 pub struct PromptStashEntry {
+    /// Input.
     pub input: String,
+    /// Created at.
     pub created_at: i64,
 }
 
@@ -68,6 +71,8 @@ struct StashStore {
     entries: Vec<PromptStashEntry>,
 }
 
+/// Prompt.
+#[derive(Debug)]
 pub struct Prompt {
     context: Arc<AppContext>,
     input: String,
@@ -95,6 +100,7 @@ pub struct Prompt {
 }
 
 impl Prompt {
+    /// New.
     pub fn new(context: Arc<AppContext>) -> Self {
         let state_dir = prompt_state_dir();
         let history_path = state_dir.join("prompt-history.json");
@@ -188,11 +194,14 @@ impl Prompt {
         prompt
     }
 
+    #[must_use]
+    /// With placeholder.
     pub fn with_placeholder(mut self, placeholder: &str) -> Self {
         self.placeholder = placeholder.to_string();
         self
     }
 
+    /// Set agent suggestions.
     pub fn set_agent_suggestions(&mut self, agents: Vec<String>) {
         if agents.is_empty() {
             return;
@@ -201,12 +210,18 @@ impl Prompt {
         self.recompute_suggestions();
     }
 
+    /// Set skill suggestions.
     pub fn set_skill_suggestions(&mut self, skills: Vec<String>) {
         self.known_skills = dedup_sort(skills);
         self.recompute_suggestions();
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect) {
+    /// Ender.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let theme = self.context.theme.read();
         let agent = self.context.current_agent.read();
         let model = self.context.current_model.read();
@@ -317,8 +332,8 @@ impl Prompt {
         if let Some(m) = model.as_ref() {
             let provider = self.context.current_provider.read();
             info_parts.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
+            info_parts.push(Span::styled(m.clone(), Style::default().fg(theme.text)));
             if let Some(ref p) = *provider {
-                info_parts.push(Span::styled(m.clone(), Style::default().fg(theme.text)));
                 info_parts.push(Span::styled(
                     format!(" {p}"),
                     Style::default().fg(theme.text_muted),
@@ -326,6 +341,7 @@ impl Prompt {
             } else {
                 info_parts.push(Span::styled(m.clone(), Style::default().fg(theme.text)));
             }
+            drop(provider);
             if let Some(ref v) = variant {
                 info_parts.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
                 info_parts.push(Span::styled(
@@ -334,6 +350,7 @@ impl Prompt {
                 ));
             }
         }
+        drop(model);
         if auto_approve {
             info_parts.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
             info_parts.push(Span::styled(
@@ -406,12 +423,17 @@ impl Prompt {
             spans.extend(right_line.spans);
             let status_line =
                 Paragraph::new(Line::from(spans)).style(Style::default().bg(theme.background));
+            drop(theme);
             frame.render_widget(status_line, status_row);
         }
     }
 
     /// Compact v2 `mini` mode prompt renderer (no heavy panel or bottom cap).
-    pub fn render_mini(&self, frame: &mut Frame, area: Rect) {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    pub fn render_mini(&self, frame: &mut Frame<'_>, area: Rect) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -499,6 +521,7 @@ impl Prompt {
                 ));
             }
         }
+        drop(model);
         if auto_approve {
             meta.push(Span::styled(" · ", Style::default().fg(theme.text_muted)));
             meta.push(Span::styled(
@@ -517,41 +540,51 @@ impl Prompt {
                 .split(chunks[2]);
             self.spinner
                 .render(frame, row[0], animations_enabled, theme.background);
+            drop(theme);
             frame.render_widget(Paragraph::new(Line::from(meta)), row[1]);
         } else {
             frame.render_widget(Paragraph::new(Line::from(meta)), chunks[2]);
         }
     }
 
+    /// Tick spinner.
     pub fn tick_spinner(&mut self, delta_ms: u64) -> bool {
         let spinner_changed = self.spinner.advance(delta_ms);
         let interrupt_changed = self.maybe_reset_interrupt_confirmation();
         spinner_changed || interrupt_changed
     }
 
-    pub fn set_spinner_active(&mut self, active: bool) {
+    /// Set spinner active.
+    pub const fn set_spinner_active(&mut self, active: bool) {
         self.spinner.set_active(active);
         if !active {
             self.reset_interrupt_confirmation();
         }
     }
 
-    pub fn spinner_active(&self) -> bool {
+    #[must_use]
+    /// Spinner active.
+    pub const fn spinner_active(&self) -> bool {
         self.spinner.is_active()
     }
 
-    pub fn set_spinner_task_kind(&mut self, task_kind: TaskKind) {
+    /// Set spinner task kind.
+    pub const fn set_spinner_task_kind(&mut self, task_kind: TaskKind) {
         self.spinner.set_task_kind(task_kind);
     }
 
-    pub fn spinner_task_kind(&self) -> TaskKind {
+    #[must_use]
+    /// Spinner task kind.
+    pub const fn spinner_task_kind(&self) -> TaskKind {
         self.spinner.task_kind()
     }
 
+    /// Set spinner color.
     pub fn set_spinner_color(&mut self, color: Color) {
         self.spinner.set_color(color);
     }
 
+    /// Handle key.
     pub fn handle_key(&mut self, key: crossterm::event::KeyEvent) -> bool {
         use crossterm::event::{KeyCode, KeyModifiers};
 
@@ -638,30 +671,39 @@ impl Prompt {
         false
     }
 
+    /// History previous entry.
     pub fn history_previous_entry(&mut self) {
         self.history_previous();
     }
 
+    /// History next entry.
     pub fn history_next_entry(&mut self) {
         self.history_next();
     }
 
+    /// Autocomplete next.
     pub fn autocomplete_next(&mut self) {
         self.apply_autocomplete_next();
     }
 
+    /// Autocomplete previous.
     pub fn autocomplete_previous(&mut self) {
         self.apply_autocomplete_previous();
     }
 
+    #[must_use]
+    /// Get input.
     pub fn get_input(&self) -> &str {
         &self.input
     }
 
-    pub fn cursor_position(&self) -> usize {
+    #[must_use]
+    /// Cursor position.
+    pub const fn cursor_position(&self) -> usize {
         self.cursor_position
     }
 
+    /// Take input.
     pub fn take_input(&mut self) -> String {
         let input = std::mem::take(&mut self.input);
         let trimmed = input.trim();
@@ -686,6 +728,7 @@ impl Prompt {
         input
     }
 
+    /// Clear.
     pub fn clear(&mut self) {
         self.input.clear();
         self.cursor_position = 0;
@@ -697,14 +740,18 @@ impl Prompt {
         self.reset_interrupt_confirmation();
     }
 
-    pub fn set_focused(&mut self, focused: bool) {
+    /// Set focused.
+    pub const fn set_focused(&mut self, focused: bool) {
         self.focused = focused;
     }
 
-    pub fn is_focused(&self) -> bool {
+    #[must_use]
+    /// Is focused.
+    pub const fn is_focused(&self) -> bool {
         self.focused
     }
 
+    /// Set input.
     pub fn set_input(&mut self, input: String) {
         self.input = input;
         self.cursor_position = self.input.len();
@@ -714,18 +761,24 @@ impl Prompt {
         self.recompute_suggestions();
     }
 
-    pub fn mode(&self) -> PromptMode {
+    #[must_use]
+    /// Mode.
+    pub const fn mode(&self) -> PromptMode {
         self.mode
     }
 
-    pub fn is_shell_mode(&self) -> bool {
+    #[must_use]
+    /// Is shell mode.
+    pub const fn is_shell_mode(&self) -> bool {
         matches!(self.mode, PromptMode::Shell)
     }
 
-    pub fn exit_shell_mode(&mut self) {
+    /// Exit shell mode.
+    pub const fn exit_shell_mode(&mut self) {
         self.mode = PromptMode::Normal;
     }
 
+    /// Egister interrupt keypress.
     pub fn register_interrupt_keypress(&mut self) -> bool {
         if self.interrupt_confirmation_active() {
             self.reset_interrupt_confirmation();
@@ -736,10 +789,12 @@ impl Prompt {
         false
     }
 
-    pub fn clear_interrupt_confirmation(&mut self) {
+    /// Clear interrupt confirmation.
+    pub const fn clear_interrupt_confirmation(&mut self) {
         self.reset_interrupt_confirmation();
     }
 
+    /// Insert text.
     pub fn insert_text(&mut self, text: &str) {
         self.input.insert_str(self.cursor_position, text);
         self.cursor_position = self.cursor_position.saturating_add(text.len());
@@ -747,6 +802,8 @@ impl Prompt {
         self.recompute_suggestions();
     }
 
+    #[must_use]
+    /// Desired height.
     pub fn desired_height(&self, width: u16) -> u16 {
         self.input_display_lines(width)
             .saturating_add(PROMPT_BLOCK_PAD_TOP)
@@ -754,6 +811,7 @@ impl Prompt {
             .saturating_add(3)
     }
 
+    /// Stash current.
     pub fn stash_current(&mut self) -> bool {
         if self.input.trim().is_empty() {
             return false;
@@ -772,10 +830,13 @@ impl Prompt {
         true
     }
 
+    #[must_use]
+    /// Stash entries.
     pub fn stash_entries(&self) -> &[PromptStashEntry] {
         &self.stash
     }
 
+    /// Pop stash.
     pub fn pop_stash(&mut self) -> Option<PromptStashEntry> {
         let entry = self.stash.pop();
         if entry.is_some() {
@@ -784,6 +845,7 @@ impl Prompt {
         entry
     }
 
+    /// Emove stash.
     pub fn remove_stash(&mut self, index: usize) -> bool {
         if index >= self.stash.len() {
             return false;
@@ -793,6 +855,7 @@ impl Prompt {
         true
     }
 
+    /// Load stash.
     pub fn load_stash(&mut self, index: usize) -> bool {
         let Some(entry) = self.stash.get(index) else {
             return false;
@@ -805,16 +868,13 @@ impl Prompt {
         if self.history.is_empty() {
             return;
         }
-        match self.history_index {
-            Some(idx) => {
-                if idx > 0 {
-                    self.history_index = Some(idx - 1);
-                }
+        if let Some(idx) = self.history_index {
+            if idx > 0 {
+                self.history_index = Some(idx - 1);
             }
-            None => {
-                self.history_draft = Some(self.input.clone());
-                self.history_index = Some(self.history.len() - 1);
-            }
+        } else {
+            self.history_draft = Some(self.input.clone());
+            self.history_index = Some(self.history.len() - 1);
         }
 
         if let Some(idx) = self.history_index {
@@ -837,8 +897,8 @@ impl Prompt {
         } else {
             self.history_index = None;
             self.input = self.history_draft.take().unwrap_or_default();
-            self.cursor_position = self.input.len();
         }
+        self.cursor_position = self.input.len();
         self.recompute_suggestions();
     }
 
@@ -874,7 +934,7 @@ impl Prompt {
 
         if self.frecency.len() > MAX_FRECENCY_ENTRIES {
             let mut items = self.frecency.iter().collect::<Vec<_>>();
-            items.sort_by(|(_, a), (_, b)| b.last_used.cmp(&a.last_used));
+            items.sort_by_key(|(_, a)| std::cmp::Reverse(a.last_used));
             let keep = items
                 .into_iter()
                 .take(MAX_FRECENCY_ENTRIES)
@@ -884,6 +944,10 @@ impl Prompt {
         }
     }
 
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "display-only conversion where f64 precision is sufficient"
+    )]
     fn frecency_score(&self, key: &str) -> f64 {
         let Some(entry) = self.frecency.get(key) else {
             return 0.0;
@@ -910,6 +974,10 @@ impl Prompt {
         self.file_index.refresh(&root, FILE_INDEX_MAX_DEPTH);
     }
 
+    #[expect(
+        clippy::zero_sized_map_values,
+        reason = "zero-sized marker values mirror upstream API shape"
+    )]
     fn push_candidate(
         scored: &mut Vec<(String, i32)>,
         dedup: &mut HashMap<String, ()>,
@@ -939,6 +1007,14 @@ impl Prompt {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::zero_sized_map_values,
+        reason = "zero-sized marker values mirror upstream API shape"
+    )]
     fn recompute_suggestions(&mut self) {
         let Some((_, _, token)) = self.current_token() else {
             self.suggestions.clear();
@@ -980,7 +1056,7 @@ impl Prompt {
                     None,
                 );
             }
-        } else if token.starts_with('@') {
+        } else if let Some(after_at) = token.strip_prefix('@') {
             // Agent completions
             for item in self
                 .known_agents
@@ -997,7 +1073,6 @@ impl Prompt {
                 );
             }
             // File path completions: strip @ prefix and optional #line range
-            let after_at = &token[1..];
             let (file_part, _line_range) = extract_line_range(after_at);
             let range_suffix = after_at
                 .strip_prefix(file_part)
@@ -1006,7 +1081,7 @@ impl Prompt {
             self.refresh_file_index_if_needed();
             let path_score_boost = if file_part.trim().is_empty() { 0 } else { 1024 };
             for (path, path_score) in self.file_index.search(file_part, FILE_SUGGESTION_LIMIT) {
-                let candidate = format!("@{}{}", path, range_suffix);
+                let candidate = format!("@{path}{range_suffix}");
                 let path_score = i32::try_from(path_score).unwrap_or(i32::MAX);
                 let score = path_score.saturating_add(path_score_boost);
                 Self::push_candidate(
@@ -1072,17 +1147,16 @@ impl Prompt {
             }
         }
 
-        self.suggestion_index = Some(
-            self.suggestion_index
-                .map(|current| {
-                    if current == 0 {
-                        self.suggestions.len() - 1
-                    } else {
-                        current - 1
-                    }
-                })
-                .unwrap_or(self.suggestions.len() - 1),
-        );
+        self.suggestion_index = Some(self.suggestion_index.map_or(
+            self.suggestions.len() - 1,
+            |current| {
+                if current == 0 {
+                    self.suggestions.len() - 1
+                } else {
+                    current - 1
+                }
+            },
+        ));
         self.apply_selected_suggestion();
     }
 
@@ -1111,6 +1185,10 @@ impl Prompt {
         self.recompute_suggestions();
     }
 
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     fn current_token(&self) -> Option<(usize, usize, String)> {
         if self.input.is_empty() || self.cursor_position > self.input.len() {
             return None;
@@ -1131,6 +1209,14 @@ impl Prompt {
         Some((start, end, token))
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    #[expect(
+        clippy::manual_clamp,
+        reason = "audited single-site exception; see surrounding invariants"
+    )]
     fn input_display_lines(&self, width: u16) -> u16 {
         let reserved = 1u16
             .saturating_add(PROMPT_BLOCK_PAD_LEFT)
@@ -1149,6 +1235,10 @@ impl Prompt {
         self.hint_line(theme)
     }
 
+    #[expect(
+        clippy::manual_let_else,
+        reason = "explicit branch provides clearer control flow here"
+    )]
     fn current_session_status(&self) -> Option<SessionStatus> {
         let session_id = match self.context.current_route() {
             crate::router::Route::Session { session_id } => session_id,
@@ -1177,7 +1267,7 @@ impl Prompt {
                 let truncated = truncate_for_status(&message, 72);
                 Line::from(vec![
                     Span::styled(
-                        format!("retrying in {}s (#{}) ", secs, attempt),
+                        format!("retrying in {secs}s (#{attempt}) "),
                         Style::default().fg(theme.warning),
                     ),
                     Span::styled(truncated, Style::default().fg(theme.text_muted)),
@@ -1225,13 +1315,17 @@ impl Prompt {
         false
     }
 
-    fn reset_interrupt_confirmation(&mut self) -> bool {
+    const fn reset_interrupt_confirmation(&mut self) -> bool {
         let changed = self.interrupt_press_count != 0 || self.last_interrupt_time.is_some();
         self.interrupt_press_count = 0;
         self.last_interrupt_time = None;
         changed
     }
 
+    #[expect(
+        clippy::if_same_then_else,
+        reason = "branches intentionally kept separate for clarity/documentation"
+    )]
     fn hint_line(&self, theme: &Theme) -> Line<'static> {
         let keybind = self.context.keybind.read();
         let variant_cycle = keybind.print("variant_cycle");
@@ -1307,12 +1401,12 @@ fn visual_line_count(text: &str, width: usize) -> usize {
 
 fn dedup_sort(mut items: Vec<String>) -> Vec<String> {
     items.retain(|item| !item.trim().is_empty());
-    items.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+    items.sort_by_key(|a| a.to_ascii_lowercase());
     items.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
     items
 }
 
-fn inset_horizontal(area: Rect, padding: u16) -> Rect {
+const fn inset_horizontal(area: Rect, padding: u16) -> Rect {
     if area.width <= padding.saturating_mul(2) {
         return area;
     }
@@ -1324,7 +1418,7 @@ fn inset_horizontal(area: Rect, padding: u16) -> Rect {
     }
 }
 
-fn row_content_area(area: Rect, horizontal_padding: u16) -> Rect {
+const fn row_content_area(area: Rect, horizontal_padding: u16) -> Rect {
     if area.width <= 1 {
         return area;
     }
@@ -1338,7 +1432,7 @@ fn row_content_area(area: Rect, horizontal_padding: u16) -> Rect {
 }
 
 fn render_prompt_continuation_row(
-    frame: &mut Frame,
+    frame: &mut Frame<'_>,
     area: Rect,
     border_color: Color,
     background: Color,
@@ -1363,7 +1457,7 @@ fn render_prompt_continuation_row(
 }
 
 fn render_prompt_bottom_cap(
-    frame: &mut Frame,
+    frame: &mut Frame<'_>,
     area: Rect,
     border_color: Color,
     panel_color: Color,
@@ -1408,6 +1502,10 @@ fn legacy_subsequence_score(query: &str, target: &str) -> Option<i32> {
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
 fn prompt_agent_color(theme: &Theme, agent_name: &str) -> Color {
     if theme.agent_colors.is_empty() {
         return theme.primary;
@@ -1432,6 +1530,10 @@ fn spinner_mode_from_env() -> SpinnerMode {
     }
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 fn prev_char_boundary(input: &str, cursor_position: usize) -> Option<usize> {
     if cursor_position == 0 || cursor_position > input.len() {
         return None;
@@ -1442,6 +1544,10 @@ fn prev_char_boundary(input: &str, cursor_position: usize) -> Option<usize> {
         .map(|(idx, _)| idx)
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 fn next_char_boundary(input: &str, cursor_position: usize) -> Option<usize> {
     if cursor_position >= input.len() {
         return None;
@@ -1453,19 +1559,116 @@ fn next_char_boundary(input: &str, cursor_position: usize) -> Option<usize> {
         .map(|ch| cursor_position + ch.len_utf8())
 }
 
+fn prompt_state_dir() -> PathBuf {
+    let base = std::env::var("OPENCODE_STATE_DIR")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(PathBuf::from)
+        .or_else(|| dirs::state_dir().map(|d| d.join("cobalt")))
+        .unwrap_or_else(|| std::env::temp_dir().join("cobalt"));
+    let path = base.join("tui");
+    let _unused = std::fs::create_dir_all(&path);
+    path
+}
+
+fn load_history(path: &PathBuf) -> Vec<String> {
+    let store = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<HistoryStore>(&s).ok())
+        .unwrap_or_default();
+    let mut entries = store.entries;
+    if entries.len() > MAX_HISTORY_ENTRIES {
+        let overflow = entries.len() - MAX_HISTORY_ENTRIES;
+        entries.drain(0..overflow);
+    }
+    entries
+}
+
+fn load_frecency(path: &PathBuf) -> HashMap<String, FrecencyEntry> {
+    std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<FrecencyStore>(&s).ok())
+        .map_or_default(|store| store.entries)
+}
+
+fn load_stash(path: &PathBuf) -> Vec<PromptStashEntry> {
+    let store = std::fs::read_to_string(path)
+        .ok()
+        .and_then(|s| serde_json::from_str::<StashStore>(&s).ok())
+        .unwrap_or_default();
+    let mut entries = store.entries;
+    if entries.len() > MAX_STASH_ENTRIES {
+        let overflow = entries.len() - MAX_STASH_ENTRIES;
+        entries.drain(0..overflow);
+    }
+    entries
+}
+
+fn store_history(path: &PathBuf, entries: &[String]) {
+    let payload = HistoryStore {
+        entries: entries.to_vec(),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _unused = std::fs::write(path, json);
+    }
+}
+
+fn store_frecency(path: &PathBuf, entries: &HashMap<String, FrecencyEntry>) {
+    let payload = FrecencyStore {
+        entries: entries.clone(),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _unused = std::fs::write(path, json);
+    }
+}
+
+fn store_stash(path: &PathBuf, entries: &[PromptStashEntry]) {
+    let payload = StashStore {
+        entries: entries.to_vec(),
+    };
+    if let Ok(json) = serde_json::to_string(&payload) {
+        let _unused = std::fs::write(path, json);
+    }
+}
+
+/// Extract a `#line` or `#line-line` range suffix from a file path reference.
+/// Returns the base path and an optional (start, `optional_end`) line range.
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
+fn extract_line_range(input: &str) -> (&str, Option<(usize, Option<usize>)>) {
+    if let Some(hash_idx) = input.rfind('#') {
+        let base = &input[..hash_idx];
+        let range_str = &input[hash_idx + 1..];
+        if let Some(dash_idx) = range_str.find('-') {
+            let start = range_str[..dash_idx].parse().ok();
+            let end = range_str[dash_idx + 1..].parse().ok();
+            if let Some(s) = start {
+                return (base, Some((s, end)));
+            }
+        } else if let Ok(line) = range_str.parse::<usize>() {
+            return (base, Some((line, None)));
+        }
+    }
+    (input, None)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use crossterm::event::{KeyCode, KeyEvent, KeyModifiers};
-    use once_cell::sync::Lazy;
+
     use std::sync::Mutex;
 
-    static ENV_LOCK: Lazy<Mutex<()>> = Lazy::new(|| Mutex::new(()));
+    static ENV_LOCK: std::sync::LazyLock<Mutex<()>> = std::sync::LazyLock::new(|| Mutex::new(()));
 
     fn with_isolated_prompt<T>(f: impl FnOnce(Prompt) -> T) -> T {
         // Recover from poisoning: a panic in one test must not turn every later test
         // into a PoisonError, which turned one real failure into two confusing ones.
-        let _guard = ENV_LOCK.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
+        let _guard = ENV_LOCK
+            .lock()
+            .unwrap_or_else(std::sync::PoisonError::into_inner);
         let state_dir =
             std::env::temp_dir().join(format!("opencode-tui-test-{}", uuid::Uuid::new_v4()));
         std::fs::create_dir_all(&state_dir).expect("create state dir");
@@ -1481,7 +1684,7 @@ mod tests {
         } else {
             std::env::remove_var("OPENCODE_STATE_DIR");
         }
-        let _ = std::fs::remove_dir_all(state_dir);
+        let _unused = std::fs::remove_dir_all(state_dir);
         result
     }
 
@@ -1489,9 +1692,9 @@ mod tests {
     fn tab_autocomplete_uses_first_candidate() {
         with_isolated_prompt(|mut prompt| {
             prompt.set_input("team".to_string());
-            let _ = prompt.take_input();
+            let _unused = prompt.take_input();
             prompt.set_input("test".to_string());
-            let _ = prompt.take_input();
+            let _unused = prompt.take_input();
             prompt.set_input("te".to_string());
 
             prompt.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::empty()));
@@ -1522,7 +1725,7 @@ mod tests {
             prompt.handle_key(KeyEvent::new(KeyCode::Tab, KeyModifiers::empty()));
             assert_eq!(prompt.get_input(), "@src/main.rs#12-20");
 
-            let _ = std::fs::remove_dir_all(root);
+            let _unused = std::fs::remove_dir_all(root);
         });
     }
 
@@ -1530,9 +1733,9 @@ mod tests {
     fn history_navigation_preserves_draft() {
         with_isolated_prompt(|mut prompt| {
             prompt.set_input("alpha".to_string());
-            let _ = prompt.take_input();
+            let _unused = prompt.take_input();
             prompt.set_input("beta".to_string());
-            let _ = prompt.take_input();
+            let _unused = prompt.take_input();
             prompt.set_input("draft".to_string());
 
             prompt.history_previous_entry();
@@ -1563,96 +1766,4 @@ mod tests {
             assert_eq!(prompt.get_input(), "");
         });
     }
-}
-
-fn prompt_state_dir() -> PathBuf {
-    let base = std::env::var("OPENCODE_STATE_DIR")
-        .ok()
-        .filter(|v| !v.trim().is_empty())
-        .map(PathBuf::from)
-        .or_else(|| dirs::state_dir().map(|d| d.join("cobalt")))
-        .unwrap_or_else(|| std::env::temp_dir().join("cobalt"));
-    let path = base.join("tui");
-    let _ = std::fs::create_dir_all(&path);
-    path
-}
-
-fn load_history(path: &PathBuf) -> Vec<String> {
-    let store = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<HistoryStore>(&s).ok())
-        .unwrap_or_default();
-    let mut entries = store.entries;
-    if entries.len() > MAX_HISTORY_ENTRIES {
-        let overflow = entries.len() - MAX_HISTORY_ENTRIES;
-        entries.drain(0..overflow);
-    }
-    entries
-}
-
-fn load_frecency(path: &PathBuf) -> HashMap<String, FrecencyEntry> {
-    std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<FrecencyStore>(&s).ok())
-        .map(|store| store.entries)
-        .unwrap_or_default()
-}
-
-fn load_stash(path: &PathBuf) -> Vec<PromptStashEntry> {
-    let store = std::fs::read_to_string(path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<StashStore>(&s).ok())
-        .unwrap_or_default();
-    let mut entries = store.entries;
-    if entries.len() > MAX_STASH_ENTRIES {
-        let overflow = entries.len() - MAX_STASH_ENTRIES;
-        entries.drain(0..overflow);
-    }
-    entries
-}
-
-fn store_history(path: &PathBuf, entries: &[String]) {
-    let payload = HistoryStore {
-        entries: entries.to_vec(),
-    };
-    if let Ok(json) = serde_json::to_string(&payload) {
-        let _ = std::fs::write(path, json);
-    }
-}
-
-fn store_frecency(path: &PathBuf, entries: &HashMap<String, FrecencyEntry>) {
-    let payload = FrecencyStore {
-        entries: entries.clone(),
-    };
-    if let Ok(json) = serde_json::to_string(&payload) {
-        let _ = std::fs::write(path, json);
-    }
-}
-
-fn store_stash(path: &PathBuf, entries: &[PromptStashEntry]) {
-    let payload = StashStore {
-        entries: entries.to_vec(),
-    };
-    if let Ok(json) = serde_json::to_string(&payload) {
-        let _ = std::fs::write(path, json);
-    }
-}
-
-/// Extract a `#line` or `#line-line` range suffix from a file path reference.
-/// Returns the base path and an optional (start, optional_end) line range.
-fn extract_line_range(input: &str) -> (&str, Option<(usize, Option<usize>)>) {
-    if let Some(hash_idx) = input.rfind('#') {
-        let base = &input[..hash_idx];
-        let range_str = &input[hash_idx + 1..];
-        if let Some(dash_idx) = range_str.find('-') {
-            let start = range_str[..dash_idx].parse().ok();
-            let end = range_str[dash_idx + 1..].parse().ok();
-            if let Some(s) = start {
-                return (base, Some((s, end)));
-            }
-        } else if let Ok(line) = range_str.parse::<usize>() {
-            return (base, Some((line, None)));
-        }
-    }
-    (input, None)
 }

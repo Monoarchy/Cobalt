@@ -16,12 +16,13 @@ use reqwest::Client;
 static CLIENT: OnceLock<Arc<Client>> = OnceLock::new();
 
 /// The client every provider call uses.
+#[must_use]
 pub fn for_session(_session_id: &str) -> Arc<Client> {
     client()
 }
 
 /// No-op in the public build: there is no per-session client to release.
-pub fn release_session(_session_id: &str) {}
+pub const fn release_session(_session_id: &str) {}
 
 fn client() -> Arc<Client> {
     CLIENT

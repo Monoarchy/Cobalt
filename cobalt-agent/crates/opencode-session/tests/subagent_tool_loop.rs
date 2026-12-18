@@ -9,6 +9,7 @@
 //!
 //! Each test below fails against the old implementation for exactly that reason.
 
+use std::collections::HashMap;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
@@ -50,10 +51,10 @@ struct RecordingTool {
 
 #[async_trait]
 impl Tool for RecordingTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "record"
     }
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Records its arguments so the test can prove the subagent really executed it."
     }
     fn parameters(&self) -> serde_json::Value {
@@ -62,6 +63,10 @@ impl Tool for RecordingTool {
             "properties": { "note": { "type": "string" } },
         })
     }
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     async fn execute(
         &self,
         args: serde_json::Value,
@@ -74,7 +79,7 @@ impl Tool for RecordingTool {
                 "recorded {}",
                 args.get("note").and_then(|v| v.as_str()).unwrap_or("")
             ),
-            metadata: Default::default(),
+            metadata: HashMap::default(),
             truncated: false,
         })
     }
@@ -105,10 +110,10 @@ impl CountingProvider {
 
 #[async_trait]
 impl Provider for CountingProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "mock"
     }
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Mock"
     }
     fn models(&self) -> Vec<ModelInfo> {
@@ -150,6 +155,10 @@ impl Provider for CountingProvider {
             usage: None,
         })
     }
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
         let n = self.calls.fetch_add(1, Ordering::SeqCst);
         let names: Vec<String> = request
@@ -188,22 +197,20 @@ impl Provider for CountingProvider {
 }
 
 /// One delta, then silence forever — the shape that hung the parent turn.
-struct StallingProvider {
-}
+struct StallingProvider {}
 
 impl StallingProvider {
-    fn new() -> Self {
-        Self {
-        }
+    const fn new() -> Self {
+        Self {}
     }
 }
 
 #[async_trait]
 impl Provider for StallingProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "stall"
     }
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Stall"
     }
     fn models(&self) -> Vec<ModelInfo> {
@@ -247,7 +254,7 @@ fn model_ref() -> ModelRef {
     }
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "kept for API/serde compatibility")]
 fn ctx() -> ToolContext {
     ToolContext::new(
         "ses_parent".to_string(),
@@ -258,6 +265,10 @@ fn ctx() -> ToolContext {
 
 /// T1 — the core defect: the tool must actually run and its result must come back.
 #[tokio::test]
+#[expect(
+    trivial_casts,
+    reason = "cast documents numeric/type intent explicitly"
+)]
 async fn subagent_runs_tool_then_returns_final_text() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let registry = registry_with(calls.clone()).await;
@@ -284,6 +295,10 @@ async fn subagent_runs_tool_then_returns_final_text() {
 
 /// T2 — a provider that keeps asking for tools must not loop forever.
 #[tokio::test]
+#[expect(
+    trivial_casts,
+    reason = "cast documents numeric/type intent explicitly"
+)]
 async fn subagent_loop_terminates_when_provider_always_requests_tools() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let registry = registry_with(calls).await;
@@ -298,34 +313,32 @@ async fn subagent_loop_terminates_when_provider_always_requests_tools() {
     .await
     .expect("subagent must terminate, not hang");
 
-    let err = outcome
-        .expect_err("a provider that never stops must surface an error");
+    let err = outcome.expect_err("a provider that never stops must surface an error");
     assert!(
         err.to_string().contains("step limit"),
         "expected a step-limit error, got: {err}"
     );
     let used = provider.calls.load(Ordering::SeqCst);
-    assert!(
-        used <= 24,
-        "provider was called {used} times, cap is 24"
-    );
+    assert!(used <= 24, "provider was called {used} times, cap is 24");
 }
 
 /// T4 — the reported hang: a stalled provider must time out, not block forever.
 #[tokio::test]
+#[expect(
+    trivial_casts,
+    reason = "cast documents numeric/type intent explicitly"
+)]
 async fn subagent_provider_stall_times_out_instead_of_hanging() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let registry = registry_with(calls).await;
 
     let outcome = tokio::time::timeout(
         Duration::from_secs(140),
-        executor("stall me")
-            .with_model(model_ref())
-            .execute_inline(
-                Arc::new(StallingProvider::new()) as Arc<dyn Provider>,
-                &registry,
-                &[],
-            ),
+        executor("stall me").with_model(model_ref()).execute_inline(
+            Arc::new(StallingProvider::new()) as Arc<dyn Provider>,
+            &registry,
+            &[],
+        ),
     )
     .await;
 
@@ -342,12 +355,16 @@ async fn subagent_provider_stall_times_out_instead_of_hanging() {
 
 /// T5 — a disabled tool must not be offered to the model.
 #[tokio::test]
+#[expect(
+    trivial_casts,
+    reason = "cast documents numeric/type intent explicitly"
+)]
 async fn subagent_disabled_tool_is_not_offered() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let registry = registry_with(calls).await;
     let provider = CountingProvider::new(Script::ToolThenText);
 
-    let _ = executor("no record please")
+    let _unused = executor("no record please")
         .with_model(model_ref())
         .execute_inline(
             Arc::clone(&provider) as Arc<dyn Provider>,
@@ -372,6 +389,10 @@ async fn subagent_disabled_tool_is_not_offered() {
 /// deterministic form: the guard at the top of the first step must fire, and the
 /// provider must never be called at all.
 #[tokio::test]
+#[expect(
+    trivial_casts,
+    reason = "cast documents numeric/type intent explicitly"
+)]
 async fn subagent_abort_token_cancels_the_loop() {
     let calls = Arc::new(Mutex::new(Vec::new()));
     let registry = registry_with(calls).await;

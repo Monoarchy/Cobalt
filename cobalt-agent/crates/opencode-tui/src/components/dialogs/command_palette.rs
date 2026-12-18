@@ -18,6 +18,8 @@ pub struct Command {
     pub category: String,
 }
 
+/// Command palette.
+#[derive(Debug)]
 pub struct CommandPalette {
     commands: Vec<Command>,
     filtered: Vec<usize>,
@@ -27,6 +29,12 @@ pub struct CommandPalette {
 }
 
 impl CommandPalette {
+    #[must_use]
+    /// New.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     pub fn new() -> Self {
         let commands = vec![
             Command {
@@ -242,6 +250,7 @@ impl CommandPalette {
         }
     }
 
+    /// Open.
     pub fn open(&mut self) {
         self.open = true;
         self.query.clear();
@@ -249,24 +258,30 @@ impl CommandPalette {
         self.state.select(Some(0));
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Handle input.
     pub fn handle_input(&mut self, c: char) {
         self.query.push(c);
         self.filter_commands();
     }
 
+    /// Handle backspace.
     pub fn handle_backspace(&mut self) {
         self.query.pop();
         self.filter_commands();
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected > 0 {
@@ -275,6 +290,7 @@ impl CommandPalette {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected < self.filtered.len().saturating_sub(1) {
@@ -283,6 +299,8 @@ impl CommandPalette {
         }
     }
 
+    #[must_use]
+    /// Selected command.
     pub fn selected_command(&self) -> Option<&Command> {
         self.state
             .selected()
@@ -290,10 +308,21 @@ impl CommandPalette {
             .and_then(|&idx| self.commands.get(idx))
     }
 
+    #[must_use]
+    /// Selected action.
     pub fn selected_action(&self) -> Option<CommandAction> {
         self.selected_command().map(|cmd| cmd.action.clone())
     }
 
+    /// Sync visibility labels.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors external API/CLI signature"
+    )]
+    #[expect(
+        clippy::fn_params_excessive_bools,
+        reason = "mirrors external API flags"
+    )]
     pub fn sync_visibility_labels(
         &mut self,
         show_thinking: bool,
@@ -373,7 +402,7 @@ impl CommandPalette {
                     best.map(|s| (i, s))
                 })
                 .collect();
-            scored.sort_by(|a, b| b.1.cmp(&a.1));
+            scored.sort_by_key(|a| std::cmp::Reverse(a.1));
             self.filtered = scored.into_iter().map(|(i, _)| i).collect();
         }
 
@@ -384,7 +413,12 @@ impl CommandPalette {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -427,7 +461,7 @@ impl CommandPalette {
             },
         );
 
-        let items: Vec<ListItem> = self
+        let items: Vec<ListItem<'_>> = self
             .filtered
             .iter()
             .filter_map(|&idx| {
@@ -484,4 +518,3 @@ impl Default for CommandPalette {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

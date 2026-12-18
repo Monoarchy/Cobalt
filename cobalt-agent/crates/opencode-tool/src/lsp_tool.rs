@@ -9,41 +9,63 @@ use crate::{Metadata, Tool, ToolContext, ToolError, ToolResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+/// Lsp params.
 pub struct LspParams {
+    /// Operation.
     pub operation: LspOperation,
+    /// File path.
     pub file_path: String,
+    /// Line.
     pub line: Option<u32>,
+    /// Character.
     pub character: Option<u32>,
+    /// Query.
     pub query: Option<String>,
+    /// New name.
     pub new_name: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+/// Lsp operation.
 pub enum LspOperation {
+    /// Go to definition variant.
     GoToDefinition,
+    /// Find references variant.
     FindReferences,
+    /// Hover variant.
     Hover,
+    /// Document symbol variant.
     DocumentSymbol,
+    /// Workspace symbol variant.
     WorkspaceSymbol,
+    /// Go to implementation variant.
     GoToImplementation,
+    /// Type definition variant.
     TypeDefinition,
+    /// Rename variant.
     Rename,
+    /// Diagnostics variant.
     Diagnostics,
+    /// Prepare call hierarchy variant.
     PrepareCallHierarchy,
+    /// Incoming calls variant.
     IncomingCalls,
+    /// Outgoing calls variant.
     OutgoingCalls,
 }
 
+/// Lsp tool.
+#[derive(Debug)]
 pub struct LspTool;
 
 #[async_trait]
 impl Tool for LspTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "lsp"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Language Server Protocol operations for code navigation and analysis. Supports goToDefinition, findReferences, hover, documentSymbol, workspaceSymbol, goToImplementation, typeDefinition, rename, diagnostics, prepareCallHierarchy, incomingCalls, and outgoingCalls."
     }
 
@@ -89,7 +111,7 @@ impl Tool for LspTool {
         ctx: ToolContext,
     ) -> Result<ToolResult, ToolError> {
         let params: LspParams = serde_json::from_value(args)
-            .map_err(|e| ToolError::InvalidArguments(format!("Invalid parameters: {}", e)))?;
+            .map_err(|e| ToolError::InvalidArguments(format!("Invalid parameters: {e}")))?;
 
         let path = PathBuf::from(&params.file_path);
         let path_str = path.to_string_lossy().to_string();
@@ -117,8 +139,8 @@ impl Tool for LspTool {
         )
         .await?;
 
-        let line = params.line.map(|l| l.saturating_sub(1)).unwrap_or(0);
-        let character = params.character.map(|c| c.saturating_sub(1)).unwrap_or(0);
+        let line = params.line.map_or(0, |l| l.saturating_sub(1));
+        let character = params.character.map_or(0, |c| c.saturating_sub(1));
 
         #[cfg(feature = "lsp")]
         {
@@ -402,7 +424,7 @@ fn format_lsp_placeholder(
             format!("LSP hover at {}:{}:{}\n\nEnable 'lsp' feature and configure LSP servers for real LSP support.", file_path, line + 1, character + 1)
         }
         LspOperation::DocumentSymbol => {
-            format!("Document symbols for: {}\n\nEnable 'lsp' feature and configure LSP servers for real LSP support.", file_path)
+            format!("Document symbols for: {file_path}\n\nEnable 'lsp' feature and configure LSP servers for real LSP support.")
         }
         LspOperation::WorkspaceSymbol => {
             "LSP workspace symbols\n\nEnable 'lsp' feature and configure LSP servers for real LSP support.".to_string()
@@ -417,7 +439,7 @@ fn format_lsp_placeholder(
             format!("LSP rename at {}:{}:{}\n\nEnable 'lsp' feature and configure LSP servers for real LSP support.", file_path, line + 1, character + 1)
         }
         LspOperation::Diagnostics => {
-            format!("Diagnostics for: {}\n\nEnable 'lsp' feature and configure LSP servers for real LSP support.", file_path)
+            format!("Diagnostics for: {file_path}\n\nEnable 'lsp' feature and configure LSP servers for real LSP support.")
         }
         LspOperation::PrepareCallHierarchy => {
             format!("LSP prepareCallHierarchy at {}:{}:{}\n\nEnable 'lsp' feature and configure LSP servers for real LSP support.", file_path, line + 1, character + 1)

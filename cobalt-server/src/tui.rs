@@ -33,10 +33,26 @@ use crate::session::{SessionScreen, SessionSnapshot};
 /// 20-pixel clockwise perimeter of the inner 6x6 square (x=2..=7, y=2..=7)
 /// around the 2x2 center (4..=5, 4..=5) — exact 10x10 SVG logo (= 5 terminal rows).
 const INNER_PERIMETER: [(usize, usize); 20] = [
-    (2, 2), (3, 2), (4, 2), (5, 2), (6, 2), (7, 2),
-    (7, 3), (7, 4), (7, 5), (7, 6),
-    (7, 7), (6, 7), (5, 7), (4, 7), (3, 7), (2, 7),
-    (2, 6), (2, 5), (2, 4), (2, 3),
+    (2, 2),
+    (3, 2),
+    (4, 2),
+    (5, 2),
+    (6, 2),
+    (7, 2),
+    (7, 3),
+    (7, 4),
+    (7, 5),
+    (7, 6),
+    (7, 7),
+    (6, 7),
+    (5, 7),
+    (4, 7),
+    (3, 7),
+    (2, 7),
+    (2, 6),
+    (2, 5),
+    (2, 4),
+    (2, 3),
 ];
 
 /// "COBALT" block lettering (35 cols x 5 rows) — matches Cobalt Agent logo
@@ -61,14 +77,12 @@ fn build_svg_grid(step: usize) -> [[Option<Color>; 10]; 10] {
         grid[8][x] = Some(COBALT_WORD_COLOR);
         grid[9][x] = Some(COBALT_WORD_COLOR);
     }
-    for y in 1..9 {
-        grid[y][1] = Some(COBALT_WORD_COLOR);
-        grid[y][8] = Some(COBALT_WORD_COLOR);
+    for row in &mut grid[1..9] {
+        row[1] = Some(COBALT_WORD_COLOR);
+        row[8] = Some(COBALT_WORD_COLOR);
     }
-    for y in 4..6 {
-        for x in 4..6 {
-            grid[y][x] = Some(LOGO_CREAM_COLOR);
-        }
+    for row in &mut grid[4..6] {
+        row[4..6].fill(Some(LOGO_CREAM_COLOR));
     }
     let shift = step % 5;
     for bar in 0..4 {
@@ -84,10 +98,18 @@ fn build_svg_grid(step: usize) -> [[Option<Color>; 10]; 10] {
 
 /// 12-pixel clockwise inner perimeter for the 6x6 mini corner icon (= 3 terminal rows).
 const MINI_PERIMETER: [(usize, usize); 12] = [
-    (1, 1), (2, 1), (3, 1), (4, 1),
-    (4, 2), (4, 3), (4, 4),
-    (3, 4), (2, 4), (1, 4),
-    (1, 3), (1, 2),
+    (1, 1),
+    (2, 1),
+    (3, 1),
+    (4, 1),
+    (4, 2),
+    (4, 3),
+    (4, 4),
+    (3, 4),
+    (2, 4),
+    (1, 4),
+    (1, 3),
+    (1, 2),
 ];
 
 fn build_mini_svg_grid(step: usize) -> [[Option<Color>; 6]; 6] {
@@ -96,14 +118,12 @@ fn build_mini_svg_grid(step: usize) -> [[Option<Color>; 6]; 6] {
         grid[0][x] = Some(COBALT_WORD_COLOR);
         grid[5][x] = Some(COBALT_WORD_COLOR);
     }
-    for y in 1..5 {
-        grid[y][0] = Some(COBALT_WORD_COLOR);
-        grid[y][5] = Some(COBALT_WORD_COLOR);
+    for row in &mut grid[1..5] {
+        row[0] = Some(COBALT_WORD_COLOR);
+        row[5] = Some(COBALT_WORD_COLOR);
     }
-    for y in 2..4 {
-        for x in 2..4 {
-            grid[y][x] = Some(LOGO_CREAM_COLOR);
-        }
+    for row in &mut grid[2..4] {
+        row[2..4].fill(Some(LOGO_CREAM_COLOR));
     }
     let shift = step % 3;
     for bar in 0..4 {
@@ -159,8 +179,25 @@ const COLOR_SUCCESS: Color = Color::Rgb(127, 216, 143); // #7fd88f darkGreen
 const COLOR_DANGER: Color = Color::Rgb(224, 92, 92); // #e05c5c red
 const COLOR_INFO: Color = Color::Rgb(86, 182, 194); // #56b6c2 darkCyan
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "Display-only conversion; byte/MiB counters are well within f64 exact integer range"
+)]
+const fn u64_to_f64_display(v: u64) -> f64 {
+    v as f64
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "Percentage is clamped to 0.0..=100.0 before converting to u16 for ratatui Gauge"
+)]
+const fn pct_to_u16(pct: f32) -> u16 {
+    pct.clamp(0.0, 100.0).round() as u16
+}
+
 fn format_mib_gib(mib: u64) -> String {
-    format!("{:.2} GiB ({} MiB)", (mib as f64) / 1024.0, mib)
+    format!("{:.2} GiB ({mib} MiB)", u64_to_f64_display(mib) / 1024.0)
 }
 
 fn format_tokens(ctx_size: u32) -> String {
@@ -174,7 +211,7 @@ fn format_tokens(ctx_size: u32) -> String {
         with_commas.push(ch);
     }
     let formatted: String = with_commas.chars().rev().collect();
-    format!("{} tokens ({}K)", formatted, k)
+    format!("{formatted} tokens ({k}K)")
 }
 
 fn render_slider_line(stop_idx: usize, width: usize, ram_offload: bool) -> Line<'static> {
@@ -241,10 +278,22 @@ enum Screen {
 
 const TTS_SCENES: &[(&str, &str)] = &[
     ("Quiet room", "Audio is recorded from a quiet room."),
-    ("Studio mic", "Audio is recorded in a treated studio with a close condenser microphone."),
-    ("Warm podcast", "Warm conversational podcast recording with crisp vocal presence."),
-    ("Expressive", "Expressive, natural storytelling delivery in a quiet room."),
-    ("Outdoor", "Natural voice recorded outdoors with faint ambient air."),
+    (
+        "Studio mic",
+        "Audio is recorded in a treated studio with a close condenser microphone.",
+    ),
+    (
+        "Warm podcast",
+        "Warm conversational podcast recording with crisp vocal presence.",
+    ),
+    (
+        "Expressive",
+        "Expressive, natural storytelling delivery in a quiet room.",
+    ),
+    (
+        "Outdoor",
+        "Natural voice recorded outdoors with faint ambient air.",
+    ),
 ];
 const TTS_TOPK_STOPS: &[u32] = &[0, 20, 50, 100];
 const TTS_RAS_STOPS: &[u32] = &[0, 5, 7, 10];
@@ -283,6 +332,10 @@ fn installed_engines_only(cfg: &crate::config::CobaltServerConfig) -> Vec<Detect
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "TUI screen, modal, and panel toggle flags live directly on TuiApp state"
+)]
 struct TuiApp {
     state: Arc<AppState>,
     screen: Screen,
@@ -310,11 +363,11 @@ struct TuiApp {
     tts_voice_idx: usize,
     tts_voice_cursor: usize,
     tts_input: String,
-    tts_temp_tenths: u32,  // 1 => 0.1
-    tts_top_p_pct: u32,    // 96 => 0.96
-    tts_top_k_idx: usize,  // 2 => 50
-    tts_ras_idx: usize,    // 2 => 7
-    tts_scene_idx: usize,  // 0 => Quiet room
+    tts_temp_tenths: u32, // 1 => 0.1
+    tts_top_p_pct: u32,   // 96 => 0.96
+    tts_top_k_idx: usize, // 2 => 50
+    tts_ras_idx: usize,   // 2 => 7
+    tts_scene_idx: usize, // 0 => Quiet room
     tts_stream: bool,
     tts_status: String,
     // First-time hardware scan & Setup Inference Engines wizard
@@ -421,11 +474,10 @@ impl TuiApp {
     fn new(state: Arc<AppState>, force_setup: bool) -> Self {
         let cfg = state.config.read().clone();
         let engines = installed_engines_only(&cfg);
-        let selected_engine = engines
-            .iter()
-            .find(|e| e.kind == cfg.engine)
-            .map(|e| e.kind)
-            .unwrap_or_else(|| engines.first().map(|e| e.kind).unwrap_or(cfg.engine));
+        let selected_engine = engines.iter().find(|e| e.kind == cfg.engine).map_or_else(
+            || engines.first().map_or(cfg.engine, |e| e.kind),
+            |e| e.kind,
+        );
         let mut engine_list_state = ListState::default();
         let default_eng_idx = engines
             .iter()
@@ -518,7 +570,8 @@ impl TuiApp {
             dl_last_finished_id: None,
             metrics: sample_metrics(),
             last_metrics_tick: Instant::now(),
-            status_banner: "Ready — press Enter on a model to start, or 'c' for /modelconfig".into(),
+            status_banner: "Ready — press Enter on a model to start, or 'c' for /modelconfig"
+                .into(),
             hostname,
             confirm_exit: false,
         }
@@ -545,11 +598,7 @@ impl TuiApp {
             self.dl_kv_cache = fam.default_kv_cache;
             self.dl_kv_offload_ram = false;
             let v = fam.variant(self.dl_uncensored);
-            let rec_idx = v
-                .quants
-                .iter()
-                .position(|q| q.recommended)
-                .unwrap_or(0);
+            let rec_idx = v.quants.iter().position(|q| q.recommended).unwrap_or(0);
             self.dl_quant_state.select(Some(rec_idx));
         }
         self.screen = Screen::DownloadQuants { family_id };
@@ -606,21 +655,20 @@ impl TuiApp {
         let discovered = self.models.iter().find(|m| m.id == model_id)?.clone();
         let mut cfg = self.state.config.write();
         let mut model_cfg = discovered.config.clone();
-        model_cfg.engram_table_file = engram_path.clone();
-        model_cfg.ngram_storage = NgramStorageMode::Nvme;
-        model_cfg.confirmed = true;
-
         // Ensure primary model_file is NOT the selected engram table!
         if let Some(ref et) = engram_path {
             if model_cfg.model_file == *et {
                 if let Some(other) = discovered.folder_files.iter().find(|f| f.path != *et) {
-                    model_cfg.model_file = other.path.clone();
+                    model_cfg.model_file.clone_from(&other.path);
                 }
             }
         }
+        model_cfg.engram_table_file = engram_path;
+        model_cfg.ngram_storage = NgramStorageMode::Nvme;
+        model_cfg.confirmed = true;
 
         cfg.models.insert(model_id.to_string(), model_cfg.clone());
-        let _ = cfg.save();
+        let _unused = cfg.save();
         drop(cfg);
         self.refresh_models();
         Some(model_cfg)
@@ -642,14 +690,16 @@ impl TuiApp {
             .get(self.tts_voice_idx)
             .cloned()
             .unwrap_or_else(|| "random".to_string());
-        let temp = (self.tts_temp_tenths as f64) / 10.0;
-        let top_p = (self.tts_top_p_pct as f64) / 100.0;
-        let top_k = TTS_TOPK_STOPS.get(self.tts_top_k_idx).copied().unwrap_or(50);
+        let temp = f64::from(self.tts_temp_tenths) / 10.0;
+        let top_p = f64::from(self.tts_top_p_pct) / 100.0;
+        let top_k = TTS_TOPK_STOPS
+            .get(self.tts_top_k_idx)
+            .copied()
+            .unwrap_or(50);
         let ras_win_len = TTS_RAS_STOPS.get(self.tts_ras_idx).copied().unwrap_or(7);
         let scene_desc = TTS_SCENES
             .get(self.tts_scene_idx)
-            .map(|(_, d)| *d)
-            .unwrap_or("Audio is recorded from a quiet room.");
+            .map_or("Audio is recorded from a quiet room.", |(_, d)| *d);
 
         let payload = serde_json::json!({
             "input": text,
@@ -663,7 +713,7 @@ impl TuiApp {
             "stream": self.tts_stream,
         });
 
-        self.tts_status = format!("Synthesizing with voice '{}'...", voice);
+        self.tts_status = format!("Synthesizing with voice '{voice}'...");
         let client = reqwest::Client::builder()
             .timeout(Duration::from_secs(600))
             .build()
@@ -688,7 +738,7 @@ impl TuiApp {
                         let out_path = PathBuf::from("/tmp/cobalt-last-tts.wav");
                         if std::fs::write(&out_path, &bytes).is_ok() {
                             // Try playing locally via aplay in background (non-fatal on headless boxes)
-                            let _ = std::process::Command::new("aplay")
+                            let _unused = std::process::Command::new("aplay")
                                 .arg("-q")
                                 .arg(&out_path)
                                 .stdout(std::process::Stdio::null())
@@ -701,22 +751,30 @@ impl TuiApp {
                                 out_path.display()
                             );
                         } else {
-                            self.tts_status = format!("✓ Generated {} bytes (voice={})", bytes.len(), actual_voice);
+                            self.tts_status = format!(
+                                "✓ Generated {} bytes (voice={})",
+                                bytes.len(),
+                                actual_voice
+                            );
                         }
                         self.tts_input.clear();
                     }
                     Err(e) => {
-                        self.tts_status = format!("Audio read error: {}", e);
+                        self.tts_status = format!("Audio read error: {e}");
                     }
                 }
             }
             Ok(resp) => {
                 let code = resp.status();
                 let err_txt = resp.text().await.unwrap_or_default();
-                self.tts_status = format!("TTS error {}: {}", code, err_txt.chars().take(60).collect::<String>());
+                self.tts_status = format!(
+                    "TTS error {}: {}",
+                    code,
+                    err_txt.chars().take(60).collect::<String>()
+                );
             }
             Err(e) => {
-                self.tts_status = format!("TTS request failed (start TTS model first): {}", e);
+                self.tts_status = format!("TTS request failed (start TTS model first): {e}");
             }
         }
     }
@@ -726,7 +784,7 @@ impl TuiApp {
             let mut c = self.state.config.write();
             c.active_model = Some(model_cfg.id.clone());
             c.models.insert(model_cfg.id.clone(), model_cfg.clone());
-            let _ = c.save();
+            let _unused = c.save();
             c.clone()
         };
         match self.state.supervisor.start_model(&cfg, &model_cfg).await {
@@ -739,17 +797,17 @@ impl TuiApp {
                 );
             }
             Err(e) => {
-                self.status_banner = format!("Launch error: {}", e);
+                self.status_banner = format!("Launch error: {e}");
             }
         }
     }
 }
 
-pub async fn run_tui(state: Arc<AppState>, force_setup: bool) -> Result<()> {
+pub(crate) async fn run_tui(state: Arc<AppState>, force_setup: bool) -> Result<()> {
     run_tui_with_session(state, force_setup, None).await
 }
 
-pub async fn run_tui_with_session(
+pub(crate) async fn run_tui_with_session(
     state: Arc<AppState>,
     force_setup: bool,
     initial_session: Option<SessionSnapshot>,
@@ -772,6 +830,10 @@ pub async fn run_tui_with_session(
     res
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "Central TUI event and key dispatch loop across all screens and modals"
+)]
 async fn run_event_loop(
     terminal: &mut Terminal<CrosstermBackend<io::Stdout>>,
     app: &mut TuiApp,
@@ -783,12 +845,11 @@ async fn run_event_loop(
         }
         if let Some(dp) = app.state.downloads.progress() {
             if dp.status == "done" && dp.finished_model_id != app.dl_last_finished_id {
-                app.dl_last_finished_id = dp.finished_model_id.clone();
+                app.dl_last_finished_id.clone_from(&dp.finished_model_id);
                 app.refresh_models();
                 let cfg = app.state.config.read().clone();
-                app.dl_installed =
-                    crate::catalog::installed_map_for_catalog(&cfg, &app.dl_catalog);
-                app.status_banner = dp.message.clone();
+                app.dl_installed = crate::catalog::installed_map_for_catalog(&cfg, &app.dl_catalog);
+                app.status_banner = dp.message;
             }
         }
 
@@ -803,10 +864,9 @@ async fn run_event_loop(
                     if app.confirm_exit {
                         app.state.supervisor.stop().await;
                         break;
-                    } else {
-                        app.confirm_exit = true;
-                        continue;
                     }
+                    app.confirm_exit = true;
+                    continue;
                 }
 
                 if app.confirm_exit {
@@ -821,7 +881,8 @@ async fn run_event_loop(
                         }
                         KeyCode::Char('r') => {
                             app.hw = crate::hwdb::scan_and_save_hardware();
-                            app.status_banner = format!("Rescanned hardware: {}", app.hw.tier.display_name());
+                            app.status_banner =
+                                format!("Rescanned hardware: {}", app.hw.tier.display_name());
                         }
                         KeyCode::Enter => {
                             app.setup_cat_idx = 0;
@@ -842,7 +903,7 @@ async fn run_event_loop(
                         let cfg = app.state.config.read().clone();
                         let detected = detect_engines(&cfg);
                         let (installed_list, not_installed_list) =
-                            split_setup_catalog(&app.hw.tier, cur_cat, &detected);
+                            split_setup_catalog(app.hw.tier, cur_cat, &detected);
                         let flat: Vec<_> = installed_list
                             .into_iter()
                             .chain(not_installed_list)
@@ -853,7 +914,11 @@ async fn run_event_loop(
                                 app.screen = Screen::SetupEngine;
                             }
                             KeyCode::Left => {
-                                app.setup_cat_idx = if app.setup_cat_idx == 0 { 2 } else { app.setup_cat_idx - 1 };
+                                app.setup_cat_idx = if app.setup_cat_idx == 0 {
+                                    2
+                                } else {
+                                    app.setup_cat_idx - 1
+                                };
                                 app.setup_rec_idx = 0;
                             }
                             KeyCode::Right | KeyCode::Tab => {
@@ -869,18 +934,22 @@ async fn run_event_loop(
                                     app.setup_rec_idx += 1;
                                 }
                             }
-                            KeyCode::Char('u') | KeyCode::Char('U') => {
-                                app.uninstall_engines = crate::engines::list_uninstallable_engines(&cfg);
+                            KeyCode::Char('u' | 'U') => {
+                                app.uninstall_engines =
+                                    crate::engines::list_uninstallable_engines(&cfg);
                                 app.uninstall_idx = 0;
                                 app.screen = Screen::SetupEngineUninstall;
                             }
                             KeyCode::Enter => {
                                 if app.setup_rec_idx == flat.len() {
-                                    app.uninstall_engines = crate::engines::list_uninstallable_engines(&cfg);
+                                    app.uninstall_engines =
+                                        crate::engines::list_uninstallable_engines(&cfg);
                                     app.uninstall_idx = 0;
                                     app.screen = Screen::SetupEngineUninstall;
                                 } else if let Some(entry) = flat.get(app.setup_rec_idx) {
-                                    let already = detected.iter().any(|e| e.kind == entry.kind && e.installed);
+                                    let already = detected
+                                        .iter()
+                                        .any(|e| e.kind == entry.kind && e.installed);
                                     if already {
                                         app.install_status = format!(
                                             "{} is already installed! Press Esc to select it.",
@@ -925,7 +994,10 @@ async fn run_event_loop(
                         }
                         _ => {}
                     },
-                    Screen::SetupEngineUninstallConfirm { engine, size_bytes: _ } => match key.code {
+                    Screen::SetupEngineUninstallConfirm {
+                        engine,
+                        size_bytes: _,
+                    } => match key.code {
                         KeyCode::Esc => {
                             app.screen = Screen::SetupEngineUninstall;
                         }
@@ -944,7 +1016,7 @@ async fn run_event_loop(
                                 let cfg = app.state.config.read().clone();
                                 match crate::engines::uninstall_engine(engine, &cfg) {
                                     Ok((cnt, freed)) => {
-                                        let gb = (freed as f64) / 1_073_741_824.0;
+                                        let gb = u64_to_f64_display(freed) / 1_073_741_824.0;
                                         app.install_status = format!(
                                             "Uninstalled {} ({} item(s), freed {:.2} GB).",
                                             engine.display_name(),
@@ -952,13 +1024,15 @@ async fn run_event_loop(
                                             gb
                                         );
                                         app.engines = installed_engines_only(&cfg);
-                                        app.uninstall_engines = crate::engines::list_uninstallable_engines(&cfg);
+                                        app.uninstall_engines =
+                                            crate::engines::list_uninstallable_engines(&cfg);
                                         if app.uninstall_idx >= app.uninstall_engines.len() {
-                                            app.uninstall_idx = app.uninstall_engines.len().saturating_sub(1);
+                                            app.uninstall_idx =
+                                                app.uninstall_engines.len().saturating_sub(1);
                                         }
                                     }
                                     Err(e) => {
-                                        app.install_status = format!("Uninstall failed: {}", e);
+                                        app.install_status = format!("Uninstall failed: {e}");
                                     }
                                 }
                             }
@@ -973,16 +1047,17 @@ async fn run_event_loop(
                         KeyCode::Left | KeyCode::Right | KeyCode::Tab => {
                             app.install_confirm_yes = !app.install_confirm_yes;
                         }
-                        KeyCode::Char('y') | KeyCode::Char('Y') => {
+                        KeyCode::Char('y' | 'Y') => {
                             app.install_confirm_yes = true;
                         }
-                        KeyCode::Char('n') | KeyCode::Char('N') => {
+                        KeyCode::Char('n' | 'N') => {
                             app.install_confirm_yes = false;
                         }
                         KeyCode::Enter => {
                             if app.install_confirm_yes {
                                 let script = crate::engines::install_engine_script(engine);
-                                app.install_status = format!("Installing {}...", engine.display_name());
+                                app.install_status =
+                                    format!("Installing {}...", engine.display_name());
                                 let res = std::process::Command::new("bash")
                                     .arg("-lc")
                                     .arg(&script)
@@ -991,13 +1066,18 @@ async fn run_event_loop(
                                 app.engines = installed_engines_only(&cfg);
                                 match res {
                                     Ok(st) if st.success() => {
-                                        app.install_status = format!("✓ Installed {}!", engine.display_name());
+                                        app.install_status =
+                                            format!("✓ Installed {}!", engine.display_name());
                                     }
                                     Ok(st) => {
-                                        app.install_status = format!("Installer exited with {} for {}", st, engine.as_str());
+                                        app.install_status = format!(
+                                            "Installer exited with {} for {}",
+                                            st,
+                                            engine.as_str()
+                                        );
                                     }
                                     Err(e) => {
-                                        app.install_status = format!("Install failed: {}", e);
+                                        app.install_status = format!("Install failed: {e}");
                                     }
                                 }
                             }
@@ -1006,7 +1086,7 @@ async fn run_event_loop(
                         _ => {}
                     },
                     Screen::SetupEngine => match key.code {
-                        KeyCode::Char('i') | KeyCode::Char('I') => {
+                        KeyCode::Char('i' | 'I') => {
                             app.hw = crate::hwdb::load_or_scan_hardware();
                             app.screen = Screen::FirstTimeHardwareScan;
                         }
@@ -1034,13 +1114,14 @@ async fn run_event_loop(
                             {
                                 app.selected_engine = sel.kind;
                                 let cfg = app.state.config.read();
-                                app.models_dir_input = if cfg.setup_complete && cfg.engine == sel.kind {
-                                    cfg.models_dir.display().to_string()
-                                } else {
-                                    default_models_dir_for_engine(sel.kind)
-                                        .display()
-                                        .to_string()
-                                };
+                                app.models_dir_input =
+                                    if cfg.setup_complete && cfg.engine == sel.kind {
+                                        cfg.models_dir.display().to_string()
+                                    } else {
+                                        default_models_dir_for_engine(sel.kind)
+                                            .display()
+                                            .to_string()
+                                    };
                                 drop(cfg);
                                 app.screen = Screen::SetupModelsDir;
                             }
@@ -1073,10 +1154,10 @@ async fn run_event_loop(
                             {
                                 let mut cfg = app.state.config.write();
                                 cfg.engine = app.selected_engine;
-                                cfg.models_dir = dir.clone();
+                                cfg.models_dir.clone_from(&dir);
                                 cfg.setup_complete = true;
-                                let _ = cfg.ensure_models_dir();
-                                let _ = cfg.save();
+                                let _unused = cfg.ensure_models_dir();
+                                let _unused = cfg.save();
                             }
                             app.state.supervisor.set_engine_for(app.selected_engine);
                             app.refresh_models();
@@ -1100,7 +1181,7 @@ async fn run_event_loop(
                         KeyCode::Down => {
                             app.context_modal_focus = 1;
                         }
-                        KeyCode::Tab | KeyCode::Char('k') | KeyCode::Char('K') => {
+                        KeyCode::Tab | KeyCode::Char('k' | 'K') => {
                             app.setup_kv_cache = app.setup_kv_cache.next();
                         }
                         KeyCode::Left => {
@@ -1154,7 +1235,7 @@ async fn run_event_loop(
                                     cfg.target_vram_mib = Some(est.vram_total_est_mib);
                                     cfg.target_ram_offload_mib = est.ram_offload_mib;
                                     cfg.models.insert(model_id.clone(), model_cfg.clone());
-                                    let _ = cfg.save();
+                                    let _unused = cfg.save();
                                 }
                                 app.refresh_models();
                                 app.screen = Screen::Dashboard;
@@ -1190,20 +1271,17 @@ async fn run_event_loop(
                                 .and_then(|(_, path)| path.clone());
                             if let Some(saved) = app.save_engram_choice(&model_id, chosen) {
                                 app.status_banner = format!(
-                                    "Saved engram config for {} (NVMe/SSD direct enabled)",
-                                    model_id
+                                    "Saved engram config for {model_id} (NVMe/SSD direct enabled)"
                                 );
                                 app.screen = Screen::Dashboard;
                                 if start_after_save {
                                     app.metrics = sample_metrics();
                                     app.setup_ctx_idx = ctx_stop_index(saved.ctx_size);
-                                    app.setup_kv_cache = saved
-                                        .kv_cache_type
-                                        .unwrap_or_else(|| KvCacheType::default_for_model(&saved.id));
+                                    app.setup_kv_cache = saved.kv_cache_type.unwrap_or_else(|| {
+                                        KvCacheType::default_for_model(&saved.id)
+                                    });
                                     app.context_modal_focus = 1;
-                                    app.screen = Screen::SelectContext {
-                                        model_id: saved.id.clone(),
-                                    };
+                                    app.screen = Screen::SelectContext { model_id: saved.id };
                                 }
                             } else {
                                 app.screen = Screen::Dashboard;
@@ -1233,11 +1311,11 @@ async fn run_event_loop(
                                     &app.metrics,
                                 );
                                 let mut cfg = app.state.config.write();
-                                let mut entry = m.config.clone();
+                                let mut entry = m.config;
                                 entry.ctx_size = new_ctx;
                                 entry.kv_offload_ram = est.ram_offload_enabled;
                                 cfg.models.insert(model_id.clone(), entry);
-                                let _ = cfg.save();
+                                let _unused = cfg.save();
                                 drop(cfg);
                                 app.refresh_models();
                             }
@@ -1254,11 +1332,11 @@ async fn run_event_loop(
                                     &app.metrics,
                                 );
                                 let mut cfg = app.state.config.write();
-                                let mut entry = m.config.clone();
+                                let mut entry = m.config;
                                 entry.ctx_size = new_ctx;
                                 entry.kv_offload_ram = est.ram_offload_enabled;
                                 cfg.models.insert(model_id.clone(), entry);
-                                let _ = cfg.save();
+                                let _unused = cfg.save();
                                 drop(cfg);
                                 app.refresh_models();
                             }
@@ -1269,11 +1347,11 @@ async fn run_event_loop(
                                 if let Some(m) =
                                     app.models.iter().find(|m| m.id == model_id).cloned()
                                 {
-                                    if !m.folder_files.is_empty() {
-                                        app.open_engram_question(&m, false);
-                                    } else {
+                                    if m.folder_files.is_empty() {
                                         app.status_banner =
                                             "Single-file model has no folder engram table".into();
+                                    } else {
+                                        app.open_engram_question(&m, false);
                                     }
                                 }
                             } else if app.config_cursor == 1 {
@@ -1282,14 +1360,14 @@ async fn run_event_loop(
                                 if let Some(m) =
                                     app.models.iter().find(|m| m.id == model_id).cloned()
                                 {
-                                    let mut entry = m.config.clone();
+                                    let mut entry = m.config;
                                     entry.ngram_storage = match entry.ngram_storage {
                                         NgramStorageMode::Nvme => NgramStorageMode::Ram,
                                         NgramStorageMode::Ram => NgramStorageMode::Nvme,
                                     };
                                     entry.confirmed = true;
                                     cfg.models.insert(model_id.clone(), entry);
-                                    let _ = cfg.save();
+                                    let _unused = cfg.save();
                                 }
                                 drop(cfg);
                                 app.refresh_models();
@@ -1308,11 +1386,11 @@ async fn run_event_loop(
                                         &app.metrics,
                                     );
                                     let mut cfg = app.state.config.write();
-                                    let mut entry = m.config.clone();
+                                    let mut entry = m.config;
                                     entry.ctx_size = new_ctx;
                                     entry.kv_offload_ram = est.ram_offload_enabled;
                                     cfg.models.insert(model_id.clone(), entry);
-                                    let _ = cfg.save();
+                                    let _unused = cfg.save();
                                     drop(cfg);
                                     app.refresh_models();
                                 }
@@ -1334,16 +1412,12 @@ async fn run_event_loop(
                             }
                         }
                         KeyCode::Left => {
-                            if app.launch_focus == 2 {
-                                app.launch_focus = 1;
-                            } else if app.launch_focus == 0 {
+                            if matches!(app.launch_focus, 0 | 2) {
                                 app.launch_focus = 1;
                             }
                         }
                         KeyCode::Right => {
-                            if app.launch_focus == 1 {
-                                app.launch_focus = 2;
-                            } else if app.launch_focus == 0 {
+                            if matches!(app.launch_focus, 0 | 1) {
                                 app.launch_focus = 2;
                             }
                         }
@@ -1370,18 +1444,17 @@ async fn run_event_loop(
                                             .get(&model_id)
                                             .cloned()
                                             .unwrap_or_else(|| m.config.clone());
-                                        entry.lora_adapters = app.lora_selected.clone();
+                                        entry.lora_adapters.clone_from(&app.lora_selected);
                                         cfg.models.insert(model_id.clone(), entry);
-                                        let _ = cfg.save();
+                                        let _unused = cfg.save();
                                     }
                                 }
                                 app.refresh_models();
-                                if let Some(m) = app.models.iter().find(|m| m.id == model_id).cloned()
+                                if let Some(m) =
+                                    app.models.iter().find(|m| m.id == model_id).cloned()
                                 {
-                                    let model_engine = m
-                                        .config
-                                        .engine
-                                        .unwrap_or(app.state.config.read().engine);
+                                    let model_engine =
+                                        m.config.engine.unwrap_or(app.state.config.read().engine);
                                     if !model_engine.is_llm() {
                                         app.screen = Screen::Dashboard;
                                         app.launch_model(m.config).await;
@@ -1390,10 +1463,10 @@ async fn run_event_loop(
                                     } else {
                                         app.metrics = sample_metrics();
                                         app.setup_ctx_idx = ctx_stop_index(m.config.ctx_size);
-                                        app.setup_kv_cache = m
-                                            .config
-                                            .kv_cache_type
-                                            .unwrap_or_else(|| KvCacheType::default_for_model(&m.id));
+                                        app.setup_kv_cache =
+                                            m.config.kv_cache_type.unwrap_or_else(|| {
+                                                KvCacheType::default_for_model(&m.id)
+                                            });
                                         app.context_modal_focus = 1;
                                         app.screen = Screen::SelectContext { model_id: m.id };
                                     }
@@ -1432,7 +1505,8 @@ async fn run_event_loop(
                             if app.lora_cursor >= app.lora_available.len() {
                                 app.screen = Screen::LaunchPopup { model_id };
                             } else if let Some(path) = app.lora_available.get(app.lora_cursor) {
-                                if let Some(pos) = app.lora_selected.iter().position(|p| p == path) {
+                                if let Some(pos) = app.lora_selected.iter().position(|p| p == path)
+                                {
                                     app.lora_selected.remove(pos);
                                 } else {
                                     app.lora_selected.push(path.clone());
@@ -1449,7 +1523,8 @@ async fn run_event_loop(
                                         app.tts_voice_picking = false;
                                     }
                                     KeyCode::Up => {
-                                        app.tts_voice_cursor = app.tts_voice_cursor.saturating_sub(1);
+                                        app.tts_voice_cursor =
+                                            app.tts_voice_cursor.saturating_sub(1);
                                     }
                                     KeyCode::Down => {
                                         if app.tts_voice_cursor + 1 < app.tts_voices.len() {
@@ -1464,7 +1539,7 @@ async fn run_event_loop(
                                             .get(app.tts_voice_idx)
                                             .cloned()
                                             .unwrap_or_else(|| "random".into());
-                                        app.tts_status = format!("Selected voice: {}", vname);
+                                        app.tts_status = format!("Selected voice: {vname}");
                                     }
                                     _ => {}
                                 }
@@ -1489,9 +1564,17 @@ async fn run_event_loop(
                                                 };
                                             }
                                         }
-                                        2 => app.tts_temp_tenths = app.tts_temp_tenths.saturating_sub(1).max(1),
-                                        3 => app.tts_top_p_pct = app.tts_top_p_pct.saturating_sub(1).max(10),
-                                        4 => app.tts_top_k_idx = app.tts_top_k_idx.saturating_sub(1),
+                                        2 => {
+                                            app.tts_temp_tenths =
+                                                app.tts_temp_tenths.saturating_sub(1).max(1);
+                                        }
+                                        3 => {
+                                            app.tts_top_p_pct =
+                                                app.tts_top_p_pct.saturating_sub(1).max(10);
+                                        }
+                                        4 => {
+                                            app.tts_top_k_idx = app.tts_top_k_idx.saturating_sub(1);
+                                        }
                                         5 => app.tts_ras_idx = app.tts_ras_idx.saturating_sub(1),
                                         6 => {
                                             app.tts_scene_idx = if app.tts_scene_idx == 0 {
@@ -1506,14 +1589,26 @@ async fn run_event_loop(
                                     KeyCode::Right if app.tts_row > 0 => match app.tts_row {
                                         1 => {
                                             if !app.tts_voices.is_empty() {
-                                                app.tts_voice_idx = (app.tts_voice_idx + 1) % app.tts_voices.len();
+                                                app.tts_voice_idx =
+                                                    (app.tts_voice_idx + 1) % app.tts_voices.len();
                                             }
                                         }
-                                        2 => app.tts_temp_tenths = (app.tts_temp_tenths + 1).min(15),
+                                        2 => {
+                                            app.tts_temp_tenths = (app.tts_temp_tenths + 1).min(15);
+                                        }
                                         3 => app.tts_top_p_pct = (app.tts_top_p_pct + 1).min(100),
-                                        4 => app.tts_top_k_idx = (app.tts_top_k_idx + 1).min(TTS_TOPK_STOPS.len() - 1),
-                                        5 => app.tts_ras_idx = (app.tts_ras_idx + 1).min(TTS_RAS_STOPS.len() - 1),
-                                        6 => app.tts_scene_idx = (app.tts_scene_idx + 1) % TTS_SCENES.len(),
+                                        4 => {
+                                            app.tts_top_k_idx = (app.tts_top_k_idx + 1)
+                                                .min(TTS_TOPK_STOPS.len() - 1);
+                                        }
+                                        5 => {
+                                            app.tts_ras_idx =
+                                                (app.tts_ras_idx + 1).min(TTS_RAS_STOPS.len() - 1);
+                                        }
+                                        6 => {
+                                            app.tts_scene_idx =
+                                                (app.tts_scene_idx + 1) % TTS_SCENES.len();
+                                        }
                                         7 => app.tts_stream = !app.tts_stream,
                                         _ => {}
                                     },
@@ -1523,10 +1618,15 @@ async fn run_event_loop(
                                         }
                                         1 => {
                                             app.tts_voices = discover_tts_voices();
-                                            app.tts_voice_cursor = app.tts_voice_idx.min(app.tts_voices.len().saturating_sub(1));
+                                            app.tts_voice_cursor = app
+                                                .tts_voice_idx
+                                                .min(app.tts_voices.len().saturating_sub(1));
                                             app.tts_voice_picking = true;
                                         }
-                                        6 => app.tts_scene_idx = (app.tts_scene_idx + 1) % TTS_SCENES.len(),
+                                        6 => {
+                                            app.tts_scene_idx =
+                                                (app.tts_scene_idx + 1) % TTS_SCENES.len();
+                                        }
                                         7 => app.tts_stream = !app.tts_stream,
                                         _ => {}
                                     },
@@ -1575,7 +1675,8 @@ async fn run_event_loop(
                                 KeyCode::Char('x') => {
                                     let cat = app.state.config.read().engine.category();
                                     app.state.supervisor.stop_category(cat).await;
-                                    app.status_banner = format!("Stopped {} inference engine", cat.as_str());
+                                    app.status_banner =
+                                        format!("Stopped {} inference engine", cat.as_str());
                                 }
                                 KeyCode::Char('c') => {
                                     if let Some(m) = app
@@ -1597,13 +1698,13 @@ async fn run_event_loop(
                                     {
                                         let cfg = app.state.config.read().clone();
                                         let model_engine = m.config.engine.unwrap_or(cfg.engine);
-                                        if !model_engine.is_llm() {
-                                            app.launch_model(m.config).await;
-                                        } else {
+                                        if model_engine.is_llm() {
                                             app.lora_available = discover_lora_adapters(&cfg);
-                                            app.lora_selected = m.config.lora_adapters.clone();
+                                            app.lora_selected.clone_from(&m.config.lora_adapters);
                                             app.launch_focus = 2; // Highlight green Run button by default
                                             app.screen = Screen::LaunchPopup { model_id: m.id };
+                                        } else {
+                                            app.launch_model(m.config).await;
                                         }
                                     }
                                 }
@@ -1628,7 +1729,7 @@ async fn run_event_loop(
                             KeyCode::Down => {
                                 app.dl_family_idx = (app.dl_family_idx + 1).min(max_idx);
                             }
-                            KeyCode::Char('u') | KeyCode::Char(' ') if has_unc => {
+                            KeyCode::Char('u' | ' ') if has_unc => {
                                 app.dl_uncensored = !app.dl_uncensored;
                             }
                             KeyCode::Char('c') => {
@@ -1670,15 +1771,17 @@ async fn run_event_loop(
                                 .dl_catalog
                                 .iter()
                                 .find(|f| f.id == family_id)
-                                .map(|f| f.variant(app.dl_uncensored).quants.len())
-                                .unwrap_or(0);
+                                .map_or(0, |f| f.variant(app.dl_uncensored).quants.len());
                             if len > 0 {
                                 let i = app.dl_quant_state.selected().unwrap_or(0);
                                 app.dl_quant_state.select(Some((i + 1).min(len - 1)));
                             }
                         }
                         KeyCode::Left => {
-                            let stops: Vec<u32> = vec![4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
+                            let stops: Vec<u32> = vec![
+                                4096, 8192, 16384, 32768, 65536, 131_072, 262_144, 524_288,
+                                1_048_576,
+                            ];
                             if let Some(pos) = stops.iter().rposition(|&s| s < app.dl_ctx_size) {
                                 app.dl_ctx_size = stops[pos];
                             }
@@ -1688,10 +1791,14 @@ async fn run_event_loop(
                                 .dl_catalog
                                 .iter()
                                 .find(|f| f.id == family_id)
-                                .map(|f| f.native_context)
-                                .unwrap_or(1_048_576);
-                            let stops: Vec<u32> = vec![4096, 8192, 16384, 32768, 65536, 131072, 262144, 524288, 1048576];
-                            if let Some(&next) = stops.iter().find(|&&s| s > app.dl_ctx_size && s <= max_ctx) {
+                                .map_or(1_048_576, |f| f.native_context);
+                            let stops: Vec<u32> = vec![
+                                4096, 8192, 16384, 32768, 65536, 131_072, 262_144, 524_288,
+                                1_048_576,
+                            ];
+                            if let Some(&next) =
+                                stops.iter().find(|&&s| s > app.dl_ctx_size && s <= max_ctx)
+                            {
                                 app.dl_ctx_size = next;
                             }
                         }
@@ -1710,7 +1817,8 @@ async fn run_event_loop(
                             }
                         }
                         KeyCode::Char('r') => {
-                            app.status_banner = format!("Refreshing {} from Hugging Face...", family_id);
+                            app.status_banner =
+                                format!("Refreshing {family_id} from Hugging Face...");
                             match app
                                 .state
                                 .downloads
@@ -1720,11 +1828,15 @@ async fn run_event_loop(
                                 Ok(cnt) => {
                                     let cfg = app.state.config.read().clone();
                                     app.dl_catalog = app.state.downloads.catalog();
-                                    app.dl_installed = crate::catalog::installed_map_for_catalog(&cfg, &app.dl_catalog);
-                                    app.status_banner = format!("Refreshed {} ({} quants).", family_id, cnt);
+                                    app.dl_installed = crate::catalog::installed_map_for_catalog(
+                                        &cfg,
+                                        &app.dl_catalog,
+                                    );
+                                    app.status_banner =
+                                        format!("Refreshed {family_id} ({cnt} quants).");
                                 }
                                 Err(e) => {
-                                    app.status_banner = format!("HF refresh error: {}", e);
+                                    app.status_banner = format!("HF refresh error: {e}");
                                 }
                             }
                         }
@@ -1749,9 +1861,14 @@ async fn run_event_loop(
                                         .map(|q| (q.quant_id.clone(), q.model_id.clone()))
                                 });
                             if let Some((qid, mid)) = qid_opt {
-                                let ikey = format!("{}::{}", family_id, qid);
-                                if *app.dl_installed.get(&ikey).or_else(|| app.dl_installed.get(&mid)).unwrap_or(&false) {
-                                    app.status_banner = format!("{} is already installed!", mid);
+                                let ikey = format!("{family_id}::{qid}");
+                                if *app
+                                    .dl_installed
+                                    .get(&ikey)
+                                    .or_else(|| app.dl_installed.get(&mid))
+                                    .unwrap_or(&false)
+                                {
+                                    app.status_banner = format!("{mid} is already installed!");
                                 } else {
                                     let cfg = app.state.config.read().clone();
                                     let state_ref = app.state.clone();
@@ -1764,9 +1881,11 @@ async fn run_event_loop(
                                         app.dl_kv_cache,
                                         app.dl_kv_offload_ram,
                                         move |saved| {
-                                            let mut c = state_ref.config.write();
-                                            c.models.insert(saved.id.clone(), saved.clone());
-                                            let _ = c.save();
+                                            {
+                                                let mut c = state_ref.config.write();
+                                                c.models.insert(saved.id.clone(), saved.clone());
+                                                let _unused = c.save();
+                                            }
                                             state_ref.supervisor.push_log(format!(
                                                 "[cobalt-server] Downloaded {} (ngram_storage={}, loras={})",
                                                 saved.id,
@@ -1776,10 +1895,10 @@ async fn run_event_loop(
                                         },
                                     ) {
                                         Ok(()) => {
-                                            app.status_banner = format!("Downloading {}...", mid);
+                                            app.status_banner = format!("Downloading {mid}...");
                                         }
                                         Err(e) => {
-                                            app.status_banner = format!("Download error: {}", e);
+                                            app.status_banner = format!("Download error: {e}");
                                         }
                                     }
                                 }
@@ -1794,7 +1913,11 @@ async fn run_event_loop(
     Ok(())
 }
 
-fn render(frame: &mut Frame, app: &mut TuiApp) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "Top-level TUI frame layout and screen dispatcher"
+)]
+fn render(frame: &mut Frame<'_>, app: &mut TuiApp) {
     let area = frame.area();
     frame.render_widget(
         Block::default().style(Style::default().bg(COLOR_BG).fg(COLOR_TEXT)),
@@ -1863,8 +1986,7 @@ fn render(frame: &mut Frame, app: &mut TuiApp) {
     let mini_step = if backend_running {
         let ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis())
-            .unwrap_or(0);
+            .map_or(0, |d| d.as_millis());
         ((ms / 150) % 3) as usize
     } else {
         0
@@ -1872,7 +1994,7 @@ fn render(frame: &mut Frame, app: &mut TuiApp) {
     let mini_grid = build_mini_svg_grid(mini_step);
     let state_span = if backend_running {
         Span::styled(
-            format!("RUNNING ({}/3)", running_count),
+            format!("RUNNING ({running_count}/3)"),
             Style::default()
                 .fg(COLOR_SUCCESS)
                 .add_modifier(Modifier::BOLD),
@@ -1921,7 +2043,7 @@ fn render(frame: &mut Frame, app: &mut TuiApp) {
     }
 }
 
-fn render_header(frame: &mut Frame, area: Rect, app: &TuiApp) {
+fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let cfg = app.state.config.read().clone();
     let active_slots: Vec<String> = EngineCategory::all()
         .into_iter()
@@ -1951,7 +2073,7 @@ fn render_header(frame: &mut Frame, area: Rect, app: &TuiApp) {
     // Keep header logo still; the bottom-left mini logo rotates when an AI is running
     let grid = build_svg_grid(0);
 
-    let mut lines: Vec<Line> = (0..5)
+    let mut lines: Vec<Line<'_>> = (0..5)
         .map(|row| {
             let mut spans = svg_row_spans(&grid, row);
             spans.push(Span::raw("  "));
@@ -1960,23 +2082,12 @@ fn render_header(frame: &mut Frame, area: Rect, app: &TuiApp) {
         })
         .collect();
 
-    let status_line = if !active_slots.is_empty() {
+    let status_line = if active_slots.is_empty() {
         Line::from(vec![
-            Span::styled("Cobalt 0.1 • Server  •  ", Style::default().fg(COLOR_TEXT_MUTED)),
             Span::styled(
-                format!("ONLINE ({}/3)", active_slots.len()),
-                Style::default()
-                    .fg(COLOR_SUCCESS)
-                    .add_modifier(Modifier::BOLD),
+                "Cobalt 0.1 • Server  •  ",
+                Style::default().fg(COLOR_TEXT_MUTED),
             ),
-            Span::styled(
-                format!("  {}  |  View: {}", active_slots.join("  |  "), cfg.engine.display_name()),
-                Style::default().fg(COLOR_TEXT),
-            ),
-        ])
-    } else {
-        Line::from(vec![
-            Span::styled("Cobalt 0.1 • Server  •  ", Style::default().fg(COLOR_TEXT_MUTED)),
             Span::styled(
                 "IDLE",
                 Style::default()
@@ -1999,6 +2110,27 @@ fn render_header(frame: &mut Frame, area: Rect, app: &TuiApp) {
                 Style::default().fg(COLOR_TEXT_MUTED),
             ),
         ])
+    } else {
+        Line::from(vec![
+            Span::styled(
+                "Cobalt 0.1 • Server  •  ",
+                Style::default().fg(COLOR_TEXT_MUTED),
+            ),
+            Span::styled(
+                format!("ONLINE ({}/3)", active_slots.len()),
+                Style::default()
+                    .fg(COLOR_SUCCESS)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(
+                    "  {}  |  View: {}",
+                    active_slots.join("  |  "),
+                    cfg.engine.display_name()
+                ),
+                Style::default().fg(COLOR_TEXT),
+            ),
+        ])
     };
     lines.push(status_line);
 
@@ -2013,7 +2145,11 @@ fn render_header(frame: &mut Frame, area: Rect, app: &TuiApp) {
     frame.render_widget(p, area);
 }
 
-fn render_setup_engine(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive ratatui engine-selection screen renderer"
+)]
+fn render_setup_engine(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let block = Block::default()
         .title(Span::styled(
             " Step 1 / 2 — Select Inference Engine ",
@@ -2056,7 +2192,7 @@ fn render_setup_engine(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
         .unwrap_or(42);
 
     let selected_engine_idx = app.engine_list_state.selected();
-    let mut items: Vec<ListItem> = Vec::new();
+    let mut items: Vec<ListItem<'_>> = Vec::new();
     let mut display_selected: Option<usize> = None;
     let mut last_cat: Option<EngineCategory> = None;
 
@@ -2080,9 +2216,7 @@ fn render_setup_engine(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
             };
             items.push(ListItem::new(Line::from(Span::styled(
                 title,
-                Style::default()
-                    .fg(cat_color)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(cat_color).add_modifier(Modifier::BOLD),
             ))));
             last_cat = Some(cat);
         }
@@ -2099,15 +2233,17 @@ fn render_setup_engine(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
         } else {
             Span::styled("[not found] ", Style::default().fg(COLOR_TEXT_MUTED))
         };
-        let padded_name = format!("{:<width$}", e.kind.display_name(), width = max_name_len + 2);
+        let padded_name = format!(
+            "{:<width$}",
+            e.kind.display_name(),
+            width = max_name_len + 2
+        );
         items.push(ListItem::new(Line::from(vec![
             Span::raw("  "),
             badge,
             Span::styled(
                 padded_name,
-                Style::default()
-                    .fg(COLOR_TEXT)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(COLOR_TEXT).add_modifier(Modifier::BOLD),
             ),
             Span::styled(
                 format!("— {}", e.detail),
@@ -2118,13 +2254,11 @@ fn render_setup_engine(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
 
     let mut render_state = ListState::default();
     render_state.select(display_selected);
-    let list = List::new(items)
-        .highlight_symbol("▶ ")
-        .highlight_style(
-            Style::default()
-                .fg(COLOR_PRIMARY)
-                .add_modifier(Modifier::BOLD),
-        );
+    let list = List::new(items).highlight_symbol("▶ ").highlight_style(
+        Style::default()
+            .fg(COLOR_PRIMARY)
+            .add_modifier(Modifier::BOLD),
+    );
     frame.render_stateful_widget(list, chunks[1], &mut render_state);
 
     let hints = Paragraph::new(
@@ -2134,7 +2268,7 @@ fn render_setup_engine(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
     frame.render_widget(hints, chunks[2]);
 }
 
-fn render_first_time_hw_scan(frame: &mut Frame, area: Rect, app: &TuiApp) {
+fn render_first_time_hw_scan(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let block = Block::default()
         .title(Span::styled(
             " First-Time Setup — Hardware Scan (SQLite) ",
@@ -2217,7 +2351,11 @@ fn render_first_time_hw_scan(frame: &mut Frame, area: Rect, app: &TuiApp) {
         Line::from(vec![
             Span::styled("System RAM:     ", Style::default().fg(COLOR_TEXT_MUTED)),
             Span::styled(
-                format!("{:.1} GiB ({} MiB)", hw.ram_total_mib as f64 / 1024.0, hw.ram_total_mib),
+                format!(
+                    "{:.1} GiB ({} MiB)",
+                    u64_to_f64_display(hw.ram_total_mib) / 1024.0,
+                    hw.ram_total_mib
+                ),
                 Style::default().fg(COLOR_TEXT),
             ),
         ]),
@@ -2238,7 +2376,7 @@ fn render_first_time_hw_scan(frame: &mut Frame, area: Rect, app: &TuiApp) {
 }
 
 fn split_setup_catalog(
-    tier: &crate::hwdb::HardwareTier,
+    tier: crate::hwdb::HardwareTier,
     category: EngineCategory,
     detected: &[DetectedEngine],
 ) -> (
@@ -2257,7 +2395,11 @@ fn split_setup_catalog(
     (installed, not_installed)
 }
 
-fn render_setup_engine_category(frame: &mut Frame, area: Rect, app: &TuiApp) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive ratatui engine-category setup screen renderer"
+)]
+fn render_setup_engine_category(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let block = Block::default()
         .title(Span::styled(
             " Setup Inference Engines — Pick Category & Install ",
@@ -2277,7 +2419,10 @@ fn render_setup_engine_category(frame: &mut Frame, area: Rect, app: &TuiApp) {
         (EngineCategory::Tts, "TTS (:8082)"),
         (EngineCategory::Image, "Image Generation (:8083)"),
     ];
-    let mut tab_spans = vec![Span::styled("Category:  ", Style::default().fg(COLOR_TEXT_MUTED))];
+    let mut tab_spans = vec![Span::styled(
+        "Category:  ",
+        Style::default().fg(COLOR_TEXT_MUTED),
+    )];
     for (idx, (_c, lbl)) in cats.iter().enumerate() {
         let sel = idx == app.setup_cat_idx;
         let style = if sel {
@@ -2288,15 +2433,14 @@ fn render_setup_engine_category(frame: &mut Frame, area: Rect, app: &TuiApp) {
         } else {
             Style::default().fg(COLOR_TEXT_MUTED)
         };
-        tab_spans.push(Span::styled(format!(" [ {} ] ", lbl), style));
+        tab_spans.push(Span::styled(format!(" [ {lbl} ] "), style));
         tab_spans.push(Span::raw("  "));
     }
 
     let cur_cat = cats[app.setup_cat_idx].0;
     let cfg = app.state.config.read().clone();
     let detected = detect_engines(&cfg);
-    let (installed_list, not_installed_list) =
-        split_setup_catalog(&app.hw.tier, cur_cat, &detected);
+    let (installed_list, not_installed_list) = split_setup_catalog(app.hw.tier, cur_cat, &detected);
 
     let mut lines = vec![
         Line::from(tab_spans),
@@ -2442,19 +2586,22 @@ fn render_setup_engine_category(frame: &mut Frame, area: Rect, app: &TuiApp) {
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
-fn render_setup_engine_uninstall_modal(frame: &mut Frame, area: Rect, app: &TuiApp) {
+fn render_setup_engine_uninstall_modal(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let total_gb: f64 = app
         .uninstall_engines
         .iter()
-        .map(|e| e.size_bytes as f64)
+        .map(|e| u64_to_f64_display(e.size_bytes))
         .sum::<f64>()
         / 1_073_741_824.0;
-    let popup_h = (app.uninstall_engines.len() as u16 + 8).clamp(11, 24);
+    let popup_h = u16::try_from(app.uninstall_engines.len())
+        .unwrap_or(u16::MAX)
+        .saturating_add(8)
+        .clamp(11, 24);
     let popup = centered_rect(82, popup_h, area);
     frame.render_widget(Clear, popup);
     let block = Block::default()
         .title(Span::styled(
-            format!(" Uninstall Engine — Total: {:.2} GB ", total_gb),
+            format!(" Uninstall Engine — Total: {total_gb:.2} GB "),
             Style::default()
                 .fg(COLOR_DANGER)
                 .add_modifier(Modifier::BOLD),
@@ -2480,11 +2627,11 @@ fn render_setup_engine_uninstall_modal(frame: &mut Frame, area: Rect, app: &TuiA
     } else {
         for (i, info) in app.uninstall_engines.iter().enumerate() {
             let is_cur = i == app.uninstall_idx;
-            let gb = (info.size_bytes as f64) / 1_073_741_824.0;
+            let gb = u64_to_f64_display(info.size_bytes) / 1_073_741_824.0;
             let size_lbl = if info.paths.is_empty() {
                 "  external ".to_string()
             } else {
-                format!("{:6.2} GB  ", gb)
+                format!("{gb:6.2} GB  ")
             };
             let cat_color = match info.category_key.as_str() {
                 "llm" => COLOR_PRIMARY,
@@ -2526,13 +2673,13 @@ fn render_setup_engine_uninstall_modal(frame: &mut Frame, area: Rect, app: &TuiA
 }
 
 fn render_setup_engine_uninstall_confirm_modal(
-    frame: &mut Frame,
+    frame: &mut Frame<'_>,
     area: Rect,
     app: &TuiApp,
     engine: EngineKind,
     size_bytes: u64,
 ) {
-    let gb = (size_bytes as f64) / 1_073_741_824.0;
+    let gb = u64_to_f64_display(size_bytes) / 1_073_741_824.0;
     let popup = centered_rect(64, 10, area);
     frame.render_widget(Clear, popup);
     let block = Block::default()
@@ -2556,13 +2703,13 @@ fn render_setup_engine_uninstall_confirm_modal(
     } else {
         Style::default().fg(COLOR_TEXT_MUTED)
     };
-    let no_style = if !app.uninstall_confirm_yes {
+    let no_style = if app.uninstall_confirm_yes {
+        Style::default().fg(COLOR_TEXT_MUTED)
+    } else {
         Style::default()
             .fg(Color::Black)
             .bg(COLOR_PRIMARY)
             .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(COLOR_TEXT_MUTED)
     };
     let lines = vec![
         Line::from(vec![
@@ -2573,7 +2720,7 @@ fn render_setup_engine_uninstall_confirm_modal(
                     .fg(COLOR_DANGER)
                     .add_modifier(Modifier::BOLD),
             ),
-            Span::raw(format!(" ({:.2} GB)?", gb)),
+            Span::raw(format!(" ({gb:.2} GB)?")),
         ]),
         Line::from(Span::styled(
             "Your downloaded models will NOT be deleted.",
@@ -2591,7 +2738,7 @@ fn render_setup_engine_uninstall_confirm_modal(
 }
 
 fn render_setup_engine_install_modal(
-    frame: &mut Frame,
+    frame: &mut Frame<'_>,
     area: Rect,
     app: &TuiApp,
     engine: EngineKind,
@@ -2620,13 +2767,13 @@ fn render_setup_engine_install_modal(
     } else {
         Style::default().fg(COLOR_TEXT_MUTED)
     };
-    let no_style = if !app.install_confirm_yes {
+    let no_style = if app.install_confirm_yes {
+        Style::default().fg(COLOR_TEXT_MUTED)
+    } else {
         Style::default()
             .fg(Color::Black)
             .bg(COLOR_DANGER)
             .add_modifier(Modifier::BOLD)
-    } else {
-        Style::default().fg(COLOR_TEXT_MUTED)
     };
 
     let lines = vec![
@@ -2642,9 +2789,12 @@ fn render_setup_engine_install_modal(
         ]),
         Line::from(""),
         Line::from(vec![
-            Span::styled("Estimated installed size: ", Style::default().fg(COLOR_TEXT_MUTED)),
             Span::styled(
-                format!("~{:.1} GB", size_gb),
+                "Estimated installed size: ",
+                Style::default().fg(COLOR_TEXT_MUTED),
+            ),
+            Span::styled(
+                format!("~{size_gb:.1} GB"),
                 Style::default()
                     .fg(COLOR_WARNING)
                     .add_modifier(Modifier::BOLD),
@@ -2667,7 +2817,7 @@ fn render_setup_engine_install_modal(
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
-fn render_setup_models_dir(frame: &mut Frame, area: Rect, app: &TuiApp) {
+fn render_setup_models_dir(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let block = Block::default()
         .title(Span::styled(
             " Step 2 / 2 — Models Folder Location ",
@@ -2691,9 +2841,7 @@ fn render_setup_models_dir(frame: &mut Frame, area: Rect, app: &TuiApp) {
                     app.selected_engine.display_name(),
                     app.selected_engine.category().badge()
                 ),
-                Style::default()
-                    .fg(COLOR_TEXT)
-                    .add_modifier(Modifier::BOLD),
+                Style::default().fg(COLOR_TEXT).add_modifier(Modifier::BOLD),
             ),
         ]),
         Line::from(""),
@@ -2726,12 +2874,16 @@ fn render_setup_models_dir(frame: &mut Frame, area: Rect, app: &TuiApp) {
     frame.render_widget(p, inner);
 }
 
-fn render_select_context_modal(frame: &mut Frame, area: Rect, app: &TuiApp, model_id: &str) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive ratatui context-window and memory modal renderer"
+)]
+fn render_select_context_modal(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, model_id: &str) {
     let popup = centered_rect(78, 21, area);
     frame.render_widget(Clear, popup);
     let block = Block::default()
         .title(Span::styled(
-            format!(" Context Window & Memory — {} ", model_id),
+            format!(" Context Window & Memory — {model_id} "),
             Style::default()
                 .fg(COLOR_PRIMARY)
                 .add_modifier(Modifier::BOLD),
@@ -2756,14 +2908,24 @@ fn render_select_context_modal(frame: &mut Frame, area: Rect, app: &TuiApp, mode
     let kv_focused = app.context_modal_focus == 0;
     let ctx_focused = app.context_modal_focus == 1;
 
-    let mut kv_spans: Vec<Span<'static>> = vec![
-        Span::styled(
-            if kv_focused { "▶ KV Cache:       " } else { "  KV Cache:       " },
-            Style::default()
-                .fg(if kv_focused { COLOR_PRIMARY } else { COLOR_TEXT_MUTED })
-                .add_modifier(if kv_focused { Modifier::BOLD } else { Modifier::empty() }),
-        ),
-    ];
+    let mut kv_spans: Vec<Span<'static>> = vec![Span::styled(
+        if kv_focused {
+            "▶ KV Cache:       "
+        } else {
+            "  KV Cache:       "
+        },
+        Style::default()
+            .fg(if kv_focused {
+                COLOR_PRIMARY
+            } else {
+                COLOR_TEXT_MUTED
+            })
+            .add_modifier(if kv_focused {
+                Modifier::BOLD
+            } else {
+                Modifier::empty()
+            }),
+    )];
     for &opt in KvCacheType::all() {
         let selected = opt == app.setup_kv_cache;
         let style = if selected && kv_focused {
@@ -2787,10 +2949,22 @@ fn render_select_context_modal(frame: &mut Frame, area: Rect, app: &TuiApp, mode
         Line::from(""),
         Line::from(vec![
             Span::styled(
-                if ctx_focused { "▶ Context Window: " } else { "  Context Window: " },
+                if ctx_focused {
+                    "▶ Context Window: "
+                } else {
+                    "  Context Window: "
+                },
                 Style::default()
-                    .fg(if ctx_focused { COLOR_PRIMARY } else { COLOR_TEXT_MUTED })
-                    .add_modifier(if ctx_focused { Modifier::BOLD } else { Modifier::empty() }),
+                    .fg(if ctx_focused {
+                        COLOR_PRIMARY
+                    } else {
+                        COLOR_TEXT_MUTED
+                    })
+                    .add_modifier(if ctx_focused {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
             ),
             Span::styled(
                 format_tokens(ctx_size),
@@ -2826,7 +3000,10 @@ fn render_select_context_modal(frame: &mut Frame, area: Rect, app: &TuiApp, mode
         )),
         Line::from(""),
         Line::from(vec![
-            Span::styled("Additional VRAM for Context: ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled(
+                "Additional VRAM for Context: ",
+                Style::default().fg(COLOR_TEXT_MUTED),
+            ),
             Span::styled(
                 format!("+{}", format_mib_gib(est.kv_mib)),
                 Style::default()
@@ -2839,7 +3016,10 @@ fn render_select_context_modal(frame: &mut Frame, area: Rect, app: &TuiApp, mode
             ),
         ]),
         Line::from(vec![
-            Span::styled("Estimated GPU VRAM Usage:    ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled(
+                "Estimated GPU VRAM Usage:    ",
+                Style::default().fg(COLOR_TEXT_MUTED),
+            ),
             Span::styled(
                 format!(
                     "{} / {} total ({} usable)",
@@ -2873,7 +3053,10 @@ fn render_select_context_modal(frame: &mut Frame, area: Rect, app: &TuiApp, mode
         ]));
     } else {
         lines.push(Line::from(vec![
-            Span::styled("Memory Mode:                 ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled(
+                "Memory Mode:                 ",
+                Style::default().fg(COLOR_TEXT_MUTED),
+            ),
             Span::styled(
                 "Full GPU VRAM (no RAM offloading needed)",
                 Style::default().fg(COLOR_SUCCESS),
@@ -2896,7 +3079,11 @@ fn render_select_context_modal(frame: &mut Frame, area: Rect, app: &TuiApp, mode
     frame.render_widget(p, inner);
 }
 
-fn render_dashboard(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive ratatui main dashboard screen renderer"
+)]
+fn render_dashboard(frame: &mut Frame<'_>, area: Rect, app: &mut TuiApp) {
     let cols = Layout::default()
         .direction(Direction::Horizontal)
         .constraints([Constraint::Percentage(48), Constraint::Percentage(52)])
@@ -2905,8 +3092,12 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
     // Left: models list
     let view_cat = app.state.config.read().engine.category();
     let slot_st = app.state.supervisor.state_for(view_cat);
-    let active_id = if slot_st.running { slot_st.model_id } else { None };
-    let items: Vec<ListItem> = if app.models.is_empty() {
+    let active_id = if slot_st.running {
+        slot_st.model_id
+    } else {
+        None
+    };
+    let items: Vec<ListItem<'_>> = if app.models.is_empty() {
         vec![ListItem::new(Line::from(Span::styled(
             "No models found. Drop .gguf files or ngram folders into your models directory.",
             Style::default().fg(COLOR_TEXT_MUTED),
@@ -2954,7 +3145,10 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
     };
 
     let dl_prog = app.state.downloads.progress();
-    let dl_footer_h = if dl_prog.as_ref().is_some_and(|d| d.active || d.status == "done") {
+    let dl_footer_h = if dl_prog
+        .as_ref()
+        .is_some_and(|d| d.active || d.status == "done")
+    {
         5
     } else {
         3
@@ -2995,10 +3189,14 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
         let gauge = Gauge::default()
             .gauge_style(
                 Style::default()
-                    .fg(if dp.status == "done" { COLOR_SUCCESS } else { COLOR_PRIMARY })
+                    .fg(if dp.status == "done" {
+                        COLOR_SUCCESS
+                    } else {
+                        COLOR_PRIMARY
+                    })
                     .bg(COLOR_BG),
             )
-            .percent(pct.round() as u16)
+            .percent(pct_to_u16(pct))
             .label(lbl);
         frame.render_widget(gauge, fchunks[0]);
         let dl_btn = Paragraph::new(Line::from(Span::styled(
@@ -3053,7 +3251,10 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
     let mut metric_lines = vec![Line::from(vec![
         Span::styled("RAM: ", Style::default().fg(COLOR_TEXT_MUTED)),
         Span::styled(
-            format!("{} / {} MiB", app.metrics.ram_used_mib, app.metrics.ram_total_mib),
+            format!(
+                "{} / {} MiB",
+                app.metrics.ram_used_mib, app.metrics.ram_total_mib
+            ),
             Style::default().fg(COLOR_TEXT),
         ),
     ])];
@@ -3103,7 +3304,7 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
     }
 
     let logs = app.state.supervisor.recent_logs(24);
-    let log_lines: Vec<Line> = logs
+    let log_lines: Vec<Line<'_>> = logs
         .into_iter()
         .map(|l| Line::from(Span::styled(l, Style::default().fg(COLOR_TEXT_MUTED))))
         .collect();
@@ -3122,9 +3323,17 @@ fn render_dashboard(frame: &mut Frame, area: Rect, app: &mut TuiApp) {
     frame.render_widget(logs_widget, if show_tts { right[2] } else { right[1] });
 }
 
-fn render_tts_studio_box(frame: &mut Frame, area: Rect, app: &TuiApp) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive ratatui TTS Studio controls panel renderer"
+)]
+fn render_tts_studio_box(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let focused = app.tts_panel_focused;
-    let border_color = if focused { COLOR_PRIMARY } else { Color::Magenta };
+    let border_color = if focused {
+        COLOR_PRIMARY
+    } else {
+        Color::Magenta
+    };
     let title = if focused {
         " TTS Studio Controls (:8082) [ACTIVE — Esc/Tab back] "
     } else {
@@ -3134,16 +3343,14 @@ fn render_tts_studio_box(frame: &mut Frame, area: Rect, app: &TuiApp) {
     let voice_name = app
         .tts_voices
         .get(app.tts_voice_idx)
-        .map(|s| s.as_str())
-        .unwrap_or("random");
-    let temp_str = format!("{:.1}", (app.tts_temp_tenths as f64) / 10.0);
-    let top_p_str = format!("{:.2}", (app.tts_top_p_pct as f64) / 100.0);
+        .map_or("random", String::as_str);
+    let temp_str = format!("{:.1}", f64::from(app.tts_temp_tenths) / 10.0);
+    let top_p_str = format!("{:.2}", f64::from(app.tts_top_p_pct) / 100.0);
     let top_k = TTS_TOPK_STOPS.get(app.tts_top_k_idx).copied().unwrap_or(50);
     let ras = TTS_RAS_STOPS.get(app.tts_ras_idx).copied().unwrap_or(7);
     let scene_label = TTS_SCENES
         .get(app.tts_scene_idx)
-        .map(|(lbl, _)| *lbl)
-        .unwrap_or("Quiet room");
+        .map_or("Quiet room", |(lbl, _)| *lbl);
 
     let row_style = |idx: usize| -> Style {
         if focused && !app.tts_voice_picking && app.tts_row == idx {
@@ -3162,7 +3369,7 @@ fn render_tts_studio_box(frame: &mut Frame, area: Rect, app: &TuiApp) {
         }
     };
 
-    let mut lines: Vec<Line> = if app.tts_voice_picking {
+    let mut lines: Vec<Line<'_>> = if app.tts_voice_picking {
         let mut vlines = vec![Line::from(Span::styled(
             "Select Voice Clip (↑/↓ move · Enter select · Esc cancel):",
             Style::default()
@@ -3173,7 +3380,13 @@ fn render_tts_studio_box(frame: &mut Frame, area: Rect, app: &TuiApp) {
         let start = app
             .tts_voice_cursor
             .saturating_sub(max_vis.saturating_sub(1));
-        for (i, v) in app.tts_voices.iter().enumerate().skip(start).take(max_vis.max(1)) {
+        for (i, v) in app
+            .tts_voices
+            .iter()
+            .enumerate()
+            .skip(start)
+            .take(max_vis.max(1))
+        {
             let is_cur = i == app.tts_voice_cursor;
             let is_sel = i == app.tts_voice_idx;
             let mark = if is_sel { "●" } else { "○" };
@@ -3226,50 +3439,69 @@ fn render_tts_studio_box(frame: &mut Frame, area: Rect, app: &TuiApp) {
             Line::from(vec![
                 Span::styled(format!("{}Voice: ", prefix(1)), row_style(1)),
                 Span::styled(
-                    format!("[ {} ]", voice_name),
+                    format!("[ {voice_name} ]"),
                     Style::default()
                         .fg(Color::Magenta)
                         .add_modifier(Modifier::BOLD),
                 ),
                 Span::styled(
-                    format!("  ({} voices · ←/→ or Enter for list)", app.tts_voices.len().saturating_sub(2)),
+                    format!(
+                        "  ({} voices · ←/→ or Enter for list)",
+                        app.tts_voices.len().saturating_sub(2)
+                    ),
                     Style::default().fg(COLOR_TEXT_MUTED),
                 ),
             ]),
             Line::from(vec![
                 Span::styled(format!("{}Temp:  ", prefix(2)), row_style(2)),
-                Span::styled(format!("{:<6}", temp_str), row_style(2)),
+                Span::styled(format!("{temp_str:<6}"), row_style(2)),
                 Span::styled("  (←/→)", Style::default().fg(COLOR_TEXT_MUTED)),
             ]),
             Line::from(vec![
                 Span::styled(format!("{}Top-P: ", prefix(3)), row_style(3)),
-                Span::styled(format!("{:<6}", top_p_str), row_style(3)),
+                Span::styled(format!("{top_p_str:<6}"), row_style(3)),
                 Span::styled("  (←/→)", Style::default().fg(COLOR_TEXT_MUTED)),
             ]),
             Line::from(vec![
                 Span::styled(format!("{}Top-K: ", prefix(4)), row_style(4)),
                 Span::styled(
-                    if top_k == 0 { "Off".to_string() } else { top_k.to_string() },
+                    if top_k == 0 {
+                        "Off".to_string()
+                    } else {
+                        top_k.to_string()
+                    },
                     row_style(4),
                 ),
             ]),
             Line::from(vec![
                 Span::styled(format!("{}RAS:   ", prefix(5)), row_style(5)),
                 Span::styled(
-                    if ras == 0 { "Off".to_string() } else { format!("win={}", ras) },
+                    if ras == 0 {
+                        "Off".to_string()
+                    } else {
+                        format!("win={ras}")
+                    },
                     row_style(5),
                 ),
             ]),
             Line::from(vec![
                 Span::styled(format!("{}Scene: ", prefix(6)), row_style(6)),
-                Span::styled(format!("[ {} ]", scene_label), row_style(6)),
+                Span::styled(format!("[ {scene_label} ]"), row_style(6)),
             ]),
             Line::from(vec![
                 Span::styled(format!("{}Stream:", prefix(7)), row_style(7)),
                 Span::styled(
-                    if app.tts_stream { " [ ON ]" } else { " [ OFF ]" },
+                    if app.tts_stream {
+                        " [ ON ]"
+                    } else {
+                        " [ OFF ]"
+                    },
                     Style::default()
-                        .fg(if app.tts_stream { COLOR_SUCCESS } else { COLOR_TEXT_MUTED })
+                        .fg(if app.tts_stream {
+                            COLOR_SUCCESS
+                        } else {
+                            COLOR_TEXT_MUTED
+                        })
                         .add_modifier(Modifier::BOLD),
                 ),
             ]),
@@ -3298,12 +3530,12 @@ fn render_tts_studio_box(frame: &mut Frame, area: Rect, app: &TuiApp) {
     frame.render_widget(widget, area);
 }
 
-fn render_engram_modal(frame: &mut Frame, area: Rect, app: &mut TuiApp, model_id: &str) {
+fn render_engram_modal(frame: &mut Frame<'_>, area: Rect, app: &mut TuiApp, model_id: &str) {
     let popup = centered_rect(76, 18, area);
     frame.render_widget(Clear, popup);
     let block = Block::default()
         .title(Span::styled(
-            format!(" Ngram Model Setup — {} ", model_id),
+            format!(" Ngram Model Setup — {model_id} "),
             Style::default()
                 .fg(COLOR_ACCENT)
                 .add_modifier(Modifier::BOLD),
@@ -3337,18 +3569,21 @@ fn render_engram_modal(frame: &mut Frame, area: Rect, app: &mut TuiApp, model_id
     ]);
     frame.render_widget(question, chunks[0]);
 
-    let items: Vec<ListItem> = app
+    let items: Vec<ListItem<'_>> = app
         .engram_options
         .iter()
-        .map(|(label, _)| ListItem::new(Line::from(Span::styled(label.as_str(), Style::default().fg(COLOR_TEXT)))))
+        .map(|(label, _)| {
+            ListItem::new(Line::from(Span::styled(
+                label.as_str(),
+                Style::default().fg(COLOR_TEXT),
+            )))
+        })
         .collect();
-    let list = List::new(items)
-        .highlight_symbol("▶ ")
-        .highlight_style(
-            Style::default()
-                .fg(COLOR_PRIMARY)
-                .add_modifier(Modifier::BOLD),
-        );
+    let list = List::new(items).highlight_symbol("▶ ").highlight_style(
+        Style::default()
+            .fg(COLOR_PRIMARY)
+            .add_modifier(Modifier::BOLD),
+    );
     frame.render_stateful_widget(list, chunks[1], &mut app.engram_list_state);
 
     let hints = Paragraph::new("[↑/↓] Select   [Enter] Save Default   [Esc] Cancel")
@@ -3356,15 +3591,17 @@ fn render_engram_modal(frame: &mut Frame, area: Rect, app: &mut TuiApp, model_id
     frame.render_widget(hints, chunks[2]);
 }
 
-fn render_model_config_modal(frame: &mut Frame, area: Rect, app: &TuiApp, model_id: &str) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive ratatui model-config modal renderer"
+)]
+fn render_model_config_modal(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, model_id: &str) {
     let popup = centered_rect(76, 19, area);
     frame.render_widget(Clear, popup);
     let block = Block::default()
         .title(Span::styled(
-            format!(" /modelconfig — {} ", model_id),
-            Style::default()
-                .fg(COLOR_INFO)
-                .add_modifier(Modifier::BOLD),
+            format!(" /modelconfig — {model_id} "),
+            Style::default().fg(COLOR_INFO).add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(COLOR_INFO))
@@ -3394,12 +3631,15 @@ fn render_model_config_modal(frame: &mut Frame, area: Rect, app: &TuiApp, model_
     let slider_width = (inner.width.saturating_sub(8) as usize).clamp(24, 52);
 
     let rows = [
-        format!("Engram Table (Not the Model): {}", engram_name),
+        format!("Engram Table (Not the Model): {engram_name}"),
         format!(
             "Ngram Embedding Storage: {} (default NVMe/SSD)",
             m.config.ngram_storage.as_str().to_uppercase()
         ),
-        format!("Context Window (n_ctx): {}", format_tokens(m.config.ctx_size)),
+        format!(
+            "Context Window (n_ctx): {}",
+            format_tokens(m.config.ctx_size)
+        ),
     ];
 
     let mut lines = vec![
@@ -3420,10 +3660,18 @@ fn render_model_config_modal(frame: &mut Frame, area: Rect, app: &TuiApp, model_
         } else {
             Style::default().fg(COLOR_TEXT)
         };
-        let prefix = if idx == app.config_cursor { "▶ " } else { "  " };
-        lines.push(Line::from(Span::styled(format!("{}{}", prefix, row), style)));
+        let prefix = if idx == app.config_cursor {
+            "▶ "
+        } else {
+            "  "
+        };
+        lines.push(Line::from(Span::styled(format!("{prefix}{row}"), style)));
     }
-    lines.push(render_slider_line(stop_idx, slider_width, est.ram_offload_enabled));
+    lines.push(render_slider_line(
+        stop_idx,
+        slider_width,
+        est.ram_offload_enabled,
+    ));
     lines.push(Line::from(vec![
         Span::styled("  Additional VRAM: ", Style::default().fg(COLOR_TEXT_MUTED)),
         Span::styled(
@@ -3474,7 +3722,7 @@ fn render_model_config_modal(frame: &mut Frame, area: Rect, app: &TuiApp, model_
     frame.render_widget(Paragraph::new(lines), inner);
 }
 
-fn render_exit_confirm_modal(frame: &mut Frame, area: Rect) {
+fn render_exit_confirm_modal(frame: &mut Frame<'_>, area: Rect) {
     let popup = centered_rect(76, 7, area);
     frame.render_widget(Clear, popup);
     let block = Block::default()
@@ -3494,9 +3742,7 @@ fn render_exit_confirm_modal(frame: &mut Frame, area: Rect) {
         Line::from(""),
         Line::from(Span::styled(
             "Are you sure you want to close Cobalt Server? Ctrl + C again to Close.",
-            Style::default()
-                .fg(COLOR_TEXT)
-                .add_modifier(Modifier::BOLD),
+            Style::default().fg(COLOR_TEXT).add_modifier(Modifier::BOLD),
         )),
         Line::from(""),
         Line::from(Span::styled(
@@ -3510,7 +3756,11 @@ fn render_exit_confirm_modal(frame: &mut Frame, area: Rect) {
     frame.render_widget(p, inner);
 }
 
-fn render_launch_popup_modal(frame: &mut Frame, area: Rect, app: &TuiApp, model_id: &str) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive ratatui launch-popup modal renderer"
+)]
+fn render_launch_popup_modal(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, model_id: &str) {
     let popup = centered_rect(68, 12, area);
     frame.render_widget(Clear, popup);
 
@@ -3645,11 +3895,11 @@ fn render_launch_popup_modal(frame: &mut Frame, area: Rect, app: &TuiApp, model_
     frame.render_widget(p, inner);
 }
 
-fn render_lora_picker(frame: &mut Frame, area: Rect, app: &TuiApp, model_id: &str) {
+fn render_lora_picker(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, model_id: &str) {
     let lora_dir = default_lora_adapters_dir();
     let block = Block::default()
         .title(Span::styled(
-            format!(" LoRA Adapters for {} ", model_id),
+            format!(" LoRA Adapters for {model_id} "),
             Style::default()
                 .fg(COBALT_WORD_COLOR)
                 .add_modifier(Modifier::BOLD),
@@ -3660,7 +3910,7 @@ fn render_lora_picker(frame: &mut Frame, area: Rect, app: &TuiApp, model_id: &st
     let inner = block.inner(area);
     frame.render_widget(block, area);
 
-    let mut lines: Vec<Line> = vec![
+    let mut lines: Vec<Line<'_>> = vec![
         Line::from(vec![
             Span::styled(" Folder: ", Style::default().fg(COLOR_TEXT_MUTED)),
             Span::styled(
@@ -3753,33 +4003,40 @@ fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
 fn tui_cog_frame() -> usize {
     let ms = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_millis())
-        .unwrap_or(0);
+        .map_or(0, |d| d.as_millis());
     ((ms / 160) % 4) as usize
 }
 
 fn tui_cog_char(spinning: bool) -> &'static str {
+    const FRAMES: [&str; 4] = ["⚙", "✳", "⚙", "✴"];
     if !spinning {
         return "⚙";
     }
-    const FRAMES: [&str; 4] = ["⚙", "✳", "⚙", "✴"];
     FRAMES[tui_cog_frame()]
 }
 
 fn tui_cog_art(spinning: bool) -> [&'static str; 3] {
-    if !spinning {
-        return [" ╲│╱ ", "─(●)─", " ╱│╲ "];
-    }
     const ART: [[&str; 3]; 4] = [
         ["  ┃  ", "━(●)━", "  ┃  "],
         [" ╲ ╱ ", " (●) ", " ╱ ╲ "],
         [" ╲│╱ ", "─(●)─", " ╱│╲ "],
         [" ╱ ╲ ", " (●) ", " ╲ ╱ "],
     ];
+    if !spinning {
+        return [" ╲│╱ ", "─(●)─", " ╱│╲ "];
+    }
     ART[tui_cog_frame()]
 }
 
-fn render_tui_download_banner(frame: &mut Frame, area: Rect, dp: &crate::catalog::DownloadProgress) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive ratatui download-progress banner renderer"
+)]
+fn render_tui_download_banner(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    dp: &crate::catalog::DownloadProgress,
+) {
     let block = Block::default()
         .title(Span::styled(
             if dp.active {
@@ -3821,9 +4078,20 @@ fn render_tui_download_banner(frame: &mut Frame, area: Rect, dp: &crate::catalog
         COLOR_PRIMARY
     };
     let cog_p = Paragraph::new(vec![
-        Line::from(Span::styled(art[0], Style::default().fg(cog_color).add_modifier(Modifier::BOLD))),
-        Line::from(Span::styled(art[1], Style::default().fg(COLOR_ACCENT).add_modifier(Modifier::BOLD))),
-        Line::from(Span::styled(art[2], Style::default().fg(cog_color).add_modifier(Modifier::BOLD))),
+        Line::from(Span::styled(
+            art[0],
+            Style::default().fg(cog_color).add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            art[1],
+            Style::default()
+                .fg(COLOR_ACCENT)
+                .add_modifier(Modifier::BOLD),
+        )),
+        Line::from(Span::styled(
+            art[2],
+            Style::default().fg(cog_color).add_modifier(Modifier::BOLD),
+        )),
     ])
     .alignment(Alignment::Center);
     frame.render_widget(cog_p, cols[0]);
@@ -3844,8 +4112,7 @@ fn render_tui_download_banner(frame: &mut Frame, area: Rect, dp: &crate::catalog
     };
     let eta = dp
         .eta_secs
-        .map(crate::catalog::format_eta)
-        .unwrap_or_else(|| "—".into());
+        .map_or_else(|| "—".into(), crate::catalog::format_eta);
     frame.render_widget(
         Paragraph::new(Line::from(vec![
             Span::styled(
@@ -3878,8 +4145,8 @@ fn render_tui_download_banner(frame: &mut Frame, area: Rect, dp: &crate::catalog
                 })
                 .bg(COLOR_BG),
         )
-        .percent(pct.round() as u16)
-        .label(format!("{:.1}%", pct));
+        .percent(pct_to_u16(pct))
+        .label(format!("{pct:.1}%"));
     frame.render_widget(gauge, rows[1]);
     frame.render_widget(
         Paragraph::new(Line::from(Span::styled(
@@ -3890,7 +4157,11 @@ fn render_tui_download_banner(frame: &mut Frame, area: Rect, dp: &crate::catalog
     );
 }
 
-fn render_download_catalog(frame: &mut Frame, area: Rect, app: &TuiApp) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive ratatui model-download catalog renderer"
+)]
+fn render_download_catalog(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let dp = app.state.downloads.progress();
     let chunks = Layout::default()
         .direction(Direction::Vertical)
@@ -3914,7 +4185,9 @@ fn render_download_catalog(frame: &mut Frame, area: Rect, app: &TuiApp) {
                 cat_lbl,
                 if has_unc { "  [u/Space] Toggle" } else { "" }
             ),
-            Style::default().fg(COLOR_PRIMARY).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(COLOR_PRIMARY)
+                .add_modifier(Modifier::BOLD),
         ))
         .borders(Borders::ALL)
         .border_style(Style::default().fg(COLOR_PRIMARY))
@@ -3922,11 +4195,19 @@ fn render_download_catalog(frame: &mut Frame, area: Rect, app: &TuiApp) {
     let inner = block.inner(chunks[1]);
     frame.render_widget(block, chunks[1]);
 
-    let mut lines: Vec<Line> = Vec::new();
+    let mut lines: Vec<Line<'_>> = Vec::new();
     if has_unc {
         let cb_selected = app.dl_family_idx == 0;
-        let cb_mark = if app.dl_uncensored { "[X] 🔓 No Refusals / Uncensored" } else { "[ ] 🔒 Refuses some Requests / Censored" };
-        let cb_color = if app.dl_uncensored { COLOR_SUCCESS } else { COLOR_DANGER };
+        let cb_mark = if app.dl_uncensored {
+            "[X] 🔓 No Refusals / Uncensored"
+        } else {
+            "[ ] 🔒 Refuses some Requests / Censored"
+        };
+        let cb_color = if app.dl_uncensored {
+            COLOR_SUCCESS
+        } else {
+            COLOR_DANGER
+        };
         let cb_style = if cb_selected {
             Style::default()
                 .fg(cb_color)
@@ -3977,7 +4258,9 @@ fn render_download_catalog(frame: &mut Frame, area: Rect, app: &TuiApp) {
         if !v.companion_loras.is_empty() {
             hdr.push(Span::styled(
                 "  [+Repair LoRA]",
-                Style::default().fg(COLOR_WARNING).add_modifier(Modifier::BOLD),
+                Style::default()
+                    .fg(COLOR_WARNING)
+                    .add_modifier(Modifier::BOLD),
             ));
         }
         lines.push(Line::from(hdr));
@@ -3986,9 +4269,7 @@ fn render_download_catalog(frame: &mut Frame, area: Rect, app: &TuiApp) {
             Span::styled(
                 format!(
                     "{}  ·  arch: {}  ·  native ctx: {}",
-                    fam.params_summary,
-                    fam.architecture,
-                    fam.native_context_label
+                    fam.params_summary, fam.architecture, fam.native_context_label
                 ),
                 Style::default().fg(COLOR_TEXT_MUTED),
             ),
@@ -4001,7 +4282,8 @@ fn render_download_catalog(frame: &mut Frame, area: Rect, app: &TuiApp) {
     }
 
     let cfg = app.state.config.read().clone();
-    let dest_root = crate::catalog::download_root_for(&cfg, cfg.engine.category(), Some(cfg.engine));
+    let dest_root =
+        crate::catalog::download_root_for(&cfg, cfg.engine.category(), Some(cfg.engine));
     lines.push(Line::from(Span::styled(
         if cfg.engine.category() == EngineCategory::Llm {
             format!(
@@ -4017,7 +4299,11 @@ fn render_download_catalog(frame: &mut Frame, area: Rect, app: &TuiApp) {
     frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
-fn render_download_quants(frame: &mut Frame, area: Rect, app: &mut TuiApp, family_id: &str) {
+#[expect(
+    clippy::too_many_lines,
+    reason = "Cohesive ratatui quant-selection screen renderer"
+)]
+fn render_download_quants(frame: &mut Frame<'_>, area: Rect, app: &mut TuiApp, family_id: &str) {
     let Some(fam) = app.dl_catalog.iter().find(|f| f.id == family_id).cloned() else {
         return;
     };
@@ -4043,9 +4329,14 @@ fn render_download_quants(frame: &mut Frame, area: Rect, app: &mut TuiApp, famil
     let mut hdr_spans = vec![
         Span::styled(
             format!(" {} ", fam.name),
-            Style::default().fg(COLOR_PRIMARY).add_modifier(Modifier::BOLD),
+            Style::default()
+                .fg(COLOR_PRIMARY)
+                .add_modifier(Modifier::BOLD),
         ),
-        Span::styled(format!(" ({})  ", v.repo), Style::default().fg(COLOR_ACCENT)),
+        Span::styled(
+            format!(" ({})  ", v.repo),
+            Style::default().fg(COLOR_ACCENT),
+        ),
     ];
     if fam.has_uncensored_variant {
         let cb = if app.dl_uncensored {
@@ -4056,7 +4347,11 @@ fn render_download_quants(frame: &mut Frame, area: Rect, app: &mut TuiApp, famil
         hdr_spans.push(Span::styled(
             cb,
             Style::default()
-                .fg(if app.dl_uncensored { COLOR_SUCCESS } else { COLOR_DANGER })
+                .fg(if app.dl_uncensored {
+                    COLOR_SUCCESS
+                } else {
+                    COLOR_DANGER
+                })
                 .add_modifier(Modifier::BOLD),
         ));
     }
@@ -4085,11 +4380,22 @@ fn render_download_quants(frame: &mut Frame, area: Rect, app: &mut TuiApp, famil
         let lora_names: Vec<String> = v
             .companion_loras
             .iter()
-            .map(|l| format!("{} ({})", l.filename, crate::catalog::format_gb(l.size_bytes)))
+            .map(|l| {
+                format!(
+                    "{} ({})",
+                    l.filename,
+                    crate::catalog::format_gb(l.size_bytes)
+                )
+            })
             .collect();
         stats.push(Line::from(Span::styled(
-            format!(" ⚡ Auto-includes & attaches LoRA: {}", lora_names.join(", ")),
-            Style::default().fg(COLOR_WARNING).add_modifier(Modifier::BOLD),
+            format!(
+                " ⚡ Auto-includes & attaches LoRA: {}",
+                lora_names.join(", ")
+            ),
+            Style::default()
+                .fg(COLOR_WARNING)
+                .add_modifier(Modifier::BOLD),
         )));
     }
     frame.render_widget(
@@ -4110,117 +4416,126 @@ fn render_download_quants(frame: &mut Frame, area: Rect, app: &mut TuiApp, famil
         .and_then(|i| v.quants.get(i))
         .or_else(|| v.quants.first());
     if is_llm {
-    if let Some(q) = sel_q {
-        let est = crate::catalog::estimate_quant_memory(
-            &fam,
-            q,
-            app.dl_ctx_size,
-            app.dl_kv_cache,
-            app.dl_kv_offload_ram,
-            &app.metrics,
-        );
-        let fit_color = match est.fit.as_str() {
-            "fits_vram" => COLOR_SUCCESS,
-            "kv_ram" => COLOR_WARNING,
-            _ => COLOR_DANGER,
-        };
-        let kv_lines = vec![
-            Line::from(vec![
-                Span::styled(
-                    format!(" Context [←/→]: {}  ", crate::catalog::format_ctx(est.ctx_size)),
-                    Style::default().fg(COLOR_PRIMARY).add_modifier(Modifier::BOLD),
-                ),
-                Span::styled(
-                    format!(
-                        "|  KV [k]: {}  ",
-                        match app.dl_kv_cache {
-                            KvCacheType::Fp16 => "FP16",
-                            KvCacheType::Q8 => "Q8_0",
-                            KvCacheType::Q4 => "Q4_0",
-                        }
-                    ),
-                    Style::default().fg(COLOR_TEXT),
-                ),
-                Span::styled(
-                    format!(
-                        "|  KV Streaming/RAM [v]: {}  ",
-                        if app.dl_kv_offload_ram { "ON" } else { "OFF" }
-                    ),
-                    Style::default().fg(if app.dl_kv_offload_ram { COLOR_WARNING } else { COLOR_TEXT }),
-                ),
-                Span::styled(
-                    format!(
-                        "|  Max in VRAM: {}",
-                        if est.max_ctx_in_vram > 0 {
-                            crate::catalog::format_ctx(est.max_ctx_in_vram)
-                        } else {
-                            "—".into()
-                        }
-                    ),
-                    Style::default().fg(COLOR_ACCENT),
-                ),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!(
-                        " {} → Weights: {} + KV: {} + Compute: {}",
-                        q.quant_id,
-                        crate::catalog::format_mib_as_gb(est.weights_vram_mib),
-                        crate::catalog::format_mib_as_gb(est.kv_cache_mib),
-                        crate::catalog::format_mib_as_gb(est.compute_mib),
-                    ),
-                    Style::default().fg(COLOR_TEXT),
-                ),
-                Span::styled(
-                    if est.nvme_streamed_mib > 0 {
+        if let Some(q) = sel_q {
+            let est = crate::catalog::estimate_quant_memory(
+                &fam,
+                q,
+                app.dl_ctx_size,
+                app.dl_kv_cache,
+                app.dl_kv_offload_ram,
+                &app.metrics,
+            );
+            let fit_color = match est.fit.as_str() {
+                "fits_vram" => COLOR_SUCCESS,
+                "kv_ram" => COLOR_WARNING,
+                _ => COLOR_DANGER,
+            };
+            let kv_lines = vec![
+                Line::from(vec![
+                    Span::styled(
                         format!(
-                            " (+{} NVMe)",
-                            crate::catalog::format_mib_as_gb(est.nvme_streamed_mib)
-                        )
-                    } else {
-                        String::new()
-                    },
-                    Style::default().fg(COLOR_SUCCESS),
-                ),
-            ]),
-            Line::from(vec![
-                Span::styled(
-                    format!(
-                        " Needed VRAM: {} / {} usable{}",
-                        crate::catalog::format_mib_as_gb(est.total_vram_needed_mib),
-                        crate::catalog::format_mib_as_gb(est.usable_vram_mib),
-                        if est.total_ram_needed_mib > 0 {
+                            " Context [←/→]: {}  ",
+                            crate::catalog::format_ctx(est.ctx_size)
+                        ),
+                        Style::default()
+                            .fg(COLOR_PRIMARY)
+                            .add_modifier(Modifier::BOLD),
+                    ),
+                    Span::styled(
+                        format!(
+                            "|  KV [k]: {}  ",
+                            match app.dl_kv_cache {
+                                KvCacheType::Fp16 => "FP16",
+                                KvCacheType::Q8 => "Q8_0",
+                                KvCacheType::Q4 => "Q4_0",
+                            }
+                        ),
+                        Style::default().fg(COLOR_TEXT),
+                    ),
+                    Span::styled(
+                        format!(
+                            "|  KV Streaming/RAM [v]: {}  ",
+                            if app.dl_kv_offload_ram { "ON" } else { "OFF" }
+                        ),
+                        Style::default().fg(if app.dl_kv_offload_ram {
+                            COLOR_WARNING
+                        } else {
+                            COLOR_TEXT
+                        }),
+                    ),
+                    Span::styled(
+                        format!(
+                            "|  Max in VRAM: {}",
+                            if est.max_ctx_in_vram > 0 {
+                                crate::catalog::format_ctx(est.max_ctx_in_vram)
+                            } else {
+                                "—".into()
+                            }
+                        ),
+                        Style::default().fg(COLOR_ACCENT),
+                    ),
+                ]),
+                Line::from(vec![
+                    Span::styled(
+                        format!(
+                            " {} → Weights: {} + KV: {} + Compute: {}",
+                            q.quant_id,
+                            crate::catalog::format_mib_as_gb(est.weights_vram_mib),
+                            crate::catalog::format_mib_as_gb(est.kv_cache_mib),
+                            crate::catalog::format_mib_as_gb(est.compute_mib),
+                        ),
+                        Style::default().fg(COLOR_TEXT),
+                    ),
+                    Span::styled(
+                        if est.nvme_streamed_mib > 0 {
                             format!(
-                                "  ·  RAM: {}",
-                                crate::catalog::format_mib_as_gb(est.total_ram_needed_mib)
+                                " (+{} NVMe)",
+                                crate::catalog::format_mib_as_gb(est.nvme_streamed_mib)
                             )
                         } else {
                             String::new()
-                        }
+                        },
+                        Style::default().fg(COLOR_SUCCESS),
                     ),
-                    Style::default().fg(COLOR_TEXT_MUTED),
+                ]),
+                Line::from(vec![
+                    Span::styled(
+                        format!(
+                            " Needed VRAM: {} / {} usable{}",
+                            crate::catalog::format_mib_as_gb(est.total_vram_needed_mib),
+                            crate::catalog::format_mib_as_gb(est.usable_vram_mib),
+                            if est.total_ram_needed_mib > 0 {
+                                format!(
+                                    "  ·  RAM: {}",
+                                    crate::catalog::format_mib_as_gb(est.total_ram_needed_mib)
+                                )
+                            } else {
+                                String::new()
+                            }
+                        ),
+                        Style::default().fg(COLOR_TEXT_MUTED),
+                    ),
+                    Span::styled(
+                        format!("   [{}]", est.fit_label),
+                        Style::default().fg(fit_color).add_modifier(Modifier::BOLD),
+                    ),
+                ]),
+            ];
+            frame.render_widget(
+                Paragraph::new(kv_lines).block(
+                    Block::default()
+                        .title(" KV Cache & Streaming Estimator ")
+                        .borders(Borders::ALL)
+                        .border_style(Style::default().fg(COLOR_PRIMARY))
+                        .style(Style::default().bg(COLOR_BG_PANEL)),
                 ),
-                Span::styled(
-                    format!("   [{}]", est.fit_label),
-                    Style::default().fg(fit_color).add_modifier(Modifier::BOLD),
-                ),
-            ]),
-        ];
-        frame.render_widget(
-            Paragraph::new(kv_lines).block(
-                Block::default()
-                    .title(" KV Cache & Streaming Estimator ")
-                    .borders(Borders::ALL)
-                    .border_style(Style::default().fg(COLOR_PRIMARY))
-                    .style(Style::default().bg(COLOR_BG_PANEL)),
-            ),
-            chunks[2],
-        );
-    }
+                chunks[2],
+            );
+        }
     }
 
     // 3. Quants list
-    let items: Vec<ListItem> = v
+    let items: Vec<ListItem<'_>> = v
         .quants
         .iter()
         .map(|q| {
@@ -4262,13 +4577,17 @@ fn render_download_quants(frame: &mut Frame, area: Rect, app: &mut TuiApp, famil
             if q.recommended {
                 spans.push(Span::styled(
                     "  ★ REC",
-                    Style::default().fg(COLOR_PRIMARY).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(COLOR_PRIMARY)
+                        .add_modifier(Modifier::BOLD),
                 ));
             }
             if installed {
                 spans.push(Span::styled(
                     "  ✓ Installed",
-                    Style::default().fg(COLOR_SUCCESS).add_modifier(Modifier::BOLD),
+                    Style::default()
+                        .fg(COLOR_SUCCESS)
+                        .add_modifier(Modifier::BOLD),
                 ));
             }
             ListItem::new(Line::from(spans))

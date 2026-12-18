@@ -5,14 +5,18 @@ use std::path::PathBuf;
 /// Supported JavaScript runtimes, in order of preference.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum JsRuntime {
+    /// Bun variant.
     Bun,
+    /// Deno variant.
     Deno,
+    /// Node variant.
     Node,
 }
 
 impl JsRuntime {
     /// The executable name.
-    pub fn command(&self) -> &'static str {
+    #[must_use]
+    pub const fn command(&self) -> &'static str {
         match self {
             Self::Bun => "bun",
             Self::Deno => "deno",
@@ -21,6 +25,7 @@ impl JsRuntime {
     }
 
     /// Arguments to run a TS file.
+    #[must_use]
     pub fn run_args(&self, script: &str) -> Vec<String> {
         match self {
             Self::Bun => vec!["run".into(), script.into()],
@@ -34,7 +39,8 @@ impl JsRuntime {
 
     /// The package manager command to use for `npm install`.
     /// For Bun/Deno we use their built-in install; for Node we use npm.
-    pub fn install_command(&self) -> &'static str {
+    #[must_use]
+    pub const fn install_command(&self) -> &'static str {
         match self {
             Self::Bun => "bun",
             Self::Deno => "deno",
@@ -43,22 +49,22 @@ impl JsRuntime {
     }
 
     /// Arguments for the install command.
+    #[must_use]
     pub fn install_args(&self) -> Vec<String> {
         vec!["install".into()]
     }
 }
 
 /// Detect the best available JS runtime, preferring bun > deno > node.
+#[must_use]
 pub fn detect_runtime() -> Option<JsRuntime> {
-    for rt in [JsRuntime::Bun, JsRuntime::Deno, JsRuntime::Node] {
-        if which::which(rt.command()).is_ok() {
-            return Some(rt);
-        }
-    }
-    None
+    [JsRuntime::Bun, JsRuntime::Deno, JsRuntime::Node]
+        .into_iter()
+        .find(|&rt| which::which(rt.command()).is_ok())
 }
 
 /// Return the full path to the runtime binary, if found.
+#[must_use]
 pub fn runtime_path(rt: JsRuntime) -> Option<PathBuf> {
     which::which(rt.command()).ok()
 }

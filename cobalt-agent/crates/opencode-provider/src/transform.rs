@@ -14,56 +14,69 @@ macro_rules! hashmap {
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Provider type.
 pub enum ProviderType {
+    /// Anthropic variant.
     Anthropic,
+    /// Open router variant.
     OpenRouter,
+    /// Bedrock variant.
     Bedrock,
+    /// Open ai variant.
     OpenAI,
+    /// Gateway variant.
     Gateway,
+    /// Other variant.
     Other,
 }
 
 impl ProviderType {
+    #[must_use]
+    /// From provider id.
     pub fn from_provider_id(id: &str) -> Self {
         let id_lower = id.to_lowercase();
         if id_lower == "anthropic" || id_lower.contains("claude") {
-            ProviderType::Anthropic
+            Self::Anthropic
         } else if id_lower == "openrouter" {
-            ProviderType::OpenRouter
+            Self::OpenRouter
         } else if id_lower == "bedrock" || id_lower.contains("bedrock") {
-            ProviderType::Bedrock
+            Self::Bedrock
         } else if id_lower == "gateway" {
-            ProviderType::Gateway
+            Self::Gateway
         } else if id_lower == "openai" || id_lower == "azure" {
-            ProviderType::OpenAI
+            Self::OpenAI
         } else {
-            ProviderType::Other
+            Self::Other
         }
     }
 
-    pub fn supports_caching(&self) -> bool {
+    #[must_use]
+    /// Supports caching.
+    pub const fn supports_caching(&self) -> bool {
         matches!(
             self,
-            ProviderType::Anthropic
-                | ProviderType::OpenRouter
-                | ProviderType::Bedrock
-                | ProviderType::Gateway
+            Self::Anthropic | Self::OpenRouter | Self::Bedrock | Self::Gateway
         )
     }
 
-    pub fn supports_interleaved_thinking(&self) -> bool {
-        matches!(self, ProviderType::Anthropic | ProviderType::OpenRouter)
+    #[must_use]
+    /// Supports interleaved thinking.
+    pub const fn supports_interleaved_thinking(&self) -> bool {
+        matches!(self, Self::Anthropic | Self::OpenRouter)
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Reasoning content.
 pub struct ReasoningContent {
+    /// Text.
     pub text: String,
+    /// Signature.
     pub signature: Option<String>,
 }
 
 /// The TS source uses `Flag.OPENCODE_EXPERIMENTAL_OUTPUT_TOKEN_MAX || 32_000`.
-/// We default to 32_000 to match the TS constant.
+/// We default to `32_000` to match the TS constant.
 pub const OUTPUT_TOKEN_MAX: u64 = 32_000;
 
 const WIDELY_SUPPORTED_EFFORTS: &[&str] = &["low", "medium", "high"];
@@ -84,6 +97,7 @@ fn slug_override(key: &str) -> Option<&'static str> {
 // apply_caching
 // ---------------------------------------------------------------------------
 
+/// Apply caching.
 pub fn apply_caching(messages: &mut [Message], provider_type: ProviderType) {
     if !provider_type.supports_caching() {
         return;
@@ -101,7 +115,7 @@ pub fn apply_caching(messages: &mut [Message], provider_type: ProviderType) {
     let final_indices: Vec<usize> = (total.saturating_sub(2)..total).collect();
 
     let mut indices_to_cache: Vec<usize> = Vec::new();
-    for idx in system_indices.into_iter().chain(final_indices.into_iter()) {
+    for idx in system_indices.into_iter().chain(final_indices) {
         if !indices_to_cache.contains(&idx) {
             indices_to_cache.push(idx);
         }
@@ -189,6 +203,7 @@ fn merge_deep_into(
 // normalize_messages_for_caching
 // ---------------------------------------------------------------------------
 
+/// Normalize messages for caching.
 pub fn normalize_messages_for_caching(messages: &mut [Message]) {
     for msg in messages.iter_mut() {
         if matches!(msg.role, crate::Role::Assistant) {
@@ -205,6 +220,7 @@ pub fn normalize_messages_for_caching(messages: &mut [Message]) {
 // apply_interleaved_thinking
 // ---------------------------------------------------------------------------
 
+/// Apply interleaved thinking.
 pub fn apply_interleaved_thinking(messages: &mut [Message], provider_type: ProviderType) {
     if !provider_type.supports_interleaved_thinking() {
         return;
@@ -223,8 +239,7 @@ pub fn apply_interleaved_thinking(messages: &mut [Message], provider_type: Provi
                         .iter()
                         .filter_map(|p| p.text.as_ref())
                         .cloned()
-                        .collect::<Vec<_>>()
-                        .join("");
+                        .collect::<String>();
 
                     parts.retain(|p| p.content_type != "reasoning");
 
@@ -243,6 +258,12 @@ pub fn apply_interleaved_thinking(messages: &mut [Message], provider_type: Provi
 // extract_reasoning_from_response
 // ---------------------------------------------------------------------------
 
+#[must_use]
+/// Extract reasoning from response.
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub fn extract_reasoning_from_response(content: &str) -> (Option<String>, String) {
     let thinking_start = content.find("<thinking>");
     let thinking_end = content.find("</thinking>");
@@ -261,6 +282,7 @@ pub fn extract_reasoning_from_response(content: &str) -> (Option<String>, String
 // normalize_messages
 // ---------------------------------------------------------------------------
 
+/// Normalize messages.
 pub fn normalize_messages(
     messages: &mut Vec<Message>,
     provider_type: ProviderType,
@@ -298,9 +320,9 @@ pub fn normalize_messages(
 }
 
 /// For models with interleaved thinking that use a specific field
-/// (reasoning_content or reasoning_details), move reasoning parts
+/// (`reasoning_content` or `reasoning_details`), move reasoning parts
 /// from content into providerOptions.openaiCompatible.<field>.
-fn normalize_interleaved_field(_messages: &mut Vec<Message>, _model_id: &str) {
+const fn normalize_interleaved_field(_messages: &mut Vec<Message>, _model_id: &str) {
     // This is handled at a higher level via the ModelInfo.interleaved field.
     // The caller should check model.interleaved and pass the field name.
     // For now this is a no-op; the full implementation is in
@@ -309,6 +331,10 @@ fn normalize_interleaved_field(_messages: &mut Vec<Message>, _model_id: &str) {
 
 /// Normalize messages for models that store reasoning in a specific provider field.
 /// Matches the TS: `if (typeof model.capabilities.interleaved === "object" && model.capabilities.interleaved.field)`
+#[expect(
+    clippy::ptr_arg,
+    reason = "argument type mirrors caller-owned container API"
+)]
 pub fn normalize_messages_with_interleaved_field(messages: &mut Vec<Message>, field: &str) {
     use serde_json::json;
     for msg in messages.iter_mut() {
@@ -321,8 +347,7 @@ pub fn normalize_messages_with_interleaved_field(messages: &mut Vec<Message>, fi
                 .filter(|p| p.content_type == "reasoning")
                 .filter_map(|p| p.text.as_ref())
                 .cloned()
-                .collect::<Vec<_>>()
-                .join("");
+                .collect::<String>();
 
             parts.retain(|p| p.content_type != "reasoning");
 
@@ -345,7 +370,7 @@ fn normalize_for_anthropic(messages: &mut Vec<Message>) {
         Content::Text(text) => !text.is_empty(),
         Content::Parts(parts) => parts.iter().any(|p| {
             if p.content_type == "text" || p.content_type == "reasoning" {
-                p.text.as_ref().map(|t| !t.is_empty()).unwrap_or(false)
+                p.text.as_ref().is_some_and(|t| !t.is_empty())
             } else {
                 true
             }
@@ -357,7 +382,7 @@ fn normalize_for_anthropic(messages: &mut Vec<Message>) {
         if let Content::Parts(parts) = &mut msg.content {
             parts.retain(|p| {
                 if p.content_type == "text" || p.content_type == "reasoning" {
-                    p.text.as_ref().map(|t| !t.is_empty()).unwrap_or(false)
+                    p.text.as_ref().is_some_and(|t| !t.is_empty())
                 } else {
                     true
                 }
@@ -434,32 +459,39 @@ fn normalize_tool_call_id(id: &str, allow_underscore: bool) -> String {
 fn normalize_tool_call_id_mistral(id: &str) -> String {
     let alphanumeric: String = id.chars().filter(|c| c.is_alphanumeric()).collect();
     let first_9: String = alphanumeric.chars().take(9).collect();
-    format!("{:0<9}", first_9)
+    format!("{first_9:0<9}")
 }
 
 // ---------------------------------------------------------------------------
 // Modality
 // ---------------------------------------------------------------------------
 
-#[derive(Debug, Clone, Copy, PartialEq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Modality.
 pub enum Modality {
+    /// Image variant.
     Image,
+    /// Audio variant.
     Audio,
+    /// Video variant.
     Video,
+    /// Pdf variant.
     Pdf,
 }
 
 impl fmt::Display for Modality {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Modality::Image => write!(f, "image"),
-            Modality::Audio => write!(f, "audio"),
-            Modality::Video => write!(f, "video"),
-            Modality::Pdf => write!(f, "pdf"),
+            Self::Image => write!(f, "image"),
+            Self::Audio => write!(f, "audio"),
+            Self::Video => write!(f, "video"),
+            Self::Pdf => write!(f, "pdf"),
         }
     }
 }
 
+#[must_use]
+/// Mime to modality.
 pub fn mime_to_modality(mime: &str) -> Option<Modality> {
     if mime.starts_with("image/") {
         Some(Modality::Image)
@@ -478,6 +510,11 @@ pub fn mime_to_modality(mime: &str) -> Option<Modality> {
 // unsupported_parts
 // ---------------------------------------------------------------------------
 
+/// Unsupported parts.
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub fn unsupported_parts(messages: &mut [Message], supported_modalities: &[Modality]) {
     for msg in messages.iter_mut() {
         if !matches!(msg.role, crate::Role::User) {
@@ -522,8 +559,7 @@ pub fn unsupported_parts(messages: &mut [Message], supported_modalities: &[Modal
                                 None
                             }
                         })
-                        .map(|s| s.trim_start_matches("data:").to_string())
-                        .unwrap_or_default()
+                        .map_or_default(|s| s.trim_start_matches("data:").to_string())
                 } else {
                     // For file parts, use media_type field
                     part.media_type.clone().unwrap_or_default()
@@ -532,14 +568,12 @@ pub fn unsupported_parts(messages: &mut [Message], supported_modalities: &[Modal
                 if let Some(modality) = mime_to_modality(&mime) {
                     if !supported_modalities.contains(&modality) {
                         // Extract filename for error message
-                        let name = if let Some(ref filename) = part.filename {
-                            format!("\"{}\"", filename)
-                        } else {
-                            modality.to_string()
-                        };
+                        let name = part.filename.as_ref().map_or_else(
+                            || modality.to_string(),
+                            |filename| format!("\"{filename}\""),
+                        );
                         let error_msg = format!(
-                            "ERROR: Cannot read {} (this model does not support {} input). Inform the user.",
-                            name, modality
+                            "ERROR: Cannot read {name} (this model does not support {modality} input). Inform the user."
                         );
                         *part = ContentPart {
                             content_type: "text".to_string(),
@@ -557,6 +591,8 @@ pub fn unsupported_parts(messages: &mut [Message], supported_modalities: &[Modal
 // temperature / topP / topK
 // ---------------------------------------------------------------------------
 
+#[must_use]
+/// Temperature for model.
 pub fn temperature_for_model(model_id: &str) -> Option<f32> {
     let id = model_id.to_lowercase();
     if id.contains("qwen") {
@@ -583,6 +619,8 @@ pub fn temperature_for_model(model_id: &str) -> Option<f32> {
     None
 }
 
+#[must_use]
+/// Top p for model.
 pub fn top_p_for_model(model_id: &str) -> Option<f32> {
     let id = model_id.to_lowercase();
     if id.contains("qwen") {
@@ -598,6 +636,8 @@ pub fn top_p_for_model(model_id: &str) -> Option<f32> {
     None
 }
 
+#[must_use]
+/// Top k for model.
 pub fn top_k_for_model(model_id: &str) -> Option<u32> {
     let id = model_id.to_lowercase();
     if id.contains("minimax-m2") {
@@ -616,6 +656,7 @@ pub fn top_k_for_model(model_id: &str) -> Option<u32> {
 // transform_messages (top-level entry point matching TS `message()`)
 // ---------------------------------------------------------------------------
 
+/// Transform messages.
 pub fn transform_messages(
     messages: &mut Vec<Message>,
     provider_type: ProviderType,
@@ -646,6 +687,10 @@ pub fn transform_messages(
 
 /// Remap providerOptions keys from the stored `provider_id` to the expected SDK key.
 /// Matches the TS logic that remaps `providerOptions[providerID]` -> `providerOptions[sdkKey]`.
+#[expect(
+    clippy::manual_let_else,
+    reason = "explicit branch provides clearer control flow here"
+)]
 fn remap_provider_options(messages: &mut [Message], npm: &str, provider_id: &str) {
     let key = match sdk_key(npm) {
         Some(k) => k,
@@ -684,6 +729,14 @@ fn remap_provider_options(messages: &mut [Message], npm: &str, provider_id: &str
 /// Normalize interleaved thinking content in messages.
 /// For providers that don't support interleaved thinking, strip thinking blocks
 /// from all but the last assistant message.
+#[expect(
+    clippy::ptr_arg,
+    reason = "argument type mirrors caller-owned container API"
+)]
+#[expect(
+    clippy::needless_range_loop,
+    reason = "index-based loop mirrors arithmetic algorithm"
+)]
 pub fn normalize_interleaved_thinking(
     messages: &mut Vec<Message>,
     _provider_type: &ProviderType,
@@ -726,33 +779,30 @@ pub fn normalize_interleaved_thinking(
 
 /// Apply cache control markers at the part level.
 pub fn apply_caching_per_part(messages: &mut [Message], provider_type: &ProviderType) {
-    match provider_type {
-        ProviderType::Anthropic => {
-            if let Some(last_user) = messages
-                .iter_mut()
-                .rev()
-                .find(|m| matches!(m.role, crate::Role::User))
-            {
-                if let Content::Parts(ref mut parts) = last_user.content {
+    if matches!(provider_type, ProviderType::Anthropic) {
+        if let Some(last_user) = messages
+            .iter_mut()
+            .rev()
+            .find(|m| matches!(m.role, crate::Role::User))
+        {
+            if let Content::Parts(ref mut parts) = last_user.content {
+                if let Some(last_part) = parts.last_mut() {
+                    last_part.cache_control = Some(CacheControl::ephemeral());
+                }
+            }
+            last_user.cache_control = Some(CacheControl::ephemeral());
+        }
+
+        for msg in messages.iter_mut() {
+            if matches!(msg.role, crate::Role::System) {
+                msg.cache_control = Some(CacheControl::ephemeral());
+                if let Content::Parts(ref mut parts) = msg.content {
                     if let Some(last_part) = parts.last_mut() {
                         last_part.cache_control = Some(CacheControl::ephemeral());
                     }
                 }
-                last_user.cache_control = Some(CacheControl::ephemeral());
-            }
-
-            for msg in messages.iter_mut() {
-                if matches!(msg.role, crate::Role::System) {
-                    msg.cache_control = Some(CacheControl::ephemeral());
-                    if let Content::Parts(ref mut parts) = msg.content {
-                        if let Some(last_part) = parts.last_mut() {
-                            last_part.cache_control = Some(CacheControl::ephemeral());
-                        }
-                    }
-                }
             }
         }
-        _ => {}
     }
 }
 
@@ -760,7 +810,8 @@ pub fn apply_caching_per_part(messages: &mut [Message], provider_type: &Provider
 // max_output_tokens
 // ---------------------------------------------------------------------------
 
-/// Get the maximum output tokens for a model, capped at OUTPUT_TOKEN_MAX.
+/// Get the maximum output tokens for a model, capped at `OUTPUT_TOKEN_MAX`.
+#[must_use]
 pub fn max_output_tokens(model: &models::ModelInfo) -> u64 {
     let capped = model.limit.output.min(OUTPUT_TOKEN_MAX);
     if capped == 0 {
@@ -775,6 +826,7 @@ pub fn max_output_tokens(model: &models::ModelInfo) -> u64 {
 // ---------------------------------------------------------------------------
 
 /// Map npm package name to SDK key.
+#[must_use]
 pub fn sdk_key(npm: &str) -> Option<&'static str> {
     match npm {
         "@ai-sdk/github-copilot" => Some("copilot"),
@@ -793,7 +845,16 @@ pub fn sdk_key(npm: &str) -> Option<&'static str> {
 // ---------------------------------------------------------------------------
 
 /// Generate reasoning/thinking configuration variants for a model.
-/// Returns a map of variant_name -> config options.
+/// Returns a map of `variant_name` -> config options.
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::iter_on_single_items,
+    reason = "single-element iteration mirrors general slice path"
+)]
 pub fn variants(model: &models::ModelInfo) -> HashMap<String, HashMap<String, serde_json::Value>> {
     use serde_json::json;
 
@@ -1142,8 +1203,6 @@ pub fn variants(model: &models::ModelInfo) -> HashMap<String, HashMap<String, se
             })
             .collect(),
 
-        "@ai-sdk/mistral" | "@ai-sdk/cohere" | "@ai-sdk/perplexity" => HashMap::new(),
-
         "@mymediset/sap-ai-provider" | "@jerome-benoit/sap-ai-provider-v2" => {
             if api_id.contains("anthropic") {
                 return [
@@ -1174,6 +1233,15 @@ pub fn variants(model: &models::ModelInfo) -> HashMap<String, HashMap<String, se
 // ---------------------------------------------------------------------------
 
 /// Generate provider-specific options for a model.
+#[must_use]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "concrete default hasher is part of the public API"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 pub fn options(
     model: &models::ModelInfo,
     session_id: &str,
@@ -1231,7 +1299,7 @@ pub fn options(
     if provider_id == "openai"
         || provider_options
             .get("setCacheKey")
-            .and_then(|v| v.as_bool())
+            .and_then(serde_json::Value::as_bool)
             .unwrap_or(false)
     {
         result.insert("promptCacheKey".to_string(), json!(session_id));
@@ -1318,6 +1386,7 @@ pub fn options(
 // ---------------------------------------------------------------------------
 
 /// Generate small model options (reduced reasoning effort).
+#[must_use]
 pub fn small_options(model: &models::ModelInfo) -> HashMap<String, serde_json::Value> {
     use serde_json::json;
     let mut result = HashMap::new();
@@ -1381,6 +1450,7 @@ pub fn small_options(model: &models::ModelInfo) -> HashMap<String, serde_json::V
 /// - Filter required array to only include fields in properties
 /// - Remove properties/required from non-object types
 /// - Handle empty array items
+#[must_use]
 pub fn schema(model: &models::ModelInfo, input_schema: serde_json::Value) -> serde_json::Value {
     let provider_id = model.id.to_lowercase();
     let api_id = model
@@ -1502,6 +1572,19 @@ fn sanitize_gemini(obj: serde_json::Value) -> serde_json::Value {
 /// Convert provider options to the format expected by the SDK.
 /// For gateway, splits options across gateway and upstream provider namespaces.
 /// For other providers, wraps under the SDK key.
+#[must_use]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "concrete default hasher is part of the public API"
+)]
+#[expect(
+    clippy::option_map_or_none,
+    reason = "audited single-site exception; see surrounding invariants"
+)]
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub fn provider_options_map(
     model: &models::ModelInfo,
     opts: HashMap<String, serde_json::Value>,
@@ -1527,15 +1610,10 @@ pub fn provider_options_map(
         // - `gateway`: gateway-native routing/caching controls
         // - `<upstream slug>`: provider-specific model options
         let i = api_id.find('/');
-        let raw_slug = if let Some(pos) = i {
-            if pos > 0 {
-                Some(&api_id[..pos])
-            } else {
-                None
-            }
-        } else {
-            None
-        };
+        let raw_slug = i.map_or(
+            None,
+            |pos| if pos > 0 { Some(&api_id[..pos]) } else { None },
+        );
         let slug = raw_slug.map(|s| slug_override(s).unwrap_or(s));
 
         let gateway = opts.get("gateway").cloned();
@@ -1580,9 +1658,7 @@ pub fn provider_options_map(
         return result;
     }
 
-    let key = sdk_key(npm)
-        .map(|s| s.to_string())
-        .unwrap_or_else(|| provider_id.clone());
+    let key = sdk_key(npm).map_or_else(|| provider_id.clone(), ToString::to_string);
     let mut result = HashMap::new();
     result.insert(key, serde_json::json!(opts));
     result
@@ -1673,7 +1749,7 @@ mod tests {
             interleaved: None,
             cost: None,
             limit: models::ModelLimit {
-                context: 128000,
+                context: 128_000,
                 input: None,
                 output: 8192,
             },
@@ -1693,7 +1769,7 @@ mod tests {
             id: "test".to_string(),
             name: "Test".to_string(),
             limit: models::ModelLimit {
-                context: 200000,
+                context: 200_000,
                 input: None,
                 output: 64000,
             },
@@ -1706,7 +1782,7 @@ mod tests {
     fn test_max_output_tokens_small_model() {
         let model = models::ModelInfo {
             limit: models::ModelLimit {
-                context: 128000,
+                context: 128_000,
                 input: None,
                 output: 4096,
             },

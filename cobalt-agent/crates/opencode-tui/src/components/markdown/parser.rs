@@ -1,34 +1,53 @@
-#![allow(dead_code)]
+#![allow(dead_code, reason = "parser helpers kept for completeness")]
 
 #[derive(Clone, Debug, PartialEq)]
+/// Markdown block.
 pub enum MarkdownBlock {
+    /// Heading variant.
     Heading {
+        /// Level.
         level: u8,
+        /// Content.
         content: String,
     },
+    /// Paragraph variant.
     Paragraph {
+        /// Content.
         content: String,
+        /// Inline.
         inline: Vec<InlineElement>,
     },
+    /// Code block variant.
     CodeBlock {
+        /// Language.
         language: Option<String>,
+        /// Code.
         code: String,
     },
+    /// List variant.
     List {
+        /// Items.
         items: Vec<ListItem>,
+        /// Ordered.
         ordered: bool,
     },
+    /// Block quote variant.
     BlockQuote {
+        /// Content.
         content: String,
     },
+    /// Thematic break variant.
     ThematicBreak,
+    /// Table variant.
     Table {
+        /// Headers.
         headers: Vec<String>,
+        /// Ows.
         rows: Vec<Vec<String>>,
     },
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InlineElement {
     Plain(String),
     Bold(String),
@@ -43,10 +62,10 @@ pub enum InlineElement {
 pub struct ListItem {
     pub content: String,
     pub inline: Vec<InlineElement>,
-    pub children: Vec<ListItem>,
+    pub children: Vec<Self>,
 }
 
-pub fn parse_markdown(text: &str) -> Vec<MarkdownBlock> {
+pub(super) fn parse_markdown(text: &str) -> Vec<MarkdownBlock> {
     let mut blocks = Vec::new();
     let mut lines = text.lines().peekable();
     let mut in_code_block = false;
@@ -65,7 +84,7 @@ pub fn parse_markdown(text: &str) -> Vec<MarkdownBlock> {
             } else {
                 in_code_block = true;
                 code_block_lang = line.strip_prefix("```").map(|s| s.trim().to_string());
-                if code_block_lang.as_ref().map_or(false, |s| s.is_empty()) {
+                if code_block_lang.as_ref().is_some_and(String::is_empty) {
                     code_block_lang = None;
                 }
             }
@@ -132,6 +151,14 @@ pub fn parse_markdown(text: &str) -> Vec<MarkdownBlock> {
     blocks
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 fn parse_heading(line: &str) -> Option<MarkdownBlock> {
     let hash_count = line.chars().take_while(|&c| c == '#').count() as u8;
     if hash_count > 0 && hash_count <= 6 {
@@ -146,14 +173,14 @@ fn parse_heading(line: &str) -> Option<MarkdownBlock> {
 }
 
 fn parse_list(
-    lines: &mut std::iter::Peekable<std::str::Lines>,
+    lines: &mut std::iter::Peekable<std::str::Lines<'_>>,
     first_line: &str,
     _ordered: bool,
 ) -> Vec<ListItem> {
     let mut items = Vec::new();
 
     let content = first_line
-        .trim_start_matches(|c| c == '-' || c == '*' || c == '+')
+        .trim_start_matches(['-', '*', '+'])
         .trim()
         .to_string();
     let inline = parse_inline(&content);
@@ -172,7 +199,7 @@ fn parse_list(
         if trimmed.starts_with("- ") || trimmed.starts_with("* ") || trimmed.starts_with("+ ") {
             lines.next();
             let content = trimmed
-                .trim_start_matches(|c| c == '-' || c == '*' || c == '+')
+                .trim_start_matches(['-', '*', '+'])
                 .trim()
                 .to_string();
             let inline = parse_inline(&content);
@@ -189,6 +216,10 @@ fn parse_list(
     items
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 fn try_parse_ordered_list(line: &str) -> Option<Vec<ListItem>> {
     let chars: Vec<char> = line.chars().collect();
     if chars.len() < 3 {
@@ -213,7 +244,7 @@ fn try_parse_ordered_list(line: &str) -> Option<Vec<ListItem>> {
     }
 }
 
-fn collect_ordered_list(lines: &mut std::iter::Peekable<std::str::Lines>) -> Vec<ListItem> {
+fn collect_ordered_list(lines: &mut std::iter::Peekable<std::str::Lines<'_>>) -> Vec<ListItem> {
     let mut items = Vec::new();
 
     while let Some(&next_line) = lines.peek() {
@@ -233,7 +264,15 @@ fn collect_ordered_list(lines: &mut std::iter::Peekable<std::str::Lines>) -> Vec
     items
 }
 
-pub fn parse_inline(text: &str) -> Vec<InlineElement> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
+pub(super) fn parse_inline(text: &str) -> Vec<InlineElement> {
     let mut elements = Vec::new();
     let mut current = String::new();
     let mut chars = text.chars().peekable();

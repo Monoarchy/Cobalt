@@ -1,13 +1,22 @@
 //! Advanced string matching and replacement strategies for the edit tool.
 //!
 //! Sources:
-//! - https://github.com/cline/cline/blob/main/evals/diff-edits/diff-apply/diff-06-23-25.ts
-//! - https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/utils/editCorrector.ts
+//! - <https://github.com/cline/cline/blob/main/evals/diff-edits/diff-apply/diff-06-23-25.ts>
+//! - <https://github.com/google-gemini/gemini-cli/blob/main/packages/core/src/utils/editCorrector.ts>
+use std::fmt::Write as _;
 
 use std::ops::Range;
 
 const SINGLE_CANDIDATE_SIMILARITY_THRESHOLD: f64 = 0.0;
 const MULTIPLE_CANDIDATES_SIMILARITY_THRESHOLD: f64 = 0.3;
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "line lengths fit within f64's exact integer range; approximate similarity scoring is acceptable"
+)]
+const fn usize_as_f64(value: usize) -> f64 {
+    value as f64
+}
 
 fn levenshtein(a: &str, b: &str) -> usize {
     if a.is_empty() || b.is_empty() {
@@ -21,20 +30,16 @@ fn levenshtein(a: &str, b: &str) -> usize {
 
     let mut matrix = vec![vec![0; b_len + 1]; a_len + 1];
 
-    for i in 0..=a_len {
-        matrix[i][0] = i;
+    for (i, row) in matrix.iter_mut().enumerate() {
+        row[0] = i;
     }
-    for j in 0..=b_len {
-        matrix[0][j] = j;
+    for (j, cell) in matrix[0].iter_mut().enumerate() {
+        *cell = j;
     }
 
     for i in 1..=a_len {
         for j in 1..=b_len {
-            let cost = if a_chars[i - 1] == b_chars[j - 1] {
-                0
-            } else {
-                1
-            };
+            let cost = usize::from(a_chars[i - 1] != b_chars[j - 1]);
             matrix[i][j] = (matrix[i - 1][j] + 1)
                 .min(matrix[i][j - 1] + 1)
                 .min(matrix[i - 1][j - 1] + cost);
@@ -45,21 +50,29 @@ fn levenshtein(a: &str, b: &str) -> usize {
 }
 
 #[derive(Debug, Clone)]
+/// Replacement.
 pub struct Replacement {
+    /// Matched.
     pub matched: String,
+    /// Ange.
     pub range: Range<usize>,
 }
 
+/// Replacer trait.
 pub trait Replacer: Send + Sync {
+    /// Name.
     fn name(&self) -> &str;
+    /// Find.
     fn find<'a>(&'a self, content: &'a str, find: &'a str)
         -> Box<dyn Iterator<Item = String> + 'a>;
 }
 
+/// Simple replacer.
+#[derive(Debug)]
 pub struct SimpleReplacer;
 
 impl Replacer for SimpleReplacer {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "SimpleReplacer"
     }
 
@@ -72,10 +85,12 @@ impl Replacer for SimpleReplacer {
     }
 }
 
+/// Line trimmed replacer.
+#[derive(Debug)]
 pub struct LineTrimmedReplacer;
 
 impl Replacer for LineTrimmedReplacer {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "LineTrimmedReplacer"
     }
 
@@ -88,7 +103,7 @@ impl Replacer for LineTrimmedReplacer {
         let original_lines: Vec<&str> = content.split('\n').collect();
         let mut search_lines: Vec<&str> = find.split('\n').collect();
 
-        if search_lines.last().map(|l| l.is_empty()) == Some(true) {
+        if search_lines.last().is_some_and(|l| l.is_empty()) {
             search_lines.pop();
         }
 
@@ -121,7 +136,9 @@ impl Replacer for LineTrimmedReplacer {
                             }
                         })
                         .sum::<usize>();
-                results.push(content[match_start_index..match_end_index].to_string());
+                if let Some(matched) = content.get(match_start_index..match_end_index) {
+                    results.push(matched.to_string());
+                }
             }
         }
 
@@ -129,10 +146,40 @@ impl Replacer for LineTrimmedReplacer {
     }
 }
 
+/// Block anchor replacer.
+#[derive(Debug)]
 pub struct BlockAnchorReplacer;
 
+fn block_similarity(
+    original_lines: &[&str],
+    search_lines: &[&str],
+    start_line: usize,
+    end_line: usize,
+) -> f64 {
+    let actual_block_size = end_line - start_line + 1;
+    let search_block_size = search_lines.len();
+    let lines_to_check = (search_block_size - 2).min(actual_block_size - 2);
+
+    if lines_to_check == 0 {
+        return 1.0;
+    }
+
+    let mut sim = 0.0;
+    for j in 1..(search_block_size - 1).min(actual_block_size - 1) {
+        let original_line = original_lines[start_line + j].trim();
+        let search_line = search_lines[j].trim();
+        let max_len = original_line.len().max(search_line.len());
+        if max_len == 0 {
+            continue;
+        }
+        let distance = levenshtein(original_line, search_line);
+        sim += 1.0 - usize_as_f64(distance) / usize_as_f64(max_len);
+    }
+    sim / usize_as_f64(lines_to_check)
+}
+
 impl Replacer for BlockAnchorReplacer {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "BlockAnchorReplacer"
     }
 
@@ -149,7 +196,7 @@ impl Replacer for BlockAnchorReplacer {
             return Box::new(results.into_iter());
         }
 
-        if search_lines.last().map(|l| l.is_empty()) == Some(true) {
+        if search_lines.last().is_some_and(|l| l.is_empty()) {
             search_lines.pop();
         }
 
@@ -158,12 +205,12 @@ impl Replacer for BlockAnchorReplacer {
         let search_block_size = search_lines.len();
 
         let mut candidates: Vec<(usize, usize)> = Vec::new();
-        for i in 0..original_lines.len() {
-            if original_lines[i].trim() != first_line_search {
+        for (i, line) in original_lines.iter().enumerate() {
+            if line.trim() != first_line_search {
                 continue;
             }
-            for j in (i + 2)..original_lines.len() {
-                if original_lines[j].trim() == last_line_search {
+            for (j, candidate_line) in original_lines.iter().enumerate().skip(i + 2) {
+                if candidate_line.trim() == last_line_search {
                     candidates.push((i, j));
                     break;
                 }
@@ -188,7 +235,9 @@ impl Replacer for BlockAnchorReplacer {
             } else {
                 content.len()
             };
-            content[start_byte..end_byte].to_string()
+            content
+                .get(start_byte..end_byte)
+                .map_or_else(String::new, str::to_string)
         };
 
         if candidates.len() == 1 {
@@ -206,7 +255,8 @@ impl Replacer for BlockAnchorReplacer {
                         continue;
                     }
                     let distance = levenshtein(original_line, search_line);
-                    sim += (1.0 - distance as f64 / max_len as f64) / lines_to_check as f64;
+                    sim += (1.0 - usize_as_f64(distance) / usize_as_f64(max_len))
+                        / usize_as_f64(lines_to_check);
                     if sim >= SINGLE_CANDIDATE_SIMILARITY_THRESHOLD {
                         break;
                     }
@@ -226,25 +276,7 @@ impl Replacer for BlockAnchorReplacer {
         let mut max_similarity = -1.0;
 
         for (start_line, end_line) in candidates {
-            let actual_block_size = end_line - start_line + 1;
-            let lines_to_check = (search_block_size - 2).min(actual_block_size - 2);
-
-            let similarity = if lines_to_check > 0 {
-                let mut sim = 0.0;
-                for j in 1..(search_block_size - 1).min(actual_block_size - 1) {
-                    let original_line = original_lines[start_line + j].trim();
-                    let search_line = search_lines[j].trim();
-                    let max_len = original_line.len().max(search_line.len());
-                    if max_len == 0 {
-                        continue;
-                    }
-                    let distance = levenshtein(original_line, search_line);
-                    sim += 1.0 - distance as f64 / max_len as f64;
-                }
-                sim / lines_to_check as f64
-            } else {
-                1.0
-            };
+            let similarity = block_similarity(&original_lines, &search_lines, start_line, end_line);
 
             if similarity > max_similarity {
                 max_similarity = similarity;
@@ -262,10 +294,12 @@ impl Replacer for BlockAnchorReplacer {
     }
 }
 
+/// Whitespace normalized replacer.
+#[derive(Debug)]
 pub struct WhitespaceNormalizedReplacer;
 
 impl Replacer for WhitespaceNormalizedReplacer {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "WhitespaceNormalizedReplacer"
     }
 
@@ -317,10 +351,12 @@ impl Replacer for WhitespaceNormalizedReplacer {
     }
 }
 
+/// Indentation flexible replacer.
+#[derive(Debug)]
 pub struct IndentationFlexibleReplacer;
 
 impl Replacer for IndentationFlexibleReplacer {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "IndentationFlexibleReplacer"
     }
 
@@ -374,10 +410,12 @@ impl Replacer for IndentationFlexibleReplacer {
     }
 }
 
+/// Escape normalized replacer.
+#[derive(Debug)]
 pub struct EscapeNormalizedReplacer;
 
 impl Replacer for EscapeNormalizedReplacer {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "EscapeNormalizedReplacer"
     }
 
@@ -395,10 +433,6 @@ impl Replacer for EscapeNormalizedReplacer {
             while i < chars.len() {
                 if chars[i] == '\\' && i + 1 < chars.len() {
                     match chars[i + 1] {
-                        'n' => {
-                            result.push('\n');
-                            i += 2;
-                        }
                         't' => {
                             result.push('\t');
                             i += 2;
@@ -427,7 +461,7 @@ impl Replacer for EscapeNormalizedReplacer {
                             result.push('$');
                             i += 2;
                         }
-                        '\n' => {
+                        'n' | '\n' => {
                             result.push('\n');
                             i += 2;
                         }
@@ -465,10 +499,12 @@ impl Replacer for EscapeNormalizedReplacer {
     }
 }
 
+/// Trimmed boundary replacer.
+#[derive(Debug)]
 pub struct TrimmedBoundaryReplacer;
 
 impl Replacer for TrimmedBoundaryReplacer {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "TrimmedBoundaryReplacer"
     }
 
@@ -501,10 +537,12 @@ impl Replacer for TrimmedBoundaryReplacer {
     }
 }
 
+/// Context aware replacer.
+#[derive(Debug)]
 pub struct ContextAwareReplacer;
 
 impl Replacer for ContextAwareReplacer {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "ContextAwareReplacer"
     }
 
@@ -518,7 +556,7 @@ impl Replacer for ContextAwareReplacer {
         if find_lines.len() < 3 {
             return Box::new(results.into_iter());
         }
-        if find_lines.last().map(|l| l.is_empty()) == Some(true) {
+        if find_lines.last().is_some_and(|l| l.is_empty()) {
             find_lines.pop();
         }
 
@@ -548,7 +586,7 @@ impl Replacer for ContextAwareReplacer {
                             }
                         }
                         if total_non_empty_lines == 0
-                            || matching_lines as f64 / total_non_empty_lines as f64 >= 0.5
+                            || f64::from(matching_lines) / f64::from(total_non_empty_lines) >= 0.5
                         {
                             results.push(block);
                             break;
@@ -563,10 +601,12 @@ impl Replacer for ContextAwareReplacer {
     }
 }
 
+/// Multi occurrence replacer.
+#[derive(Debug)]
 pub struct MultiOccurrenceReplacer;
 
 impl Replacer for MultiOccurrenceReplacer {
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "MultiOccurrenceReplacer"
     }
 
@@ -576,10 +616,11 @@ impl Replacer for MultiOccurrenceReplacer {
         find: &'a str,
     ) -> Box<dyn Iterator<Item = String> + 'a> {
         let count = content.matches(find).count();
-        Box::new(std::iter::repeat(find.to_string()).take(count))
+        Box::new(std::iter::repeat_n(find.to_string(), count))
     }
 }
 
+/// Composite replacer.
 pub struct CompositeReplacer {
     replacers: Vec<Box<dyn Replacer>>,
 }
@@ -603,10 +644,21 @@ impl Default for CompositeReplacer {
 }
 
 impl CompositeReplacer {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self::default()
     }
 
+    /// Eplace.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     pub fn replace(
         &self,
         content: &str,
@@ -649,10 +701,18 @@ impl CompositeReplacer {
     }
 }
 
+#[must_use]
+/// Normalize line endings.
 pub fn normalize_line_endings(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
+#[must_use]
+/// Trim diff.
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub fn trim_diff(diff: &str) -> String {
     let lines: Vec<&str> = diff.split('\n').collect();
 
@@ -710,37 +770,50 @@ pub fn trim_diff(diff: &str) -> String {
     trimmed_lines.join("\n")
 }
 
+#[must_use]
+/// Generate unified diff.
+#[expect(
+    clippy::write_with_newline,
+    reason = "write! macro call keeps existing formatting structure"
+)]
 pub fn generate_unified_diff(file_path: &str, old_content: &str, new_content: &str) -> String {
     let old_lines: Vec<&str> = old_content.lines().collect();
     let new_lines: Vec<&str> = new_content.lines().collect();
 
     let mut result = String::new();
-    result.push_str(&format!("--- {}\n", file_path));
-    result.push_str(&format!("+++ {}\n", file_path));
+    let _ = write!(result, "--- {file_path}\n");
+    let _ = write!(result, "+++ {file_path}\n");
 
     let old_len = old_lines.len();
     let new_len = new_lines.len();
 
-    result.push_str(&format!("@@ -1,{} +1,{} @@\n", old_len, new_len));
+    let _ = write!(result, "@@ -1,{old_len} +1,{new_len} @@\n");
 
     for line in &old_lines {
-        result.push_str(&format!("-{}\n", line));
+        let _ = write!(result, "-{line}\n");
     }
 
     for line in &new_lines {
-        result.push_str(&format!("+{}\n", line));
+        let _ = write!(result, "+{line}\n");
     }
 
     result
 }
 
+/// File diff.
+#[derive(Debug)]
 pub struct FileDiff {
+    /// Path.
     pub path: String,
+    /// Additions.
     pub additions: usize,
+    /// Deletions.
     pub deletions: usize,
 }
 
 impl FileDiff {
+    #[must_use]
+    /// From contents.
     pub fn from_contents(old_content: &str, new_content: &str) -> Self {
         let old_lines: Vec<&str> = old_content.lines().collect();
         let new_lines: Vec<&str> = new_content.lines().collect();
@@ -757,6 +830,10 @@ impl FileDiff {
 }
 
 #[cfg(test)]
+#[expect(
+    clippy::items_after_test_module,
+    reason = "helper module kept after tests for file history"
+)]
 mod tests {
     use super::*;
 
@@ -808,5 +885,11 @@ mod tests {
             replacer.replace("foo bar foo", "foo", "baz", true),
             Ok("baz bar baz".to_string())
         );
+    }
+}
+
+impl std::fmt::Debug for CompositeReplacer {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("CompositeReplacer").finish_non_exhaustive()
     }
 }

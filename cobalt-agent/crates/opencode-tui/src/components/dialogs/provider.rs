@@ -9,22 +9,32 @@ use ratatui::{
 
 use crate::theme::Theme;
 
-pub const DEFAULT_LOCAL_AI_HOST: &str = "debian.local";
-pub const DEFAULT_LOCAL_AI_PORT: &str = "8080";
+pub(super) const DEFAULT_LOCAL_AI_HOST: &str = "debian.local";
+pub(super) const DEFAULT_LOCAL_AI_PORT: &str = "8080";
 
 #[derive(Clone, Debug)]
+/// Provider.
 pub struct Provider {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Status.
     pub status: ProviderStatus,
+    /// Endpoint.
     pub endpoint: Option<String>,
+    /// Detail.
     pub detail: Option<String>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Provider status.
 pub enum ProviderStatus {
+    /// Connected variant.
     Connected,
+    /// Disconnected variant.
     Disconnected,
+    /// Error variant.
     Error,
 }
 
@@ -34,20 +44,34 @@ pub enum LocalAiField {
     Port,
 }
 
+/// Provider dialog.
+#[derive(Debug)]
 pub struct ProviderDialog {
+    /// Providers.
     pub providers: Vec<Provider>,
+    /// State.
     pub state: ListState,
+    /// Open.
     pub open: bool,
+    /// Setup mode.
     pub setup_mode: bool,
+    /// Selected provider.
     pub selected_provider: Option<Provider>,
+    /// Api key input.
     pub api_key_input: String,
+    /// Local ip input.
     pub local_ip_input: String,
+    /// Local port input.
     pub local_port_input: String,
+    /// Active field.
     pub active_field: LocalAiField,
+    /// Input mode.
     pub input_mode: bool,
 }
 
 impl ProviderDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             providers: Vec::new(),
@@ -63,6 +87,7 @@ impl ProviderDialog {
         }
     }
 
+    /// Open.
     pub fn open(&mut self) {
         self.open = true;
         self.setup_mode = false;
@@ -70,6 +95,7 @@ impl ProviderDialog {
         self.state.select(Some(0));
     }
 
+    /// Open setup.
     pub fn open_setup(&mut self) {
         self.open = true;
         self.setup_mode = true;
@@ -77,6 +103,7 @@ impl ProviderDialog {
         self.state.select(Some(0));
     }
 
+    /// Close.
     pub fn close(&mut self) {
         self.open = false;
         self.setup_mode = false;
@@ -88,16 +115,20 @@ impl ProviderDialog {
         self.active_field = LocalAiField::Ip;
     }
 
+    /// Exit input mode.
     pub fn exit_input_mode(&mut self) {
         self.input_mode = false;
         self.api_key_input.clear();
         self.active_field = LocalAiField::Ip;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Set providers.
     pub fn set_providers(&mut self, providers: Vec<Provider>) {
         self.providers = providers;
         if self.state.selected().is_none() && !self.providers.is_empty() {
@@ -105,6 +136,7 @@ impl ProviderDialog {
         }
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         if let Some(selected) = self.state.selected() {
             let new = selected.saturating_sub(1);
@@ -112,6 +144,7 @@ impl ProviderDialog {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         if let Some(selected) = self.state.selected() {
             let new = (selected + 1).min(self.providers.len().saturating_sub(1));
@@ -119,18 +152,22 @@ impl ProviderDialog {
         }
     }
 
+    #[must_use]
+    /// Selected provider.
     pub fn selected_provider(&self) -> Option<&Provider> {
         self.state.selected().and_then(|i| self.providers.get(i))
     }
 
+    #[must_use]
+    /// Is local ai selected.
     pub fn is_local_ai_selected(&self) -> bool {
         self.selected_provider
             .as_ref()
             .or_else(|| self.selected_provider())
-            .map(|p| p.id == "local-ai")
-            .unwrap_or(false)
+            .is_some_and(|p| p.id == "local-ai")
     }
 
+    /// Begin input.
     pub fn begin_input(&mut self, provider: Provider) {
         if provider.id == "local-ai" {
             let (host, port) = split_host_and_port(provider.endpoint.as_deref());
@@ -144,21 +181,25 @@ impl ProviderDialog {
         self.input_mode = true;
     }
 
-    pub fn toggle_local_field(&mut self) {
+    /// Toggle local field.
+    pub const fn toggle_local_field(&mut self) {
         self.active_field = match self.active_field {
             LocalAiField::Ip => LocalAiField::Port,
             LocalAiField::Port => LocalAiField::Ip,
         };
     }
 
-    pub fn focus_ip(&mut self) {
+    /// Focus ip.
+    pub const fn focus_ip(&mut self) {
         self.active_field = LocalAiField::Ip;
     }
 
-    pub fn focus_port(&mut self) {
+    /// Focus port.
+    pub const fn focus_port(&mut self) {
         self.active_field = LocalAiField::Port;
     }
 
+    /// Active input mut.
     pub fn active_input_mut(&mut self) -> &mut String {
         if self.is_local_ai_selected() {
             match self.active_field {
@@ -170,6 +211,7 @@ impl ProviderDialog {
         }
     }
 
+    /// Push input char.
     pub fn push_input_char(&mut self, c: char) {
         if self.is_local_ai_selected() && self.active_field == LocalAiField::Port {
             if c.is_ascii_digit() && self.local_port_input.len() < 5 {
@@ -180,6 +222,8 @@ impl ProviderDialog {
         }
     }
 
+    #[must_use]
+    /// Build connect input.
     pub fn build_connect_input(&self) -> String {
         if self.is_local_ai_selected() {
             let raw_host = self.local_ip_input.trim();
@@ -201,12 +245,11 @@ impl ProviderDialog {
                 let path = rest.strip_prefix(authority).unwrap_or("");
                 let has_port = authority
                     .rsplit_once(':')
-                    .map(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-                    .unwrap_or(false);
+                    .is_some_and(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
                 return if has_port {
                     host.trim_end_matches('/').to_string()
                 } else {
-                    format!("{}://{}:{}{}", scheme, authority, port, path)
+                    format!("{scheme}://{authority}:{port}{path}")
                         .trim_end_matches('/')
                         .to_string()
                 };
@@ -215,8 +258,7 @@ impl ProviderDialog {
             // If user typed host:port directly in the IP field, preserve it.
             let has_explicit_port = host
                 .rsplit_once(':')
-                .map(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()))
-                .unwrap_or(false);
+                .is_some_and(|(_, p)| !p.is_empty() && p.chars().all(|c| c.is_ascii_digit()));
             if has_explicit_port {
                 host.to_string()
             } else {
@@ -227,7 +269,16 @@ impl ProviderDialog {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::if_same_then_else,
+        reason = "branches intentionally kept separate for clarity/documentation"
+    )]
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -279,14 +330,14 @@ impl ProviderDialog {
                 let ip_display = if ip_active {
                     format!("> {}▏", self.local_ip_input)
                 } else if self.local_ip_input.is_empty() {
-                    format!("  {}", DEFAULT_LOCAL_AI_HOST)
+                    format!("  {DEFAULT_LOCAL_AI_HOST}")
                 } else {
                     format!("  {}", self.local_ip_input)
                 };
                 let port_display = if port_active {
                     format!("> {}▏", self.local_port_input)
                 } else if self.local_port_input.is_empty() {
-                    format!("  {}", DEFAULT_LOCAL_AI_PORT)
+                    format!("  {DEFAULT_LOCAL_AI_PORT}")
                 } else {
                     format!("  {}", self.local_port_input)
                 };
@@ -333,7 +384,7 @@ impl ProviderDialog {
                     content.insert(
                         2,
                         Line::from(Span::styled(
-                            format!("Current: {}", ep),
+                            format!("Current: {ep}"),
                             Style::default().fg(theme.text_muted),
                         )),
                     );
@@ -356,7 +407,7 @@ impl ProviderDialog {
                     Line::from(vec![
                         Span::styled("Provider: ", Style::default().fg(theme.text_muted)),
                         Span::styled(
-                            active.map(|p| p.name.as_str()).unwrap_or(""),
+                            active.map_or("", |p| p.name.as_str()),
                             Style::default().fg(theme.text),
                         ),
                     ]),
@@ -382,7 +433,7 @@ impl ProviderDialog {
                 frame.render_widget(paragraph, content_area);
             }
         } else {
-            let mut items: Vec<ListItem> = Vec::new();
+            let mut items: Vec<ListItem<'_>> = Vec::new();
             let mut cloud_header_inserted = false;
             for (i, p) in self.providers.iter().enumerate() {
                 if i == 0 && p.id == "local-ai" {
@@ -431,13 +482,13 @@ impl ProviderDialog {
                 ];
                 if let Some(detail) = &p.detail {
                     spans.push(Span::styled(
-                        format!("  [{}]", detail),
+                        format!("  [{detail}]"),
                         Style::default().fg(theme.success).patch(row_bg),
                     ));
                 }
                 if let Some(ep) = &p.endpoint {
                     spans.push(Span::styled(
-                        format!("  ({})", ep),
+                        format!("  ({ep})"),
                         Style::default().fg(theme.text_muted).patch(row_bg),
                     ));
                 }

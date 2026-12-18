@@ -7,7 +7,11 @@ use std::time::Duration;
 use tokio::sync::{Mutex, RwLock};
 
 use crate::oauth::McpOAuthManager;
-use crate::protocol::*;
+use crate::protocol::{
+    CallToolParams, CallToolResult, InitializeParams, InitializeResult, JsonRpcMessage,
+    JsonRpcNotification, JsonRpcRequest, JsonRpcResponse, ListToolsResult, ReadResourceParams,
+    ReadResourceResult, ServerCapabilities,
+};
 use crate::tool::McpToolRegistry;
 use crate::transport::{HttpTransport, McpTransport, SseTransport, StdioTransport};
 
@@ -22,35 +26,52 @@ use crate::transport::{HttpTransport, McpTransport, SseTransport, StdioTransport
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum McpStatus {
+    /// Connected variant.
     Connected,
+    /// Disabled variant.
     Disabled,
-    Failed { error: String },
+    /// Failed variant.
+    Failed {
+        /// Error reported while connecting.
+        error: String,
+    },
+    /// Needs auth variant.
     NeedsAuth,
-    NeedsClientRegistration { error: String },
+    /// Needs client registration variant.
+    NeedsClientRegistration {
+        /// Error reported while registering the client.
+        error: String,
+    },
 }
 
 impl McpStatus {
-    pub fn is_connected(&self) -> bool {
-        matches!(self, McpStatus::Connected)
+    #[must_use]
+    /// Is connected.
+    pub const fn is_connected(&self) -> bool {
+        matches!(self, Self::Connected)
     }
 
-    pub fn is_failed(&self) -> bool {
-        matches!(self, McpStatus::Failed { .. })
+    #[must_use]
+    /// Is failed.
+    pub const fn is_failed(&self) -> bool {
+        matches!(self, Self::Failed { .. })
     }
 
-    pub fn is_needs_auth(&self) -> bool {
-        matches!(self, McpStatus::NeedsAuth)
+    #[must_use]
+    /// Is needs auth.
+    pub const fn is_needs_auth(&self) -> bool {
+        matches!(self, Self::NeedsAuth)
     }
 }
 
 impl std::fmt::Display for McpStatus {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            McpStatus::Connected => write!(f, "connected"),
-            McpStatus::Disabled => write!(f, "disabled"),
-            McpStatus::Failed { error } => write!(f, "failed: {error}"),
-            McpStatus::NeedsAuth => write!(f, "needs_auth"),
-            McpStatus::NeedsClientRegistration { error } => {
+            Self::Connected => write!(f, "connected"),
+            Self::Disabled => write!(f, "disabled"),
+            Self::Failed { error } => write!(f, "failed: {error}"),
+            Self::NeedsAuth => write!(f, "needs_auth"),
+            Self::NeedsClientRegistration { error } => {
                 write!(f, "needs_client_registration: {error}")
             }
         }
@@ -62,29 +83,38 @@ impl std::fmt::Display for McpStatus {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, thiserror::Error)]
+/// Mcp client error.
 pub enum McpClientError {
     #[error("Transport error: {0}")]
+    /// Transport error variant.
     TransportError(String),
 
     #[error("Protocol error: {0}")]
+    /// Protocol error variant.
     ProtocolError(String),
 
     #[error("Server error: {0}")]
+    /// Server error variant.
     ServerError(String),
 
     #[error("Not initialized")]
+    /// Not initialized variant.
     NotInitialized,
 
     #[error("Tool not found: {0}")]
+    /// Tool not found variant.
     ToolNotFound(String),
 
     #[error("Timeout")]
+    /// Timeout variant.
     Timeout,
 
     #[error("Unauthorized")]
+    /// Unauthorized variant.
     Unauthorized,
 
     #[error("OAuth error: {0}")]
+    /// O auth error variant.
     OAuthError(String),
 }
 
@@ -93,11 +123,17 @@ pub enum McpClientError {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
+/// Mcp server config.
 pub struct McpServerConfig {
+    /// Name.
     pub name: String,
+    /// Command.
     pub command: String,
+    /// Args.
     pub args: Vec<String>,
+    /// Env.
     pub env: Option<Vec<(String, String)>>,
+    /// Timeout ms.
     pub timeout_ms: Option<u64>,
 }
 
@@ -120,6 +156,7 @@ enum RegistryConnectionConfig {
 // McpClient
 // ---------------------------------------------------------------------------
 
+/// Mcp client.
 pub struct McpClient {
     server_name: String,
     transport: Mutex<Option<Box<dyn McpTransport>>>,
@@ -135,9 +172,20 @@ pub struct McpClient {
     tools_changed: std::sync::atomic::AtomicBool,
 }
 
+impl std::fmt::Debug for McpClient {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpClient")
+            .field("server_name", &self.server_name)
+            .field("timeout_ms", &self.timeout_ms)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Mcp tools changed event constant.
 pub static MCP_TOOLS_CHANGED_EVENT: BusEventDef = BusEventDef::new("mcp.tools.changed");
 
 impl McpClient {
+    /// New.
     pub fn new(server_name: String, tool_registry: Arc<McpToolRegistry>) -> Self {
         Self {
             server_name,
@@ -154,11 +202,15 @@ impl McpClient {
         }
     }
 
-    pub fn with_timeout(mut self, timeout_ms: u64) -> Self {
+    /// With timeout.
+    #[must_use]
+    pub const fn with_timeout(mut self, timeout_ms: u64) -> Self {
         self.timeout_ms = timeout_ms;
         self
     }
 
+    /// With bus.
+    #[must_use]
     pub fn with_bus(mut self, bus: Arc<Bus>) -> Self {
         self.bus = Some(bus);
         self
@@ -172,10 +224,12 @@ impl McpClient {
 
     // -- Status accessors ----------------------------------------------------
 
+    /// Status.
     pub async fn status(&self) -> McpStatus {
         self.status.read().await.clone()
     }
 
+    /// Set status.
     pub async fn set_status(&self, status: McpStatus) {
         let mut guard = self.status.write().await;
         *guard = status;
@@ -184,6 +238,10 @@ impl McpClient {
     // -- Factory helpers -----------------------------------------------------
 
     /// Create a client that communicates over stdio with a child process.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn stdio(
         server_name: String,
         tool_registry: Arc<McpToolRegistry>,
@@ -193,7 +251,11 @@ impl McpClient {
         client.connect_stdio(config).await?;
         Ok(client)
     }
-    /// Create a client that communicates over StreamableHTTP.
+    /// Create a client that communicates over `StreamableHTTP`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn http(
         server_name: String,
         tool_registry: Arc<McpToolRegistry>,
@@ -206,6 +268,10 @@ impl McpClient {
     }
 
     /// Create a client that communicates over SSE.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn sse(
         server_name: String,
         tool_registry: Arc<McpToolRegistry>,
@@ -219,6 +285,11 @@ impl McpClient {
 
     // -- Connection methods ---------------------------------------------------
 
+    /// Connect stdio.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn connect_stdio(&self, config: McpServerConfig) -> Result<(), McpClientError> {
         let result = self.connect_stdio_inner(config).await;
         match &result {
@@ -234,7 +305,7 @@ impl McpClient {
     }
 
     async fn connect_stdio_inner(&self, config: McpServerConfig) -> Result<(), McpClientError> {
-        let transport = StdioTransport::new(&config.command, &config.args, config.env).await?;
+        let transport = StdioTransport::new(&config.command, &config.args, config.env)?;
         {
             let mut t = self.transport.lock().await;
             *t = Some(Box::new(transport));
@@ -243,6 +314,11 @@ impl McpClient {
         self.load_tools().await?;
         Ok(())
     }
+    /// Connect http.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn connect_http(
         &self,
         url: String,
@@ -298,6 +374,11 @@ impl McpClient {
         self.load_tools().await?;
         Ok(())
     }
+    /// Connect sse.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn connect_sse(
         &self,
         url: String,
@@ -351,7 +432,7 @@ impl McpClient {
 
     // -- Internal helpers ----------------------------------------------------
 
-    async fn next_id(&self) -> u64 {
+    fn next_id(&self) -> u64 {
         self.request_id.fetch_add(1, Ordering::SeqCst) + 1
     }
     async fn send_request(
@@ -359,7 +440,7 @@ impl McpClient {
         method: &str,
         params: Option<serde_json::Value>,
     ) -> Result<JsonRpcResponse, McpClientError> {
-        let id = self.next_id().await;
+        let id = self.next_id();
         let request = JsonRpcRequest::new(id, method);
         let request = if let Some(p) = params {
             request.with_params(p)
@@ -372,6 +453,7 @@ impl McpClient {
             let guard = self.transport.lock().await;
             let transport = guard.as_ref().ok_or(McpClientError::NotInitialized)?;
             transport.send(&request).await?;
+            drop(guard);
         }
 
         // Re-acquire for receive.
@@ -382,10 +464,9 @@ impl McpClient {
             match transport.receive().await? {
                 Some(JsonRpcMessage::Response(resp)) if resp.id == id => break resp,
                 Some(JsonRpcMessage::Notification(notif)) => {
-                    self.handle_notification(notif).await;
-                    continue;
+                    self.handle_notification(notif);
                 }
-                Some(_) => continue,
+                Some(_) => {}
                 None => {
                     return Err(McpClientError::TransportError(
                         "Connection closed".to_string(),
@@ -393,6 +474,7 @@ impl McpClient {
                 }
             }
         };
+        drop(guard);
 
         if let Some(error) = response.error {
             return Err(McpClientError::ServerError(error.message));
@@ -407,7 +489,7 @@ impl McpClient {
         params: Option<serde_json::Value>,
         timeout_ms: u64,
     ) -> Result<JsonRpcResponse, McpClientError> {
-        let id = self.next_id().await;
+        let id = self.next_id();
         let request = JsonRpcRequest::new(id, method);
         let request = if let Some(p) = params {
             request.with_params(p)
@@ -419,6 +501,7 @@ impl McpClient {
             let guard = self.transport.lock().await;
             let transport = guard.as_ref().ok_or(McpClientError::NotInitialized)?;
             transport.send(&request).await?;
+            drop(guard);
         }
 
         let guard = self.transport.lock().await;
@@ -438,10 +521,9 @@ impl McpClient {
                     if Self::is_progress_notification(&notif) {
                         deadline = tokio::time::Instant::now() + timeout_duration;
                     }
-                    self.handle_notification(notif).await;
-                    continue;
+                    self.handle_notification(notif);
                 }
-                Some(_) => continue,
+                Some(_) => {}
                 None => {
                     return Err(McpClientError::TransportError(
                         "Connection closed".to_string(),
@@ -449,6 +531,7 @@ impl McpClient {
                 }
             }
         };
+        drop(guard);
 
         if let Some(error) = response.error {
             return Err(McpClientError::ServerError(error.message));
@@ -490,7 +573,11 @@ impl McpClient {
     }
 
     /// Handle a server notification received during request/response.
-    async fn handle_notification(&self, notif: JsonRpcNotification) {
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
+    fn handle_notification(&self, notif: JsonRpcNotification) {
         match notif.method.as_str() {
             "notifications/tools/list_changed" => {
                 tracing::info!(
@@ -527,6 +614,10 @@ impl McpClient {
 
     /// If the server sent a `tools/list_changed` notification, reload tools.
     /// Call this after operations that might trigger notifications.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn refresh_tools_if_needed(&self) -> Result<(), McpClientError> {
         if self.tools_changed.swap(false, Ordering::SeqCst) {
             self.load_tools().await?;
@@ -561,6 +652,11 @@ impl McpClient {
         Ok(())
     }
 
+    /// Call tool.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn call_tool(
         &self,
         name: &str,
@@ -593,6 +689,11 @@ impl McpClient {
         Ok(result)
     }
 
+    /// Ead resource.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn read_resource(&self, uri: &str) -> Result<ReadResourceResult, McpClientError> {
         let params = ReadResourceParams {
             uri: uri.to_string(),
@@ -619,12 +720,18 @@ impl McpClient {
         Ok(result)
     }
 
+    /// Close.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn close(&self) -> Result<(), McpClientError> {
         let mut transport = self.transport.lock().await;
         if let Some(t) = transport.as_ref() {
             t.close().await?;
         }
         *transport = None;
+        drop(transport);
 
         self.tool_registry.clear_server(&self.server_name).await;
         self.set_status(McpStatus::Disabled).await;
@@ -632,10 +739,12 @@ impl McpClient {
         Ok(())
     }
 
+    /// Server name.
     pub fn server_name(&self) -> &str {
         &self.server_name
     }
 
+    /// Is initialized.
     pub async fn is_initialized(&self) -> bool {
         *self.initialized.read().await
     }
@@ -645,6 +754,7 @@ impl McpClient {
 // McpClientRegistry
 // ---------------------------------------------------------------------------
 
+/// Mcp client registry.
 pub struct McpClientRegistry {
     clients: RwLock<HashMap<String, Arc<McpClient>>>,
     tool_registry: Arc<McpToolRegistry>,
@@ -655,12 +765,20 @@ pub struct McpClientRegistry {
     connection_configs: RwLock<HashMap<String, RegistryConnectionConfig>>,
     logs: RwLock<HashMap<String, Vec<String>>>,
 }
+
+impl std::fmt::Debug for McpClientRegistry {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("McpClientRegistry").finish_non_exhaustive()
+    }
+}
 impl McpClientRegistry {
     /// The live client for a started server, so a tool call can be forwarded to it.
     pub async fn client(&self, name: &str) -> Option<Arc<McpClient>> {
         self.clients.read().await.get(name).cloned()
     }
 
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             clients: RwLock::new(HashMap::new()),
@@ -672,6 +790,8 @@ impl McpClientRegistry {
         }
     }
 
+    /// With bus.
+    #[must_use]
     pub fn with_bus(mut self, bus: Arc<Bus>) -> Self {
         self.bus = Some(bus);
         self
@@ -713,6 +833,11 @@ impl McpClientRegistry {
 
     // -- Client management ---------------------------------------------------
 
+    /// Add stdio.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn add_stdio(
         &self,
         config: McpServerConfig,
@@ -744,12 +869,16 @@ impl McpClientRegistry {
             Err(e) => {
                 let status = client.status().await;
                 self.set_status(&name, status).await;
-                self.log_event(&name, format!("Connect failed: {}", e))
-                    .await;
+                self.log_event(&name, format!("Connect failed: {e}")).await;
                 Err(e)
             }
         }
     }
+    /// Add http.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn add_http(
         &self,
         name: String,
@@ -786,13 +915,17 @@ impl McpClientRegistry {
             Err(e) => {
                 let status = client.status().await;
                 self.set_status(&name, status).await;
-                self.log_event(&name, format!("Connect failed: {}", e))
-                    .await;
+                self.log_event(&name, format!("Connect failed: {e}")).await;
                 Err(e)
             }
         }
     }
 
+    /// Add sse.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn add_sse(
         &self,
         name: String,
@@ -829,14 +962,17 @@ impl McpClientRegistry {
             Err(e) => {
                 let status = client.status().await;
                 self.set_status(&name, status).await;
-                self.log_event(&name, format!("Connect failed: {}", e))
-                    .await;
+                self.log_event(&name, format!("Connect failed: {e}")).await;
                 Err(e)
             }
         }
     }
 
     /// Backwards-compatible alias for `add_stdio`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn add_client(
         &self,
         config: McpServerConfig,
@@ -844,10 +980,16 @@ impl McpClientRegistry {
         self.add_stdio(config).await
     }
 
+    /// Get.
     pub async fn get(&self, name: &str) -> Option<Arc<McpClient>> {
         self.clients.read().await.get(name).cloned()
     }
 
+    /// Emove.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn remove(&self, name: &str) -> Result<(), McpClientError> {
         let client = self.clients.write().await.remove(name);
         if let Some(client) = client {
@@ -858,6 +1000,7 @@ impl McpClientRegistry {
         Ok(())
     }
 
+    /// List.
     pub async fn list(&self) -> Vec<(String, Arc<McpClient>)> {
         self.clients
             .read()
@@ -867,10 +1010,12 @@ impl McpClientRegistry {
             .collect()
     }
 
+    /// Tool registry.
     pub fn tool_registry(&self) -> Arc<McpToolRegistry> {
         self.tool_registry.clone()
     }
 
+    /// Get logs.
     pub async fn get_logs(&self, name: &str) -> Vec<String> {
         self.logs
             .read()
@@ -880,6 +1025,11 @@ impl McpClientRegistry {
             .unwrap_or_default()
     }
 
+    /// Estart.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn restart(&self, name: &str) -> Result<Arc<McpClient>, McpClientError> {
         self.log_event(name, "Restart requested").await;
 
@@ -890,10 +1040,11 @@ impl McpClientRegistry {
             .get(name)
             .cloned()
             .ok_or_else(|| {
-                McpClientError::ProtocolError(format!("No restart config found for {}", name))
+                McpClientError::ProtocolError(format!("No restart config found for {name}"))
             })?;
 
-        if let Some(client) = self.clients.write().await.remove(name) {
+        let removed = self.clients.write().await.remove(name);
+        if let Some(client) = removed {
             client.close().await?;
         }
 
@@ -1044,13 +1195,11 @@ mod tests {
             *guard = Some(Box::new(transport));
         }
 
-        client
-            .handle_notification(JsonRpcNotification {
-                jsonrpc: "2.0".to_string(),
-                method: "notifications/tools/list_changed".to_string(),
-                params: None,
-            })
-            .await;
+        client.handle_notification(JsonRpcNotification {
+            jsonrpc: "2.0".to_string(),
+            method: "notifications/tools/list_changed".to_string(),
+            params: None,
+        });
 
         client
             .refresh_tools_if_needed()

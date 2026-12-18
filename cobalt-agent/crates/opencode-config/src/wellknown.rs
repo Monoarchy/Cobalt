@@ -50,17 +50,15 @@ fn auth_json_path() -> PathBuf {
     )
 }
 
-/// Reads `auth.json` and returns only the wellknown entries (url -> WellKnownAuth).
+/// Reads `auth.json` and returns only the wellknown entries (url -> `WellKnownAuth`).
 fn read_wellknown_entries() -> HashMap<String, WellKnownAuth> {
     let path = auth_json_path();
-    let content = match std::fs::read_to_string(&path) {
-        Ok(c) => c,
-        Err(_) => return HashMap::new(),
+    let Ok(content) = std::fs::read_to_string(&path) else {
+        return HashMap::new();
     };
 
-    let raw: HashMap<String, serde_json::Value> = match serde_json::from_str(&content) {
-        Ok(v) => v,
-        Err(_) => return HashMap::new(),
+    let Ok(raw) = serde_json::from_str::<HashMap<String, serde_json::Value>>(&content) else {
+        return HashMap::new();
     };
 
     let mut result = HashMap::new();
@@ -132,7 +130,7 @@ async fn fetch_wellknown_config(client: &reqwest::Client, endpoint: &str) -> Res
     let wk: WellKnownResponse = resp.json().await?;
     let config_value = wk
         .config
-        .unwrap_or(serde_json::Value::Object(Default::default()));
+        .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()));
     let config: Config = serde_json::from_value(config_value)?;
     Ok(config)
 }
@@ -141,26 +139,23 @@ fn get_cached(url: &str) -> Option<Config> {
     let guard = CACHE.lock().ok()?;
     let map = guard.as_ref()?;
     let entry = map.get(url)?;
-    if entry.fetched_at.elapsed() < CACHE_TTL {
-        Some(entry.config.clone())
-    } else {
-        None
-    }
+    let config = (entry.fetched_at.elapsed() < CACHE_TTL).then(|| entry.config.clone());
+    drop(guard);
+    config
 }
 
 fn set_cached(url: String, config: Config) {
-    let mut guard = match CACHE.lock() {
-        Ok(g) => g,
-        Err(_) => return,
+    let Ok(mut guard) = CACHE.lock() else {
+        return;
     };
-    let map = guard.get_or_insert_with(HashMap::new);
-    map.insert(
+    drop(guard.get_or_insert_with(HashMap::new).insert(
         url,
         CacheEntry {
             config,
             fetched_at: Instant::now(),
         },
-    );
+    ));
+    drop(guard);
 }
 
 /// Clears the wellknown config cache. Useful for testing or forced refresh.
@@ -199,7 +194,7 @@ mod tests {
         }
 
         assert_eq!(result.len(), 1);
-        let entry = result.get("https://corp.example.com").unwrap();
+        let entry = &result["https://corp.example.com"];
         assert_eq!(entry.key, "CORP_TOKEN");
         assert_eq!(entry.token, "secret-123");
     }

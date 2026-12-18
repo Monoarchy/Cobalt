@@ -22,6 +22,7 @@ pub use runtime::{detect_runtime, JsRuntime};
 use crate::HookEvent;
 
 /// Map a TS hook name string to the corresponding `HookEvent` variant.
+#[must_use]
 pub fn hook_name_to_event(name: &str) -> Option<HookEvent> {
     match name {
         "chat.headers" => Some(HookEvent::ChatHeaders),

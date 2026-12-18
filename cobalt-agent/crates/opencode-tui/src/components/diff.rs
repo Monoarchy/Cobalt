@@ -8,28 +8,43 @@ use ratatui::{
 
 use crate::theme::Theme;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Diff mode.
 pub enum DiffMode {
+    /// Split variant.
     Split,
+    /// Unified variant.
     Unified,
 }
 
 #[derive(Clone, Debug)]
+/// Diff line.
 pub struct DiffLine {
+    /// Content.
     pub content: String,
+    /// Line type.
     pub line_type: DiffLineType,
+    /// Old line num.
     pub old_line_num: Option<u32>,
+    /// New line num.
     pub new_line_num: Option<u32>,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Diff line type.
 pub enum DiffLineType {
+    /// Context variant.
     Context,
+    /// Added variant.
     Added,
+    /// Removed variant.
     Removed,
+    /// Hunk header variant.
     HunkHeader,
 }
 
+/// Diff view.
+#[derive(Debug)]
 pub struct DiffView {
     lines: Vec<DiffLine>,
     mode: DiffMode,
@@ -37,7 +52,9 @@ pub struct DiffView {
 }
 
 impl DiffView {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self {
             lines: Vec::new(),
             mode: DiffMode::Unified,
@@ -45,12 +62,16 @@ impl DiffView {
         }
     }
 
+    #[must_use]
+    /// With content.
     pub fn with_content(mut self, content: &str) -> Self {
         self.parse_diff(content);
         self
     }
 
-    pub fn with_mode(mut self, mode: DiffMode) -> Self {
+    #[must_use]
+    /// With mode.
+    pub const fn with_mode(mut self, mode: DiffMode) -> Self {
         self.mode = mode;
         self
     }
@@ -74,7 +95,7 @@ impl DiffView {
                     false,
                 )
             } else if line.starts_with('+') && !line.starts_with("+++") {
-                let content = line[1..].to_string();
+                let content = line.strip_prefix('+').unwrap_or(line).to_string();
                 let num = new_line;
                 new_line += 1;
                 (
@@ -87,7 +108,7 @@ impl DiffView {
                     true,
                 )
             } else if line.starts_with('-') && !line.starts_with("---") {
-                let content = line[1..].to_string();
+                let content = line.strip_prefix('-').unwrap_or(line).to_string();
                 let num = old_line;
                 old_line += 1;
                 (
@@ -103,7 +124,7 @@ impl DiffView {
                 let content = if line.is_empty() {
                     " ".to_string()
                 } else {
-                    line[1..].to_string()
+                    line.strip_prefix(' ').unwrap_or(line).to_string()
                 };
                 let o = old_line;
                 let n = new_line;
@@ -149,11 +170,13 @@ impl DiffView {
         }
     }
 
-    pub fn set_mode(&mut self, mode: DiffMode) {
+    /// Set mode.
+    pub const fn set_mode(&mut self, mode: DiffMode) {
         self.mode = mode;
     }
 
     /// Convert diff lines to ratatui Lines for embedding in other widgets.
+    #[must_use]
     pub fn to_lines(&self, theme: &Theme) -> Vec<Line<'static>> {
         let mut lines = Vec::new();
 
@@ -167,11 +190,10 @@ impl DiffView {
                 DiffLineType::Context => Span::styled("  ", Style::default().fg(theme.text_muted)),
             };
 
-            let line_num = if let Some(n) = diff_line.new_line_num.or(diff_line.old_line_num) {
-                format!("{:4} ", n)
-            } else {
-                "     ".to_string()
-            };
+            let line_num = diff_line
+                .new_line_num
+                .or(diff_line.old_line_num)
+                .map_or_else(|| "     ".to_string(), |n| format!("{n:4} "));
 
             let line_style = match diff_line.line_type {
                 DiffLineType::Added => Style::default().fg(theme.diff_added),
@@ -190,19 +212,22 @@ impl DiffView {
         lines
     }
 
-    pub fn scroll_up(&mut self) {
+    /// Scroll up.
+    pub const fn scroll_up(&mut self) {
         if self.scroll_offset > 0 {
             self.scroll_offset -= 1;
         }
     }
 
-    pub fn scroll_down(&mut self, max: u16) {
+    /// Scroll down.
+    pub const fn scroll_down(&mut self, max: u16) {
         if self.scroll_offset < max {
             self.scroll_offset += 1;
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if self.lines.is_empty() {
             let empty = Paragraph::new("No changes")
                 .block(Block::default().title(" Diff ").borders(Borders::ALL))
@@ -220,7 +245,7 @@ impl DiffView {
         }
     }
 
-    fn render_unified(&self, frame: &mut Frame, area: Rect, theme: &Theme, width: usize) {
+    fn render_unified(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, width: usize) {
         let mut lines = Vec::new();
 
         for diff_line in &self.lines {
@@ -233,11 +258,10 @@ impl DiffView {
                 DiffLineType::Context => Span::styled("  ", Style::default().fg(theme.text_muted)),
             };
 
-            let line_num = if let Some(n) = diff_line.new_line_num.or(diff_line.old_line_num) {
-                format!("{:4} ", n)
-            } else {
-                "     ".to_string()
-            };
+            let line_num = diff_line
+                .new_line_num
+                .or(diff_line.old_line_num)
+                .map_or_else(|| "     ".to_string(), |n| format!("{n:4} "));
 
             let line_style = match diff_line.line_type {
                 DiffLineType::Added => Style::default().fg(theme.diff_added),
@@ -275,7 +299,7 @@ impl DiffView {
         frame.render_widget(paragraph, area);
     }
 
-    fn render_split(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    fn render_split(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let constraints = vec![Constraint::Percentage(50), Constraint::Percentage(50)];
         let chunks = Layout::default()
             .direction(Direction::Horizontal)

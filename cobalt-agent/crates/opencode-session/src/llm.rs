@@ -10,13 +10,12 @@ use opencode_provider::{
 };
 
 use crate::compaction::{CompactionConfig, CompactionEngine, ModelLimits, TokenUsage};
-use crate::message_v2::{
-    CompletedTime, ErrorTime, RunningTime, ToolState,
-};
+use crate::message_v2::{CompletedTime, ErrorTime, RunningTime, ToolState};
 use crate::retry::{self, ApiErrorInfo};
 use crate::snapshot::{Snapshot, SnapshotPatch};
 use crate::{MessageError, MessageInfo, MessageUsage, MessageWithParts, Part};
 
+/// Output token max constant.
 pub const OUTPUT_TOKEN_MAX: u64 = 8192;
 
 /// Doom loop detection threshold: if the last N tool calls are identical,
@@ -24,33 +23,55 @@ pub const OUTPUT_TOKEN_MAX: u64 = 8192;
 const DOOM_LOOP_THRESHOLD: usize = 3;
 
 #[derive(Debug, Clone)]
+/// Llm agent.
 pub struct LlmAgent {
+    /// Name.
     pub name: String,
+    /// System prompt.
     pub system_prompt: Option<String>,
+    /// Temperature.
     pub temperature: Option<f32>,
+    /// Top p.
     pub top_p: Option<f32>,
+    /// Max tokens.
     pub max_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone)]
+/// Llm model ref.
 pub struct LlmModelRef {
+    /// Model id.
     pub model_id: String,
+    /// Provider id.
     pub provider_id: String,
 }
 
+/// Stream input.
+#[derive(Debug)]
 pub struct StreamInput {
+    /// User.
     pub user: MessageInfo,
+    /// Session id.
     pub session_id: String,
+    /// Model.
     pub model: LlmModelRef,
+    /// Agent.
     pub agent: LlmAgent,
+    /// System.
     pub system: Vec<String>,
+    /// Abort.
     pub abort: tokio_util::sync::CancellationToken,
+    /// Messages.
     pub messages: Vec<Message>,
+    /// Small.
     pub small: bool,
+    /// Tools.
     pub tools: HashMap<String, ToolDefinition>,
+    /// Etries.
     pub retries: Option<u32>,
+    /// Tool choice.
     pub tool_choice: Option<ToolChoice>,
-    /// Model pricing: cost per million tokens (input, output, cache_read, cache_write)
+    /// Model pricing: cost per million tokens (input, output, `cache_read`, `cache_write`)
     pub cost_rates: Option<CostRates>,
     /// Project working directory for git snapshot tracking.
     /// If None, snapshot tracking is skipped.
@@ -60,30 +81,46 @@ pub struct StreamInput {
 /// Per-million-token cost rates for a model
 #[derive(Debug, Clone, Default)]
 pub struct CostRates {
+    /// Input.
     pub input: f64,
+    /// Output.
     pub output: f64,
+    /// Cache read.
     pub cache_read: f64,
+    /// Cache write.
     pub cache_write: f64,
     /// Optional "experimentalOver200K" pricing tier used when total token volume exceeds 200k.
     pub over_200k: Option<CostRateTier>,
 }
 
 #[derive(Debug, Clone, Default)]
+/// Cost rate tier.
 pub struct CostRateTier {
+    /// Input.
     pub input: f64,
+    /// Output.
     pub output: f64,
+    /// Cache read.
     pub cache_read: f64,
+    /// Cache write.
     pub cache_write: f64,
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Tool choice.
 pub enum ToolChoice {
+    /// Auto variant.
     Auto,
+    /// Required variant.
     Required,
+    /// None variant.
     None,
 }
 
+/// Stream output.
+#[derive(Debug)]
 pub struct StreamOutput {
+    /// Events.
     pub events: tokio::sync::mpsc::Receiver<StreamEvent>,
 }
 
@@ -103,10 +140,13 @@ pub enum ProcessResult {
 }
 
 /// Additional processor-side signals to be consumed by callers (e.g. permission flow).
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ProcessorEvent {
+    /// Doom loop detected variant.
     DoomLoopDetected {
+        /// Tool name.
         tool_name: String,
+        /// Input.
         input: serde_json::Value,
     },
 }
@@ -153,6 +193,7 @@ struct TextState {
 
 /// Full stream processor with state management, retry, doom-loop detection,
 /// and abort handling — matching the TS `SessionProcessor.create()`.
+#[derive(Debug)]
 pub struct StreamProcessor {
     /// Map of reasoning block id -> state.
     reasoning_map: HashMap<String, ReasoningState>,
@@ -199,10 +240,13 @@ struct CompletedToolRecord {
     input: serde_json::Value,
 }
 
+/// Llm processor.
+#[derive(Debug)]
 pub struct LlmProcessor;
 
 impl StreamProcessor {
     /// Create a new stream processor for a given assistant message.
+    #[must_use]
     pub fn new(session_id: String, assistant_message_id: String) -> Self {
         Self {
             reasoning_map: HashMap::new(),
@@ -227,22 +271,26 @@ impl StreamProcessor {
     }
 
     /// Get the accumulated cost.
-    pub fn cost(&self) -> f64 {
+    #[must_use]
+    pub const fn cost(&self) -> f64 {
         self.cost
     }
 
     /// Get the latest token usage.
-    pub fn tokens(&self) -> Option<&MessageUsage> {
+    #[must_use]
+    pub const fn tokens(&self) -> Option<&MessageUsage> {
         self.tokens.as_ref()
     }
 
     /// Get the finish reason.
+    #[must_use]
     pub fn finish_reason(&self) -> Option<&str> {
         self.finish_reason.as_deref()
     }
 
     /// Get the error, if any.
-    pub fn error(&self) -> Option<&MessageError> {
+    #[must_use]
+    pub const fn error(&self) -> Option<&MessageError> {
         self.error.as_ref()
     }
 
@@ -257,6 +305,7 @@ impl StreamProcessor {
     }
 
     /// Look up a tool part by its call ID.
+    #[must_use]
     pub fn part_from_tool_call(&self, tool_call_id: &str) -> Option<&ToolCallState> {
         self.tool_calls.get(tool_call_id)
     }
@@ -383,6 +432,14 @@ impl StreamProcessor {
     }
 
     /// Process a single stream attempt.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::used_underscore_binding,
+        reason = "underscore name distinguishes local alias from field"
+    )]
     async fn process_stream(
         &mut self,
         input: &StreamInput,
@@ -396,10 +453,6 @@ impl StreamProcessor {
             }
 
             match event {
-                StreamEvent::Start => {
-                    // Session is now busy — already set by caller
-                }
-
                 // ============================================================
                 // Reasoning events
                 // ============================================================
@@ -437,13 +490,10 @@ impl StreamProcessor {
                 // Tool input streaming events
                 // ============================================================
                 StreamEvent::ToolInputStart { id, tool_name } => {
-                    let part_id = self
-                        .tool_calls
-                        .get(&id)
-                        .map(|tc| tc.part_id.clone())
-                        .unwrap_or_else(|| {
-                            opencode_core::id::create(opencode_core::id::Prefix::Part, true, None)
-                        });
+                    let part_id = self.tool_calls.get(&id).map_or_else(
+                        || opencode_core::id::create(opencode_core::id::Prefix::Part, true, None),
+                        |tc| tc.part_id.clone(),
+                    );
 
                     self.tool_calls.insert(
                         id.clone(),
@@ -467,21 +517,14 @@ impl StreamProcessor {
                     }
                 }
 
-                StreamEvent::ToolInputEnd { id: _ } => {
-                    // Input fully received; the ToolCallEnd event will finalize
-                }
-
                 // ============================================================
                 // Tool call lifecycle (full call assembled)
                 // ============================================================
                 StreamEvent::ToolCallStart { id, name } => {
-                    let part_id = self
-                        .tool_calls
-                        .get(&id)
-                        .map(|tc| tc.part_id.clone())
-                        .unwrap_or_else(|| {
-                            opencode_core::id::create(opencode_core::id::Prefix::Part, true, None)
-                        });
+                    let part_id = self.tool_calls.get(&id).map_or_else(
+                        || opencode_core::id::create(opencode_core::id::Prefix::Part, true, None),
+                        |tc| tc.part_id.clone(),
+                    );
 
                     self.tool_calls.insert(
                         id.clone(),
@@ -509,7 +552,7 @@ impl StreamProcessor {
                     let now = chrono::Utc::now().timestamp_millis();
 
                     if let Some(tc) = self.tool_calls.get_mut(&id) {
-                        tc.tool_name = name.clone();
+                        tc.tool_name.clone_from(&name);
                         tc.parsed_input = input.clone();
                         tc.state = ToolState::Running {
                             input: input.clone(),
@@ -671,7 +714,7 @@ impl StreamProcessor {
                     );
 
                     self.cost += step_cost;
-                    let mut usage_with_cost = step_usage.clone();
+                    let mut usage_with_cost = step_usage;
                     usage_with_cost.total_cost = step_cost;
                     self.tokens = Some(usage_with_cost.clone());
                     self.finish_reason = finish_reason;
@@ -715,17 +758,18 @@ impl StreamProcessor {
                 // ============================================================
                 // Terminal events
                 // ============================================================
-                StreamEvent::Finish => {}
-
                 StreamEvent::Done => {
                     break;
                 }
 
                 StreamEvent::Error(e) => {
-                    return Err(anyhow::anyhow!("Stream error: {}", e));
+                    return Err(anyhow::anyhow!("Stream error: {e}"));
                 }
 
-                StreamEvent::Usage { .. } => {}
+                StreamEvent::Start
+                | StreamEvent::ToolInputEnd { id: _ }
+                | StreamEvent::Finish
+                | StreamEvent::Usage { .. } => {}
             }
 
             if self.needs_compaction {
@@ -742,6 +786,10 @@ impl StreamProcessor {
     /// there may be a snapshot from `StartStep` that was never diffed. This
     /// mirrors the TS processor.ts post-loop logic (lines 379-392) that
     /// computes the final patch if `snapshot` is still set.
+    #[expect(
+        clippy::manual_let_else,
+        reason = "explicit branch provides clearer control flow here"
+    )]
     fn flush_pending_snapshot(&mut self, work_dir: Option<&Path>) {
         let snapshot_hash = match self.snapshot.take() {
             Some(h) => h,
@@ -799,6 +847,10 @@ impl StreamProcessor {
 
 impl LlmProcessor {
     /// Start a stream from a `StreamInput` and provider.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn stream(
         input: StreamInput,
         provider: Arc<dyn Provider>,
@@ -807,6 +859,10 @@ impl LlmProcessor {
     }
 
     /// Internal: build the request and start streaming.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     async fn stream_from_input(
         input: &StreamInput,
         provider: Arc<dyn Provider>,
@@ -936,7 +992,7 @@ impl LlmProcessor {
                             }
                             Err(e) => {
                                 tracing::error!("Stream error: {}", e);
-                                let _ = tx.send(StreamEvent::Error(e.to_string())).await;
+                                let _unused = tx.send(StreamEvent::Error(e.to_string())).await;
                                 break;
                             }
                         }
@@ -944,7 +1000,7 @@ impl LlmProcessor {
                 }
                 Err(e) => {
                     tracing::error!("Failed to start stream: {}", e);
-                    let _ = tx.send(StreamEvent::Error(e.to_string())).await;
+                    let _unused = tx.send(StreamEvent::Error(e.to_string())).await;
                 }
             }
         });
@@ -952,6 +1008,8 @@ impl LlmProcessor {
         Ok(StreamOutput { events: rx })
     }
 
+    #[must_use]
+    /// Has tool calls.
     pub fn has_tool_calls(messages: &[Message]) -> bool {
         for msg in messages {
             if let Content::Parts(parts) = &msg.content {
@@ -999,7 +1057,7 @@ fn build_system_prompt(input: &StreamInput) -> Vec<String> {
     // If plugins added extra parts and the header is unchanged,
     // collapse everything after the header into a single second part.
     let header = system.first().cloned().unwrap_or_default();
-    if system.len() > 2 && system.first().map(|s| s.as_str()) == Some(header.as_str()) {
+    if system.len() > 2 && system.first().map(String::as_str) == Some(header.as_str()) {
         let rest: String = system[1..].join("\n");
         system = vec![header, rest];
     }
@@ -1021,7 +1079,7 @@ fn parse_string_array(value: &serde_json::Value) -> Option<Vec<String>> {
     value.as_array().map(|items| {
         items
             .iter()
-            .filter_map(|item| item.as_str().map(|s| s.to_string()))
+            .filter_map(|item| item.as_str().map(ToString::to_string))
             .collect()
     })
 }
@@ -1045,8 +1103,7 @@ fn apply_chat_system_hook_outputs(
 }
 
 fn rejoin_system_prompt_if_needed(system_prompt: &mut Vec<String>, original_header: &str) {
-    if system_prompt.len() > 2
-        && system_prompt.first().map(|s| s.as_str()) == Some(original_header)
+    if system_prompt.len() > 2 && system_prompt.first().map(String::as_str) == Some(original_header)
     {
         let header = system_prompt.first().cloned().unwrap_or_default();
         let rest = system_prompt[1..].join("\n");
@@ -1054,6 +1111,10 @@ fn rejoin_system_prompt_if_needed(system_prompt: &mut Vec<String>, original_head
     }
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
 fn value_to_f32(value: &serde_json::Value) -> Option<f32> {
     value.as_f64().map(|v| v as f32)
 }
@@ -1076,7 +1137,7 @@ fn apply_chat_params_hook_outputs(
         if let Some(next_max_tokens) = object
             .get("maxTokens")
             .or_else(|| object.get("max_tokens"))
-            .and_then(|value| value.as_u64())
+            .and_then(serde_json::Value::as_u64)
         {
             *max_tokens = Some(next_max_tokens);
         }
@@ -1141,16 +1202,16 @@ fn extract_text_from_hook_payload(payload: &serde_json::Value) -> Option<String>
     hook_payload_object(payload)
         .and_then(|object| object.get("text"))
         .and_then(|value| value.as_str())
-        .map(|text| text.to_string())
+        .map(ToString::to_string)
 }
 
 fn resolve_model_limits(input: &StreamInput, provider: &dyn Provider) -> ModelLimits {
     let model = provider.get_model_owned(&input.model.model_id);
     ModelLimits {
-        context: model
-            .as_ref()
-            .map(|info| info.context_window)
-            .unwrap_or_else(|| get_model_context_limit(&input.model.model_id)),
+        context: model.as_ref().map_or_else(
+            || get_model_context_limit(&input.model.model_id),
+            |info| info.context_window,
+        ),
         max_input: None,
         max_output: input
             .agent
@@ -1160,7 +1221,7 @@ fn resolve_model_limits(input: &StreamInput, provider: &dyn Provider) -> ModelLi
     }
 }
 
-fn token_usage_from_message_usage(usage: &MessageUsage) -> TokenUsage {
+const fn token_usage_from_message_usage(usage: &MessageUsage) -> TokenUsage {
     TokenUsage {
         input: usage.input_tokens,
         output: usage.output_tokens + usage.reasoning_tokens,
@@ -1199,6 +1260,10 @@ fn usage_from_stream(
 
 /// Compute cost from stream usage using model-specific pricing rates.
 /// Falls back to Claude-like pricing ($3/$15 per million) if no rates provided.
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display-only conversion where f64 precision is sufficient"
+)]
 fn compute_cost(usage: &MessageUsage, rates: Option<&CostRates>, provider_id: &str) -> f64 {
     let rates = rates.cloned().unwrap_or(CostRates {
         input: 3.0,
@@ -1261,7 +1326,9 @@ fn is_anthropic_or_bedrock_provider(provider_id: &str) -> bool {
 }
 
 fn metadata_u64(metadata: &serde_json::Value, pointer: &str) -> Option<u64> {
-    metadata.pointer(pointer).and_then(|v| v.as_u64())
+    metadata
+        .pointer(pointer)
+        .and_then(serde_json::Value::as_u64)
 }
 
 fn extract_cache_tokens_from_metadata(
@@ -1313,14 +1380,14 @@ fn classify_tool_error(kind: Option<StreamToolErrorKind>, error: &str) -> ToolEx
 }
 
 fn build_messages(system: &[String], user_messages: &[Message]) -> Vec<Message> {
-    let mut messages: Vec<Message> = system.iter().map(|s| Message::system(s)).collect();
+    let mut messages: Vec<Message> = system.iter().map(Message::system).collect();
 
     messages.extend(user_messages.iter().cloned());
 
     messages
 }
 
-fn resolve_tools(
+const fn resolve_tools(
     tools: HashMap<String, ToolDefinition>,
     _agent: &LlmAgent,
 ) -> HashMap<String, ToolDefinition> {
@@ -1330,6 +1397,10 @@ fn resolve_tools(
 /// Repair a tool call by trying case-insensitive matching.
 /// If the tool name doesn't match any known tool, try lowercase.
 /// If still no match, return "invalid" as the tool name.
+#[expect(
+    clippy::implicit_hasher,
+    reason = "concrete default hasher is part of the public API"
+)]
 pub fn repair_tool_call(name: &str, tools: &HashMap<String, ToolDefinition>) -> String {
     // Exact match
     if tools.contains_key(name) {
@@ -1352,9 +1423,14 @@ pub fn repair_tool_call(name: &str, tools: &HashMap<String, ToolDefinition>) -> 
     "invalid".to_string()
 }
 
-/// Inject a dummy tool for LiteLLM proxy compatibility.
-/// LiteLLM and some Anthropic proxies require the tools parameter to be present
+/// Inject a dummy tool for `LiteLLM` proxy compatibility.
+///
+/// `LiteLLM` and some Anthropic proxies require the tools parameter to be present
 /// when message history contains tool calls, even if no tools are being used.
+#[expect(
+    clippy::implicit_hasher,
+    reason = "concrete default hasher is part of the public API"
+)]
 pub fn inject_litellm_dummy_tool(
     tools: &mut HashMap<String, ToolDefinition>,
     messages: &[Message],
@@ -1396,6 +1472,11 @@ pub fn inject_litellm_dummy_tool(
 
 /// Resolve tools with permission filtering.
 /// Removes tools that are disabled by the agent's permission configuration.
+#[must_use]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "concrete default hasher is part of the public API"
+)]
 pub fn resolve_tools_with_permissions(
     mut tools: HashMap<String, ToolDefinition>,
     disabled_tools: &[String],
@@ -1418,19 +1499,33 @@ pub fn resolve_tools_with_permissions(
     tools
 }
 
+/// Stream result.
+#[derive(Debug)]
 pub struct StreamResult {
+    /// Text.
     pub text: String,
+    /// Tool calls.
     pub tool_calls: Vec<ToolCallResult>,
+    /// Finish reason.
     pub finish_reason: Option<String>,
 }
 
 #[derive(Debug, Clone)]
+/// Tool call result.
 pub struct ToolCallResult {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Input.
     pub input: serde_json::Value,
 }
 
+/// Collect stream.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn collect_stream(
     mut output: StreamOutput,
     abort: tokio_util::sync::CancellationToken,
@@ -1446,15 +1541,9 @@ pub async fn collect_stream(
         }
 
         match event {
-            StreamEvent::Start => {}
-            StreamEvent::TextStart => {}
             StreamEvent::TextDelta(delta) => {
                 text.push_str(&delta);
             }
-            StreamEvent::TextEnd => {}
-            StreamEvent::ReasoningStart { .. } => {}
-            StreamEvent::ReasoningDelta { .. } => {}
-            StreamEvent::ReasoningEnd { .. } => {}
             StreamEvent::ToolInputStart { id, tool_name } => {
                 current_tool = Some(ToolCallResult {
                     id,
@@ -1473,7 +1562,6 @@ pub async fn collect_stream(
                     }
                 }
             }
-            StreamEvent::ToolInputEnd { .. } => {}
             StreamEvent::ToolCallStart { id, name } => {
                 current_tool = Some(ToolCallResult {
                     id,
@@ -1496,11 +1584,6 @@ pub async fn collect_stream(
                 tool_calls.push(ToolCallResult { id, name, input });
                 current_tool = None;
             }
-            StreamEvent::ToolResult { .. } => {}
-            StreamEvent::ToolError { .. } => {}
-            StreamEvent::StartStep => {}
-            StreamEvent::FinishStep { .. } => {}
-            StreamEvent::Finish => {}
             StreamEvent::Done => {
                 finish_reason = Some("stop".to_string());
                 break;
@@ -1509,7 +1592,19 @@ pub async fn collect_stream(
                 tracing::error!("Stream error: {}", e);
                 break;
             }
-            StreamEvent::Usage { .. } => {}
+            StreamEvent::Start
+            | StreamEvent::TextStart
+            | StreamEvent::TextEnd
+            | StreamEvent::ReasoningStart { .. }
+            | StreamEvent::ReasoningDelta { .. }
+            | StreamEvent::ReasoningEnd { .. }
+            | StreamEvent::ToolInputEnd { .. }
+            | StreamEvent::ToolResult { .. }
+            | StreamEvent::ToolError { .. }
+            | StreamEvent::StartStep
+            | StreamEvent::FinishStep { .. }
+            | StreamEvent::Finish
+            | StreamEvent::Usage { .. } => {}
         }
     }
 
@@ -1520,11 +1615,11 @@ pub async fn collect_stream(
     })
 }
 
-/// Trigger the TextComplete plugin hook after stream collection.
+/// Trigger the `TextComplete` plugin hook after stream collection.
 /// Call this after `collect_stream` when you have the final text.
 pub async fn notify_text_complete(session_id: &str, text: &str) {
     if !text.is_empty() {
-        let _ = opencode_plugin::trigger_collect(
+        let _unused = opencode_plugin::trigger_collect(
             HookContext::new(HookEvent::TextComplete)
                 .with_session(session_id)
                 .with_data("text", serde_json::json!(text)),
@@ -1533,14 +1628,20 @@ pub async fn notify_text_complete(session_id: &str, text: &str) {
     }
 }
 
+#[must_use]
+/// To model messages.
 pub fn to_model_messages(messages: &[MessageWithParts]) -> Vec<Message> {
     messages
         .iter()
-        .filter_map(|msg| message_to_model(&msg.info, &msg.parts))
+        .map(|msg| message_to_model(&msg.info, &msg.parts))
         .collect()
 }
 
-fn message_to_model(info: &MessageInfo, parts: &[Part]) -> Option<Message> {
+#[expect(
+    unused_qualifications,
+    reason = "qualified path clarifies which module item is referenced"
+)]
+fn message_to_model(info: &MessageInfo, parts: &[Part]) -> opencode_provider::Message {
     let role = match info {
         MessageInfo::User { .. } => opencode_provider::Role::User,
         MessageInfo::Assistant { .. } => opencode_provider::Role::Assistant,
@@ -1555,12 +1656,12 @@ fn message_to_model(info: &MessageInfo, parts: &[Part]) -> Option<Message> {
         Content::Parts(parts.iter().filter_map(part_to_content_part).collect())
     };
 
-    Some(Message {
+    Message {
         role,
         content,
         cache_control: None,
         provider_options: None,
-    })
+    }
 }
 
 fn part_to_content_part(part: &Part) -> Option<opencode_provider::ContentPart> {
@@ -1590,7 +1691,7 @@ fn part_to_content_part(part: &Part) -> Option<opencode_provider::ContentPart> {
             provider_options: None,
         }),
         Part::Tool(tool_part) => {
-            if let crate::ToolState::Completed { output, .. } = &tool_part.state {
+            if let ToolState::Completed { output, .. } = &tool_part.state {
                 Some(opencode_provider::ContentPart {
                     content_type: "tool_result".to_string(),
                     text: Some(output.clone()),
@@ -1622,7 +1723,7 @@ mod tests {
     fn make_tool(name: &str) -> ToolDefinition {
         ToolDefinition {
             name: name.to_string(),
-            description: Some(format!("Test tool: {}", name)),
+            description: Some(format!("Test tool: {name}")),
             parameters: serde_json::json!({"type": "object", "properties": {}}),
         }
     }
@@ -1680,7 +1781,7 @@ mod tests {
     fn test_has_tool_calls_true() {
         let messages = vec![Message {
             role: opencode_provider::Role::Assistant,
-            content: opencode_provider::Content::Parts(vec![opencode_provider::ContentPart {
+            content: Content::Parts(vec![opencode_provider::ContentPart {
                 content_type: "tool_use".to_string(),
                 text: None,
                 image_url: None,
@@ -1712,7 +1813,7 @@ mod tests {
         let mut tools = HashMap::new();
         let messages = vec![Message {
             role: opencode_provider::Role::Assistant,
-            content: opencode_provider::Content::Parts(vec![opencode_provider::ContentPart {
+            content: Content::Parts(vec![opencode_provider::ContentPart {
                 content_type: "tool_use".to_string(),
                 text: None,
                 image_url: None,
@@ -1740,7 +1841,7 @@ mod tests {
         let mut tools = HashMap::new();
         let messages = vec![Message {
             role: opencode_provider::Role::Assistant,
-            content: opencode_provider::Content::Parts(vec![opencode_provider::ContentPart {
+            content: Content::Parts(vec![opencode_provider::ContentPart {
                 content_type: "tool_use".to_string(),
                 text: None,
                 image_url: None,
@@ -1784,6 +1885,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "display-only conversion where f64 precision is sufficient"
+    )]
     fn test_cost_includes_reasoning_tokens_at_output_rate() {
         let usage = MessageUsage {
             input_tokens: 1_000,
@@ -1802,8 +1907,8 @@ mod tests {
         };
 
         let cost = compute_cost(&usage, Some(&rates), "openai");
-        let base_without_reasoning = ((usage.input_tokens as f64) * rates.input
-            + (usage.output_tokens as f64) * rates.output)
+        let base_without_reasoning = (usage.output_tokens as f64)
+            .mul_add(rates.output, (usage.input_tokens as f64) * rates.input)
             / 1_000_000.0;
         assert!(cost > base_without_reasoning);
     }

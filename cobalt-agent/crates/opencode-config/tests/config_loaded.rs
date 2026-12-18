@@ -1,11 +1,19 @@
 //! Port of upstream packages/opencode/test/config/config.test.ts behaviour.
 //! Tests config loading: JSON/JSONC, merge precedence, env substitution.
 
-use opencode_config::{ConfigLoader, Config};
+use opencode_config::ConfigLoader;
 use std::fs;
 use std::path::PathBuf;
 use tempfile::TempDir;
 
+#[expect(
+    clippy::ptr_arg,
+    reason = "argument type mirrors caller-owned container API"
+)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 fn write_config(dir: &PathBuf, content: &str, name: &str) {
     let path = dir.join(name);
     fs::write(path, content).unwrap();
@@ -18,7 +26,7 @@ fn loads_json_config_file() {
     write_config(
         &dir,
         r#"{"$schema":"https://opencode.ai/config.json","model":"test/model","username":"testuser"}"#,
-        "opencode.json",
+        "cobalt.json",
     );
 
     let mut loader = ConfigLoader::new();
@@ -40,11 +48,11 @@ fn loads_jsonc_config_file() {
         "model": "test/model",
         "username": "testuser"
     }"#,
-        "opencode.jsonc",
+        "cobalt.jsonc",
     );
 
     let mut loader = ConfigLoader::new();
-    loader.load_from_file(dir.join("opencode.jsonc")).unwrap();
+    loader.load_from_file(dir.join("cobalt.jsonc")).unwrap();
     let config = loader.load_all(&dir).unwrap();
 
     assert_eq!(config.model.as_deref(), Some("test/model"));
@@ -59,12 +67,12 @@ fn merges_multiple_config_files_with_correct_precedence() {
     write_config(
         &dir,
         r#"{"$schema":"https://opencode.ai/config.json","model":"base","username":"base"}"#,
-        "opencode.jsonc",
+        "cobalt.jsonc",
     );
     write_config(
         &dir,
         r#"{"$schema":"https://opencode.ai/config.json","model":"override"}"#,
-        "opencode.json",
+        "cobalt.json",
     );
 
     let mut loader = ConfigLoader::new();

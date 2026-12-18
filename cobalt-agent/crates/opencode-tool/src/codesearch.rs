@@ -8,13 +8,16 @@ const EXA_MCP_URL: &str = "https://mcp.exa.ai/mcp";
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
+/// Code search params.
 pub struct CodeSearchParams {
+    /// Query.
     pub query: String,
     #[serde(default = "default_tokens")]
+    /// Tokens num.
     pub tokens_num: u32,
 }
 
-fn default_tokens() -> u32 {
+const fn default_tokens() -> u32 {
     5000
 }
 
@@ -56,15 +59,17 @@ struct McpContent {
     text: String,
 }
 
+/// Code search tool.
+#[derive(Debug)]
 pub struct CodeSearchTool;
 
 #[async_trait]
 impl Tool for CodeSearchTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "codesearch"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Search for relevant context for APIs, Libraries, and SDKs using Exa Code API. Find code examples, documentation, and best practices for any programming library or framework."
     }
 
@@ -94,7 +99,7 @@ impl Tool for CodeSearchTool {
         ctx: ToolContext,
     ) -> Result<ToolResult, ToolError> {
         let params: CodeSearchParams = serde_json::from_value(args)
-            .map_err(|e| ToolError::InvalidArguments(format!("Invalid parameters: {}", e)))?;
+            .map_err(|e| ToolError::InvalidArguments(format!("Invalid parameters: {e}")))?;
 
         ctx.ask_permission(
             PermissionRequest::new("codesearch")
@@ -109,9 +114,7 @@ impl Tool for CodeSearchTool {
         let client = Client::builder()
             .timeout(std::time::Duration::from_secs(30))
             .build()
-            .map_err(|e| {
-                ToolError::ExecutionError(format!("Failed to create HTTP client: {}", e))
-            })?;
+            .map_err(|e| ToolError::ExecutionError(format!("Failed to create HTTP client: {e}")))?;
 
         let request = McpRequest {
             jsonrpc: "2.0".to_string(),
@@ -136,7 +139,7 @@ impl Tool for CodeSearchTool {
                 .json(&request)
                 .send()
                 .await
-                .map_err(|e| ToolError::ExecutionError(format!("HTTP request failed: {}", e)))
+                .map_err(|e| ToolError::ExecutionError(format!("HTTP request failed: {e}")))
         };
 
         tokio::select! {
@@ -146,11 +149,11 @@ impl Tool for CodeSearchTool {
                 if !response.status().is_success() {
                     let status = response.status();
                     let error_text = response.text().await.unwrap_or_default();
-                    return Err(ToolError::ExecutionError(format!("Code search error ({}): {}", status, error_text)));
+                    return Err(ToolError::ExecutionError(format!("Code search error ({status}): {error_text}")));
                 }
 
                 let response_text = response.text().await
-                    .map_err(|e| ToolError::ExecutionError(format!("Failed to read response: {}", e)))?;
+                    .map_err(|e| ToolError::ExecutionError(format!("Failed to read response: {e}")))?;
 
                 let output = parse_sse_response(&response_text)
                     .unwrap_or_else(|| {
@@ -168,7 +171,7 @@ impl Tool for CodeSearchTool {
                     truncated: false,
                 })
             }
-            _ = abort_token.cancelled() => {
+            () = abort_token.cancelled() => {
                 Err(ToolError::Cancelled)
             }
         }

@@ -5,19 +5,29 @@ use std::path::PathBuf;
 use crate::{Metadata, QuestionDef, QuestionOption, Tool, ToolContext, ToolError, ToolResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Plan enter params.
 pub struct PlanEnterParams {}
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Plan exit params.
 pub struct PlanExitParams {}
 
+/// Plan enter tool.
+#[derive(Debug)]
 pub struct PlanEnterTool;
 
+/// Plan exit tool.
+#[derive(Debug)]
 pub struct PlanExitTool;
 
 const PLAN_FILE: &str = "PLAN.md";
 
-/// Create a user message and a synthetic text part via the ToolContext callbacks,
+/// Create a user message and a synthetic text part via the `ToolContext` callbacks,
 /// matching the TS `Session.updateMessage()` + `Session.updatePart()` pattern.
+#[expect(
+    clippy::ref_option,
+    reason = "audited single-site exception; see surrounding invariants"
+)]
 async fn create_user_message_with_part(
     ctx: &ToolContext,
     agent: &str,
@@ -61,11 +71,11 @@ async fn create_user_message_with_part(
 
 #[async_trait]
 impl Tool for PlanEnterTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "plan_enter"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Switch to plan mode for research and planning. In plan mode, you can read files and create plans but cannot make changes. Use this when you need to thoroughly analyze a problem before implementing."
     }
 
@@ -86,8 +96,7 @@ impl Tool for PlanEnterTool {
 
         let questions = vec![QuestionDef {
             question: format!(
-                "Would you like to switch to the plan agent and create a plan saved to {}?",
-                plan_display
+                "Would you like to switch to the plan agent and create a plan saved to {plan_display}?"
             ),
             header: Some("Plan Mode".to_string()),
             options: vec![
@@ -110,8 +119,7 @@ impl Tool for PlanEnterTool {
         let answer = answers
             .first()
             .and_then(|a| a.first())
-            .map(|s| s.as_str())
-            .unwrap_or("No");
+            .map_or("No", String::as_str);
 
         if answer == "No" {
             return Err(ToolError::QuestionRejected(
@@ -138,8 +146,7 @@ impl Tool for PlanEnterTool {
 
         Ok(ToolResult {
             output: format!(
-                "User confirmed to switch to plan mode. A new message has been created to switch you to plan mode. The plan file will be at {}. Begin planning.",
-                plan_display
+                "User confirmed to switch to plan mode. A new message has been created to switch you to plan mode. The plan file will be at {plan_display}. Begin planning."
             ),
             title: "Switching to plan agent".to_string(),
             metadata,
@@ -150,11 +157,11 @@ impl Tool for PlanEnterTool {
 
 #[async_trait]
 impl Tool for PlanExitTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "plan_exit"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Exit plan mode and switch to build mode for implementation. Use this when you have completed your plan and are ready to make file changes."
     }
 
@@ -174,7 +181,7 @@ impl Tool for PlanExitTool {
         let plan_display = plan_path.display();
 
         let questions = vec![QuestionDef {
-            question: format!("Plan at {} is complete. Would you like to switch to the build agent and start implementing?", plan_display),
+            question: format!("Plan at {plan_display} is complete. Would you like to switch to the build agent and start implementing?"),
             header: Some("Build Agent".to_string()),
             options: vec![
                 QuestionOption {
@@ -194,8 +201,7 @@ impl Tool for PlanExitTool {
         let answer = answers
             .first()
             .and_then(|a| a.first())
-            .map(|s| s.as_str())
-            .unwrap_or("No");
+            .map_or("No", String::as_str);
 
         if answer == "No" {
             return Err(ToolError::QuestionRejected(
@@ -210,8 +216,7 @@ impl Tool for PlanExitTool {
 
         // Create a user message + synthetic part (mirrors TS Session.updateMessage + updatePart)
         let synthetic_text = format!(
-            "The plan at {} has been approved, you can now edit files. Execute the plan.",
-            plan_display
+            "The plan at {plan_display} has been approved, you can now edit files. Execute the plan."
         );
         create_user_message_with_part(&ctx, "build", &model, &synthetic_text).await?;
 

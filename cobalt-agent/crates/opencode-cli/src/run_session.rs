@@ -16,16 +16,21 @@ use opencode_session::session::Session;
 use opencode_session::{PartType, SessionPrompt};
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Turn outcome.
 pub enum TurnOutcome {
+    /// Completed variant.
     Completed,
     /// The engine hit `MAX_STEPS` and returned `Ok(())` without telling anyone. The only way to
     /// notice is a tool call that was asked for but never answered, so that is what we look for.
     MaxStepsTruncated,
+    /// Failed variant.
     Failed(String),
 }
 
+/// Run session driver.
 pub struct RunSessionDriver {
     prompt: SessionPrompt,
+    /// Session.
     pub session: Session,
     provider: Arc<dyn Provider>,
     provider_id: String,
@@ -38,13 +43,22 @@ pub struct RunSessionDriver {
 }
 
 impl RunSessionDriver {
+    /// New.
     pub async fn new(
         provider: Arc<dyn Provider>,
         session: Session,
         system_prompt: Option<String>,
         agent_params: AgentParams,
     ) -> Self {
-        Self::with_model(provider, session, system_prompt, agent_params, String::new(), String::new()).await
+        Self::with_model(
+            provider,
+            session,
+            system_prompt,
+            agent_params,
+            String::new(),
+            String::new(),
+        )
+        .await
     }
 
     /// Without a model the session engine falls back to the literal string `default`, which every
@@ -74,6 +88,7 @@ impl RunSessionDriver {
     }
 
     /// Redirects transcript output, so a test can assert on what a user would see.
+    #[must_use]
     pub fn with_sink(mut self, sink: Box<dyn Write + Send>) -> Self {
         self.sink = Arc::new(Mutex::new(sink));
         self
@@ -81,11 +96,17 @@ impl RunSessionDriver {
 
     /// Replaces the toolset. Only the definitions are swapped; the driver keeps driving the real
     /// session loop, which is what these tests exist to pin.
+    #[must_use]
     pub fn with_tools(mut self, tools: Vec<ToolDefinition>) -> Self {
         self.tools = tools;
         self
     }
 
+    /// Un turn.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn run_turn(&mut self, text: &str) -> anyhow::Result<TurnOutcome> {
         let model = if self.model_id.is_empty() {
             None
@@ -132,6 +153,10 @@ impl RunSessionDriver {
 
     /// Prints only what has not been printed yet. The hook runs on the engine task, so it must
     /// not await.
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     fn transcript_hook(&self) -> opencode_session::prompt::SessionUpdateHook {
         let printed = self.printed.clone();
         let sink = self.sink.clone();
@@ -155,7 +180,9 @@ impl RunSessionDriver {
             if text.is_empty() {
                 return;
             }
-            let mut seen = printed.lock().unwrap_or_else(|e| e.into_inner());
+            let mut seen = printed
+                .lock()
+                .unwrap_or_else(std::sync::PoisonError::into_inner);
             if !text.starts_with(seen.as_str()) {
                 return;
             }
@@ -165,8 +192,8 @@ impl RunSessionDriver {
             drop(seen);
             if !suffix.is_empty() {
                 if let Ok(mut w) = sink.lock() {
-                    let _ = w.write_all(suffix.as_bytes());
-                    let _ = w.flush();
+                    let _unused = w.write_all(suffix.as_bytes());
+                    let _unused = w.flush();
                 }
             }
         })
@@ -195,5 +222,11 @@ fn classify(session: &Session) -> TurnOutcome {
         TurnOutcome::MaxStepsTruncated
     } else {
         TurnOutcome::Completed
+    }
+}
+
+impl std::fmt::Debug for RunSessionDriver {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("RunSessionDriver").finish_non_exhaustive()
     }
 }

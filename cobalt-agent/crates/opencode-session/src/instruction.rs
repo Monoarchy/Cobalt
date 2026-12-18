@@ -3,32 +3,51 @@ use std::collections::HashSet;
 use std::path::{Path, PathBuf};
 use tracing::warn;
 
+/// Agents md constant.
 pub const AGENTS_MD: &str = "AGENTS.md";
+/// Claude md constant.
 pub const CLAUDE_MD: &str = "CLAUDE.md";
+/// Context md constant.
 pub const CONTEXT_MD: &str = "CONTEXT.md"; // deprecated
+/// Cursor md constant.
 pub const CURSOR_MD: &str = ".cursorrules";
+/// Copilot md constant.
 pub const COPILOT_MD: &str = ".github/copilot-instructions.md";
 
 /// Well-known instruction file names searched in project directories.
 const PROJECT_FILES: &[&str] = &[AGENTS_MD, CLAUDE_MD, CONTEXT_MD];
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Instruction file.
 pub struct InstructionFile {
+    /// Path.
     pub path: String,
+    /// Content.
     pub content: String,
+    /// Source.
     pub source: InstructionSource,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Instruction source.
 pub enum InstructionSource {
+    /// Agents md variant.
     AgentsMd,
+    /// Claude md variant.
     ClaudeMd,
+    /// Context md variant.
     ContextMd,
+    /// Cursor rules variant.
     CursorRules,
+    /// Copilot instructions variant.
     CopilotInstructions,
+    /// Global variant.
     Global(String),
+    /// Config instruction variant.
     ConfigInstruction(String),
+    /// Url variant.
     Url(String),
+    /// Custom variant.
     Custom(String),
 }
 
@@ -37,10 +56,7 @@ pub enum InstructionSource {
 // ---------------------------------------------------------------------------
 
 fn env_truthy(name: &str) -> bool {
-    match std::env::var(name) {
-        Ok(v) => matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"),
-        Err(_) => false,
-    }
+    std::env::var(name).is_ok_and(|v| matches!(v.as_str(), "1" | "true" | "TRUE" | "yes" | "YES"))
 }
 
 fn is_project_config_disabled() -> bool {
@@ -130,13 +146,15 @@ fn expand_glob(pattern: &str, cwd: &Path) -> Vec<PathBuf> {
     } else {
         cwd.join(pattern).to_string_lossy().to_string()
     };
-    match glob::glob(&full) {
-        Ok(paths) => paths
-            .filter_map(|entry| entry.ok())
-            .filter(|p| p.is_file())
-            .collect(),
-        Err(_) => Vec::new(),
-    }
+    glob::glob(&full).map_or_else(
+        |_| Vec::new(),
+        |paths| {
+            paths
+                .filter_map(Result::ok)
+                .filter(|p| p.is_file())
+                .collect()
+        },
+    )
 }
 
 /// Walk up from `start` to `stop`, expanding a glob pattern at each level.
@@ -236,6 +254,7 @@ fn resolve_for_file_candidates(
 /// while walking from the file's directory up to `project_root`, collect the
 /// first matching instruction file in each directory (`AGENTS.md`, `CLAUDE.md`,
 /// `CONTEXT.md`), skipping duplicates and the target file itself.
+#[must_use]
 pub fn resolve_for_file(file_path: &Path, project_root: &Path) -> Vec<InstructionFile> {
     resolve_for_file_candidates(file_path, project_root, PROJECT_FILES)
 }
@@ -244,6 +263,7 @@ pub fn resolve_for_file(file_path: &Path, project_root: &Path) -> Vec<Instructio
 ///
 /// This is used by file-read flows to mimic TS behavior where reading a file
 /// should consult nearby AGENTS instructions in the same directory hierarchy.
+#[must_use]
 pub fn resolve_agents_for_file(file_path: &Path, project_root: &Path) -> Vec<InstructionFile> {
     resolve_for_file_candidates(file_path, project_root, &[AGENTS_MD])
 }
@@ -252,12 +272,16 @@ pub fn resolve_agents_for_file(file_path: &Path, project_root: &Path) -> Vec<Ins
 // InstructionLoader
 // ---------------------------------------------------------------------------
 
+/// Instruction loader.
+#[derive(Debug)]
 pub struct InstructionLoader {
     /// Tracks already-loaded file paths and URLs for deduplication.
     loaded: HashSet<String>,
 }
 
 impl InstructionLoader {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             loaded: HashSet::new(),
@@ -295,8 +319,8 @@ impl InstructionLoader {
     /// Load project-level instruction files by walking up from `project_dir`
     /// to the worktree root, looking for well-known files.
     ///
-    /// Matches TS `systemPaths()`: for each file in PROJECT_FILES, findUp from
-    /// project_dir to worktree root. If any matches are found for a file name,
+    /// Matches TS `systemPaths()`: for each file in `PROJECT_FILES`, findUp from
+    /// `project_dir` to worktree root. If any matches are found for a file name,
     /// add them and stop (don't check the next file name).
     fn load_project_instructions(&mut self, project_dir: &Path) -> Vec<InstructionFile> {
         let worktree = detect_worktree_root(project_dir);
@@ -364,7 +388,7 @@ impl InstructionLoader {
                 continue;
             }
 
-            let resolved = self.resolve_config_path(instruction, project_dir, &worktree);
+            let resolved = Self::resolve_config_path(instruction, project_dir, &worktree);
             for path in resolved {
                 let key = normalize(&path).to_string_lossy().to_string();
                 if self.loaded.contains(&key) {
@@ -373,7 +397,7 @@ impl InstructionLoader {
                 if let Ok(content) = std::fs::read_to_string(&path) {
                     self.loaded.insert(key.clone());
                     result.push(InstructionFile {
-                        path: key.clone(),
+                        path: key,
                         content,
                         source: InstructionSource::ConfigInstruction(instruction.clone()),
                     });
@@ -406,18 +430,13 @@ impl InstructionLoader {
         result
     }
     /// Resolve a single config instruction entry to concrete file paths.
-    fn resolve_config_path(
-        &self,
-        instruction: &str,
-        project_dir: &Path,
-        worktree: &Path,
-    ) -> Vec<PathBuf> {
+    fn resolve_config_path(instruction: &str, project_dir: &Path, worktree: &Path) -> Vec<PathBuf> {
         let mut expanded = instruction.to_string();
 
         // Expand ~/
-        if expanded.starts_with("~/") {
+        if let Some(rest) = expanded.strip_prefix("~/") {
             if let Some(home) = dirs::home_dir() {
-                expanded = home.join(&expanded[2..]).to_string_lossy().to_string();
+                expanded = home.join(rest).to_string_lossy().to_string();
             }
         }
 
@@ -464,6 +483,7 @@ impl InstructionLoader {
     // -----------------------------------------------------------------------
 
     /// Load instruction files from a single directory (original API).
+    #[must_use]
     pub fn load_from_directory(dir: &Path) -> Vec<InstructionFile> {
         let mut instructions = Vec::new();
 
@@ -503,6 +523,8 @@ impl InstructionLoader {
         instructions
     }
 
+    #[must_use]
+    /// Merge instructions.
     pub fn merge_instructions(instructions: &[InstructionFile]) -> String {
         instructions
             .iter()
@@ -511,6 +533,8 @@ impl InstructionLoader {
             .join("\n\n")
     }
 
+    #[must_use]
+    /// Find instruction files.
     pub fn find_instruction_files(dir: &Path) -> Vec<PathBuf> {
         let mut files = Vec::new();
         let candidates = [AGENTS_MD, CLAUDE_MD, CURSOR_MD];
@@ -528,7 +552,8 @@ impl InstructionLoader {
     }
 
     /// Return the set of already-loaded paths/URLs.
-    pub fn loaded_set(&self) -> &HashSet<String> {
+    #[must_use]
+    pub const fn loaded_set(&self) -> &HashSet<String> {
         &self.loaded
     }
 

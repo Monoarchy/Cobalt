@@ -7,31 +7,48 @@ use crate::session::{FileDiff as SessionFileDiff, Session, SessionManager};
 use crate::snapshot::Snapshot;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Revert input.
 pub struct RevertInput {
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
+    /// Part id.
     pub part_id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Revert info.
 pub struct RevertInfo {
+    /// Message id.
     pub message_id: String,
+    /// Part id.
     pub part_id: Option<String>,
+    /// Snapshot.
     pub snapshot: Option<String>,
+    /// Diff.
     pub diff: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Revert summary.
 pub struct RevertSummary {
+    /// Additions.
     pub additions: u64,
+    /// Deletions.
     pub deletions: u64,
+    /// Files.
     pub files: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// File diff.
 pub struct FileDiff {
+    /// Path.
     pub path: String,
+    /// Additions.
     pub additions: u64,
+    /// Deletions.
     pub deletions: u64,
 }
 
@@ -45,15 +62,24 @@ impl From<SessionFileDiff> for FileDiff {
     }
 }
 
+/// Revert manager.
+#[derive(Debug)]
 pub struct RevertManager {
     worktree: PathBuf,
 }
 
 impl RevertManager {
-    pub fn new(worktree: PathBuf) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(worktree: PathBuf) -> Self {
         Self { worktree }
     }
 
+    /// Evert.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn revert(
         &self,
         input: &RevertInput,
@@ -77,15 +103,13 @@ impl RevertManager {
                 continue;
             }
 
-            if msg.id == input.message_id {
-                if input.part_id.is_none() {
-                    revert = Some(RevertInfo {
-                        message_id: last_user_id.clone().unwrap_or_else(|| msg.id.clone()),
-                        part_id: None,
-                        snapshot: None,
-                        diff: None,
-                    });
-                }
+            if msg.id == input.message_id && input.part_id.is_none() {
+                revert = Some(RevertInfo {
+                    message_id: last_user_id.clone().unwrap_or_else(|| msg.id.clone()),
+                    part_id: None,
+                    snapshot: None,
+                    diff: None,
+                });
             }
 
             for part in &msg.parts {
@@ -122,7 +146,7 @@ impl RevertManager {
                     message_id: rev.message_id.clone(),
                     part_id: rev.part_id.clone(),
                     snapshot: rev.snapshot.clone(),
-                    diff: rev.diff.clone(),
+                    diff: rev.diff,
                 };
                 session.set_revert(session_revert);
                 return Ok(Some(session.clone()));
@@ -132,6 +156,11 @@ impl RevertManager {
         Ok(Some(session))
     }
 
+    /// Unrevert.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn unrevert(
         &self,
         session_id: &str,
@@ -148,7 +177,7 @@ impl RevertManager {
         };
 
         if let Some(ref snapshot) = revert.snapshot {
-            let _ = Snapshot::restore(&self.worktree, snapshot);
+            let _unused = Snapshot::restore(&self.worktree, snapshot);
         }
 
         if let Some(session) = manager.get_mut(session_id) {
@@ -159,6 +188,11 @@ impl RevertManager {
         Ok(Some(session))
     }
 
+    /// Cleanup.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn cleanup(
         &self,
         session_id: &str,
@@ -186,7 +220,6 @@ impl RevertManager {
             }
             if revert.part_id.is_some() {
                 target_msg = Some(msg.clone());
-                continue;
             }
         }
 
@@ -218,6 +251,10 @@ impl RevertManager {
     ///    delegates to `Snapshot::diff_full` (git diff between two refs).
     /// 2. Falls back to aggregating `Patch` parts by filepath, counting
     ///    per-line additions and deletions from `old_string` / `new_string`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn compute_diff(&self, messages: &[crate::SessionMessage]) -> Result<Vec<FileDiff>> {
         // --- Strategy 1: snapshot-based diff (matches TS step-start / step-finish) ---
         let mut from_snapshot: Option<String> = None;
@@ -342,7 +379,7 @@ fn lcs_length(a: &[&str], b: &[&str]) -> u64 {
             }
         }
         std::mem::swap(&mut prev, &mut curr);
-        curr.iter_mut().for_each(|v| *v = 0);
+        curr.fill(0);
     }
 
     *prev.last().unwrap_or(&0)
@@ -354,14 +391,29 @@ impl Default for RevertManager {
     }
 }
 
+/// Evert.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub fn revert(input: &RevertInput, manager: &mut SessionManager) -> Result<Option<Session>> {
     RevertManager::default().revert(input, manager)
 }
 
+/// Unrevert.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub fn unrevert(session_id: &str, manager: &mut SessionManager) -> Result<Option<Session>> {
     RevertManager::default().unrevert(session_id, manager)
 }
 
+/// Cleanup.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub fn cleanup(session_id: &str, revert: &RevertInfo, manager: &mut SessionManager) -> Result<()> {
     RevertManager::default().cleanup(session_id, revert, manager)
 }

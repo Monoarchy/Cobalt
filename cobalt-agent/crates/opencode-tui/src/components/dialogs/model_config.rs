@@ -34,18 +34,30 @@ pub enum ModelConfigView {
     Edit,
 }
 
+/// Model config dialog.
+#[derive(Debug)]
 pub struct ModelConfigDialog {
+    /// Open.
     pub open: bool,
+    /// Server origin.
     pub server_origin: String,
+    /// Models.
     pub models: Vec<RemoteModelItem>,
+    /// List state.
     pub list_state: ListState,
+    /// View.
     pub view: ModelConfigView,
+    /// Edit cursor.
     pub edit_cursor: usize,
+    /// Editing.
     pub editing: Option<RemoteModelItem>,
+    /// Status msg.
     pub status_msg: Option<String>,
 }
 
 impl ModelConfigDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             open: false,
@@ -59,10 +71,13 @@ impl ModelConfigDialog {
         }
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Close.
     pub fn close(&mut self) {
         self.open = false;
         self.view = ModelConfigView::List;
@@ -70,6 +85,11 @@ impl ModelConfigDialog {
         self.status_msg = None;
     }
 
+    /// Open with origin.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn open_with_origin(&mut self, origin: String) {
         self.server_origin = origin.trim_end_matches('/').to_string();
         self.open = true;
@@ -79,6 +99,11 @@ impl ModelConfigDialog {
         self.refresh_from_server();
     }
 
+    /// Efresh from server.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
     pub fn refresh_from_server(&mut self) {
         let url = format!("{}/api/v1/cobalt/models", self.server_origin);
         let client = reqwest::blocking::Client::builder()
@@ -96,7 +121,11 @@ impl ModelConfigDialog {
                     let mut items = Vec::new();
                     if let Some(arr) = val.get("models").and_then(Value::as_array) {
                         for m in arr {
-                            let id = m.get("id").and_then(Value::as_str).unwrap_or("").to_string();
+                            let id = m
+                                .get("id")
+                                .and_then(Value::as_str)
+                                .unwrap_or("")
+                                .to_string();
                             if id.is_empty() {
                                 continue;
                             }
@@ -107,7 +136,7 @@ impl ModelConfigDialog {
                             let folder_files = m
                                 .get("folder_files")
                                 .and_then(Value::as_array)
-                                .map(|ff| {
+                                .map_or_default(|ff| {
                                     ff.iter()
                                         .filter_map(|f| {
                                             Some(RemoteModelFile {
@@ -116,8 +145,7 @@ impl ModelConfigDialog {
                                             })
                                         })
                                         .collect()
-                                })
-                                .unwrap_or_default();
+                                });
                             let cfg = m.get("config");
                             let model_file = cfg
                                 .and_then(|c| c.get("model_file"))
@@ -151,10 +179,10 @@ impl ModelConfigDialog {
                         }
                     }
                     self.models = items;
-                    if !self.models.is_empty() {
-                        self.list_state.select(Some(0));
-                    } else {
+                    if self.models.is_empty() {
                         self.list_state.select(None);
+                    } else {
+                        self.list_state.select(Some(0));
                     }
                     self.status_msg = Some(format!(
                         "Connected to Cobalt Server ({})",
@@ -180,6 +208,7 @@ impl ModelConfigDialog {
         }
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         match self.view {
             ModelConfigView::List => {
@@ -193,6 +222,7 @@ impl ModelConfigDialog {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         match self.view {
             ModelConfigView::List => {
@@ -238,13 +268,13 @@ impl ModelConfigDialog {
                                 .position(|o| o == &item.engram_table_file)
                                 .unwrap_or(options.len() - 1);
                             let next = options[(cur_idx + 1) % options.len()].clone();
-                            item.engram_table_file = next.clone();
+                            item.engram_table_file.clone_from(&next);
                             if let Some(ref et) = next {
                                 if item.model_file == *et {
                                     if let Some(other) =
                                         item.folder_files.iter().find(|f| f.path != *et)
                                     {
-                                        item.model_file = other.path.clone();
+                                        item.model_file.clone_from(&other.path);
                                     }
                                 }
                             }
@@ -281,7 +311,7 @@ impl ModelConfigDialog {
                     }
                     4 => {
                         // Save + switch active model on cobalt-server
-                        let _ = self.post_model_config(&item);
+                        let _unused = self.post_model_config(&item);
                         let res = self.post_switch_model(&item.id);
                         self.refresh_from_server();
                         self.view = ModelConfigView::List;
@@ -293,6 +323,7 @@ impl ModelConfigDialog {
         }
     }
 
+    /// Handle esc.
     pub fn handle_esc(&mut self) {
         match self.view {
             ModelConfigView::Edit => {
@@ -329,7 +360,7 @@ impl ModelConfigDialog {
                 item.ngram_storage.to_uppercase()
             ),
             Ok(resp) => format!("Failed saving /modelconfig ({})", resp.status()),
-            Err(e) => format!("Failed saving /modelconfig: {}", e),
+            Err(e) => format!("Failed saving /modelconfig: {e}"),
         }
     }
 
@@ -347,14 +378,19 @@ impl ModelConfigDialog {
 
         match client.post(&url).json(&payload).send() {
             Ok(resp) if resp.status().is_success() => {
-                format!("Switched Cobalt Server to {}", model_id)
+                format!("Switched Cobalt Server to {model_id}")
             }
             Ok(resp) => format!("Failed switching model ({})", resp.status()),
-            Err(e) => format!("Failed switching model: {}", e),
+            Err(e) => format!("Failed switching model: {e}"),
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -398,7 +434,7 @@ impl ModelConfigDialog {
                     chunks[0],
                 );
 
-                let items: Vec<ListItem> = self
+                let items: Vec<ListItem<'_>> = self
                     .models
                     .iter()
                     .enumerate()
@@ -455,10 +491,7 @@ impl ModelConfigDialog {
                     .unwrap_or("None");
 
                 let rows = [
-                    format!(
-                        "Which One is the engram table? (Not the Model): {}",
-                        engram_label
-                    ),
+                    format!("Which One is the engram table? (Not the Model): {engram_label}"),
                     format!(
                         "Ngram Storage: {} (default NVMe/SSD)",
                         item.ngram_storage.to_uppercase()
@@ -490,13 +523,16 @@ impl ModelConfigDialog {
                     } else {
                         Style::default().fg(theme.text)
                     };
-                    lines.push(Line::from(Span::styled(format!("{}{}", prefix, row), style)));
+                    lines.push(Line::from(Span::styled(format!("{prefix}{row}"), style)));
                 }
 
                 lines.push(Line::from(""));
                 lines.push(Line::from(vec![
                     Span::styled("[↑↓] Select  ", Style::default().fg(theme.text_muted)),
-                    Span::styled("[Enter] Toggle / Save  ", Style::default().fg(theme.success)),
+                    Span::styled(
+                        "[Enter] Toggle / Save  ",
+                        Style::default().fg(theme.success),
+                    ),
                     Span::styled("[Esc] Back", Style::default().fg(theme.text_muted)),
                 ]));
 

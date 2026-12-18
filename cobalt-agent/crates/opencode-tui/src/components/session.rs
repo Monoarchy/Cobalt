@@ -1,6 +1,7 @@
 use chrono::Utc;
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::sync::Arc;
 use unicode_width::UnicodeWidthChar;
@@ -30,11 +31,14 @@ const MESSAGE_BLOCK_RIGHT_PADDING: usize = 1;
 const SIDEBAR_CLOSE_BUTTON_WIDTH: u16 = 3;
 const SIDEBAR_OPEN_BUTTON_WIDTH: u16 = 3;
 
+#[derive(Debug)]
 struct ThinkingToggleHit {
     line_index: usize,
     reasoning_id: String,
 }
 
+/// Session view.
+#[derive(Debug)]
 pub struct SessionView {
     context: Arc<AppContext>,
     session_id: String,
@@ -52,6 +56,7 @@ pub struct SessionView {
 }
 
 impl SessionView {
+    /// New.
     pub fn new(context: Arc<AppContext>, session_id: String) -> Self {
         Self {
             context,
@@ -70,11 +75,13 @@ impl SessionView {
         }
     }
 
-    pub fn render_messages_only(&mut self, frame: &mut Frame, area: Rect) {
+    /// Ender messages only.
+    pub fn render_messages_only(&mut self, frame: &mut Frame<'_>, area: Rect) {
         self.render_messages(frame, area);
     }
 
-    pub fn render(&mut self, frame: &mut Frame, area: Rect, prompt: &Prompt) {
+    /// Ender.
+    pub fn render(&mut self, frame: &mut Frame<'_>, area: Rect, prompt: &Prompt) {
         if area.width < SIDEBAR_MIN_TERMINAL_WIDTH {
             self.sidebar_state.reset_hidden();
             self.sidebar_open_button_area = None;
@@ -85,8 +92,7 @@ impl SessionView {
         let sidebar_mode = self.context.sidebar_mode.read().clone();
         // Determine effective sidebar visibility (overlay on all widths)
         let effective_show = match sidebar_mode {
-            SidebarMode::Auto => show_sidebar,
-            SidebarMode::Show => show_sidebar,
+            SidebarMode::Auto | SidebarMode::Show => show_sidebar,
             SidebarMode::Hide => false,
         };
 
@@ -109,7 +115,7 @@ impl SessionView {
         }
     }
 
-    fn render_sidebar_docked(&mut self, frame: &mut Frame, sidebar_area: Rect) {
+    fn render_sidebar_docked(&mut self, frame: &mut Frame<'_>, sidebar_area: Rect) {
         let theme = self.context.theme.read();
         let sidebar = Sidebar::new(self.context.clone(), self.session_id.clone());
 
@@ -124,9 +130,11 @@ impl SessionView {
         frame.render_widget(border_block, sidebar_area);
 
         self.sidebar_close_button_area = Some(Rect {
-            x: sidebar_area
-                .x
-                .saturating_add(sidebar_area.width.saturating_sub(SIDEBAR_CLOSE_BUTTON_WIDTH)),
+            x: sidebar_area.x.saturating_add(
+                sidebar_area
+                    .width
+                    .saturating_sub(SIDEBAR_CLOSE_BUTTON_WIDTH),
+            ),
             y: sidebar_area.y,
             width: SIDEBAR_CLOSE_BUTTON_WIDTH.min(sidebar_area.width),
             height: 1,
@@ -141,11 +149,12 @@ impl SessionView {
                         .bg(theme.background_panel),
                 )
                 .alignment(ratatui::layout::Alignment::Center);
+            drop(theme);
             frame.render_widget(close, close_area);
         }
     }
 
-    fn render_sidebar_open_button(&mut self, frame: &mut Frame, area: Rect) {
+    fn render_sidebar_open_button(&mut self, frame: &mut Frame<'_>, area: Rect) {
         if area.width == 0 || area.height == 0 {
             self.sidebar_open_button_area = None;
             return;
@@ -155,7 +164,10 @@ impl SessionView {
             x: area
                 .x
                 .saturating_add(area.width.saturating_sub(SIDEBAR_OPEN_BUTTON_WIDTH)),
-            y: area.y.saturating_add(1).min(area.y + area.height.saturating_sub(1)),
+            y: area
+                .y
+                .saturating_add(1)
+                .min(area.y + area.height.saturating_sub(1)),
             width: SIDEBAR_OPEN_BUTTON_WIDTH.min(area.width),
             height: 1,
         };
@@ -168,10 +180,11 @@ impl SessionView {
                     .add_modifier(Modifier::BOLD),
             )
             .alignment(ratatui::layout::Alignment::Center);
+        drop(theme);
         frame.render_widget(glyph, button);
     }
 
-    fn render_main(&mut self, frame: &mut Frame, area: Rect, prompt: &Prompt) {
+    fn render_main(&mut self, frame: &mut Frame<'_>, area: Rect, prompt: &Prompt) {
         // Apply breathing boundary padding
         let area = Rect {
             x: area.x + 2,
@@ -185,7 +198,7 @@ impl SessionView {
 
         let show_header = {
             let user_pref = *self.context.show_header.read();
-            if !user_pref { false } else { true }
+            user_pref
         };
         let header_height = if show_header {
             if area.width < HEADER_NARROW_THRESHOLD {
@@ -229,7 +242,27 @@ impl SessionView {
         }
     }
 
-    fn render_header(&self, frame: &mut Frame, area: Rect) {
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "value is non-negative by construction; cast is intentional"
+    )]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "display-only conversion where f64 precision is sufficient"
+    )]
+    fn render_header(&self, frame: &mut Frame<'_>, area: Rect) {
         let theme = self.context.theme.read();
         let session_ctx = self.context.session.read();
         let is_narrow = area.width < HEADER_NARROW_THRESHOLD;
@@ -237,8 +270,7 @@ impl SessionView {
         let title = session_ctx
             .sessions
             .get(&self.session_id)
-            .map(|s| s.title.as_str())
-            .unwrap_or("New Session");
+            .map_or("New Session", |s| s.title.as_str());
 
         let messages = session_ctx
             .messages
@@ -278,8 +310,7 @@ impl SessionView {
                                         m.id == *model_id
                                             || m.id
                                                 .rsplit_once('/')
-                                                .map(|(_, suffix)| suffix == model_id)
-                                                .unwrap_or(false)
+                                                .is_some_and(|(_, suffix)| suffix == model_id)
                                     })
                                     .map(|m| m.context_window)
                             })
@@ -291,29 +322,29 @@ impl SessionView {
                 if model_context_limit > 0 {
                     let pct =
                         ((total_tokens as f64 / model_context_limit as f64) * 100.0).round() as u64;
-                    context_text.push_str(&format!(" {}%", pct));
+                    let _ = write!(context_text, " {pct}%");
                 }
 
-                let cost_text = format!("${:.2}", total_cost);
-                context_and_cost = Some(format!("{} ({})", context_text, cost_text));
+                let cost_text = format!("${total_cost:.2}");
+                context_and_cost = Some(format!("{context_text} ({cost_text})"));
             }
         }
 
         let content = if is_narrow {
             let mut lines = vec![Line::from(vec![Span::styled(
-                format!(" # {}", title),
+                format!(" # {title}"),
                 Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
             )])];
             if let Some(info) = context_and_cost {
                 lines.push(Line::from(Span::styled(
-                    format!("   {}", info),
+                    format!("   {info}"),
                     Style::default().fg(theme.text_muted),
                 )));
             }
             lines
         } else {
             let title_span = Span::styled(
-                format!(" # {}", title),
+                format!(" # {title}"),
                 Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
             );
 
@@ -342,11 +373,16 @@ impl SessionView {
                     .border_style(Style::default().fg(theme.border)),
             )
             .style(Style::default().bg(theme.background_panel));
+        drop(theme);
 
         frame.render_widget(paragraph, area);
     }
 
-    fn render_session_footer(&self, frame: &mut Frame, area: Rect) {
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
+    fn render_session_footer(&self, frame: &mut Frame<'_>, area: Rect) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -355,13 +391,13 @@ impl SessionView {
         let directory = self.context.directory.read().clone();
         let mcp_servers = self.context.mcp_servers.read();
         let lsp_status = self.context.lsp_status.read();
-        let permission_count = *self.context.pending_permissions.read();
-        let has_connected_provider = *self.context.has_connected_provider.read();
-
         let connected_lsp = lsp_status
             .iter()
             .filter(|s| matches!(s.status, crate::context::LspConnectionStatus::Connected))
             .count();
+        let permission_count = *self.context.pending_permissions.read();
+        let has_connected_provider = *self.context.has_connected_provider.read();
+
         let connected_mcp = mcp_servers
             .iter()
             .filter(|s| matches!(s.status, crate::context::McpConnectionStatus::Connected))
@@ -375,6 +411,7 @@ impl SessionView {
                 crate::context::McpConnectionStatus::NeedsClientRegistration
             )
         });
+        drop(mcp_servers);
         let has_mcp_issues = has_mcp_failures || has_mcp_registration_needed;
         let show_connect_hint =
             !has_connected_provider && Utc::now().timestamp().rem_euclid(15) >= 10;
@@ -400,7 +437,7 @@ impl SessionView {
             }
 
             right_spans.push(Span::styled(
-                format!("• {} LSP", connected_lsp),
+                format!("• {connected_lsp} LSP"),
                 Style::default().fg(if connected_lsp > 0 {
                     theme.success
                 } else {
@@ -418,7 +455,7 @@ impl SessionView {
                     theme.success
                 };
                 right_spans.push(Span::styled(
-                    format!("⊙ {} MCP", connected_mcp),
+                    format!("⊙ {connected_mcp} MCP"),
                     Style::default().fg(mcp_color),
                 ));
                 right_spans.push(Span::raw("  "));
@@ -446,10 +483,23 @@ impl SessionView {
 
         let paragraph =
             Paragraph::new(Line::from(line_spans)).style(Style::default().bg(theme.background));
+        drop(theme);
         frame.render_widget(paragraph, area);
     }
 
-    fn render_messages(&mut self, frame: &mut Frame, area: Rect) {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::if_same_then_else,
+        reason = "branches intentionally kept separate for clarity/documentation"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    fn render_messages(&mut self, frame: &mut Frame<'_>, area: Rect) {
         if area.height == 0 || area.width == 0 {
             self.last_messages_area = None;
             self.rendered_line_count = 0;
@@ -496,6 +546,7 @@ impl SessionView {
             .cloned()
             .unwrap_or_default();
         let revert_info = session_ctx.revert.get(&self.session_id).cloned();
+        drop(session_ctx);
         let last_assistant_idx = messages
             .iter()
             .rposition(|m| matches!(m.role, MessageRole::Assistant));
@@ -591,8 +642,11 @@ impl SessionView {
                     };
 
                     if msg.parts.is_empty() {
-                        let mut text_lines =
-                            super::session_text::render_text_part(&msg.content, &theme, assistant_marker);
+                        let mut text_lines = super::session_text::render_text_part(
+                            &msg.content,
+                            &theme,
+                            assistant_marker,
+                        );
                         if semantic_hl {
                             text_lines =
                                 super::semantic_highlight::highlight_lines(text_lines, &theme);
@@ -623,12 +677,11 @@ impl SessionView {
                                             vec![Line::from("")],
                                         );
                                     }
-                                    let mut text_lines =
-                                        super::session_text::render_text_part(
-                                            text,
-                                            &theme,
-                                            assistant_marker,
-                                        );
+                                    let mut text_lines = super::session_text::render_text_part(
+                                        text,
+                                        &theme,
+                                        assistant_marker,
+                                    );
                                     if semantic_hl {
                                         text_lines = super::semantic_highlight::highlight_lines(
                                             text_lines, &theme,
@@ -659,8 +712,8 @@ impl SessionView {
                                             );
                                         }
                                         let reasoning_id = format!("{}:{part_idx}", msg.id);
-                                        let is_streaming_reasoning = is_active_assistant
-                                            && part_idx + 1 == msg.parts.len();
+                                        let is_streaming_reasoning =
+                                            is_active_assistant && part_idx + 1 == msg.parts.len();
                                         let expanded =
                                             self.expanded_reasoning.contains(&reasoning_id);
                                         let start_line = lines.len();
@@ -753,14 +806,11 @@ impl SessionView {
                                 MessagePart::ToolResult { .. } => {}
                                 MessagePart::File { path, mime } => {
                                     let file_line = Line::from(vec![
-                                        Span::styled(
-                                            "▸ ",
-                                            Style::default().fg(assistant_marker),
-                                        ),
+                                        Span::styled("▸ ", Style::default().fg(assistant_marker)),
                                         Span::styled("[file] ", Style::default().fg(theme.info)),
                                         Span::styled(path.clone(), Style::default().fg(theme.text)),
                                         Span::styled(
-                                            format!(" ({})", mime),
+                                            format!(" ({mime})"),
                                             Style::default().fg(theme.text_muted),
                                         ),
                                     ]);
@@ -778,10 +828,7 @@ impl SessionView {
                                 }
                                 MessagePart::Image { url } => {
                                     let image_line = Line::from(vec![
-                                        Span::styled(
-                                            "▸ ",
-                                            Style::default().fg(assistant_marker),
-                                        ),
+                                        Span::styled("▸ ", Style::default().fg(assistant_marker)),
                                         Span::styled("[image] ", Style::default().fg(theme.info)),
                                         Span::styled(
                                             url.clone(),
@@ -837,30 +884,19 @@ impl SessionView {
                                 .fg(theme.error)
                                 .add_modifier(Modifier::BOLD),
                         ))];
-                        error_lines.extend(
-                            error_text
-                                .lines()
-                                .map(|line_text| {
-                                    Line::from(Span::styled(
-                                        line_text.to_string(),
-                                        Style::default().fg(theme.error),
-                                    ))
-                                })
-                                .collect::<Vec<_>>(),
-                        );
+                        error_lines.extend(error_text.lines().map(|line_text| {
+                            Line::from(Span::styled(
+                                line_text.to_string(),
+                                Style::default().fg(theme.error),
+                            ))
+                        }));
                         append_message_lines(
                             &mut lines,
                             &mut line_to_message,
                             &msg.id,
-                            paint_block_lines(
-                                error_lines,
-                                message_bg,
-                                theme.error,
-                                content_width,
-                            ),
+                            paint_block_lines(error_lines, message_bg, theme.error, content_width),
                         );
                     }
-
                 }
                 MessageRole::System => {
                     let message_bg = theme.background_panel;
@@ -878,12 +914,8 @@ impl SessionView {
                             ])
                         })
                         .collect();
-                    let painted_system_lines = paint_block_lines(
-                        system_lines,
-                        message_bg,
-                        message_border,
-                        content_width,
-                    );
+                    let painted_system_lines =
+                        paint_block_lines(system_lines, message_bg, message_border, content_width);
                     append_message_lines(
                         &mut lines,
                         &mut line_to_message,
@@ -928,10 +960,12 @@ impl SessionView {
                 .track_style(Style::default().fg(theme.border_subtle))
                 .thumb_symbol("█")
                 .thumb_style(Style::default().fg(theme.primary));
+            drop(theme);
             frame.render_stateful_widget(scrollbar, scroll_area, &mut scrollbar_state);
         }
     }
 
+    /// Handle click.
     pub fn handle_click(&mut self, col: u16, row: u16) -> bool {
         let Some(area) = self.last_messages_area else {
             return false;
@@ -962,6 +996,7 @@ impl SessionView {
         true
     }
 
+    /// Handle sidebar click.
     pub fn handle_sidebar_click(&mut self, col: u16, row: u16) -> bool {
         if point_in_optional_rect(self.sidebar_open_button_area, col, row) {
             *self.context.show_sidebar.write() = true;
@@ -976,61 +1011,74 @@ impl SessionView {
         self.sidebar_state.handle_click(col, row)
     }
 
-    pub fn is_point_in_sidebar(&self, col: u16, row: u16) -> bool {
+    #[must_use]
+    /// Is point in sidebar.
+    pub const fn is_point_in_sidebar(&self, col: u16, row: u16) -> bool {
         self.sidebar_state.contains_sidebar_point(col, row)
     }
 
-    pub fn scroll_sidebar_up_at(&mut self, col: u16, row: u16) -> bool {
+    /// Scroll sidebar up at.
+    pub const fn scroll_sidebar_up_at(&mut self, col: u16, row: u16) -> bool {
         self.sidebar_state.scroll_up_at(col, row)
     }
 
-    pub fn scroll_sidebar_down_at(&mut self, col: u16, row: u16) -> bool {
+    /// Scroll sidebar down at.
+    pub const fn scroll_sidebar_down_at(&mut self, col: u16, row: u16) -> bool {
         self.sidebar_state.scroll_down_at(col, row)
     }
 
-    pub fn scroll_up(&mut self) {
+    /// Scroll up.
+    pub const fn scroll_up(&mut self) {
         if self.scroll_offset > 0 {
             self.scroll_offset -= 1;
         }
     }
 
-    pub fn scroll_down(&mut self) {
+    /// Scroll down.
+    pub const fn scroll_down(&mut self) {
         let max_scroll = self.max_scroll_offset();
         if self.scroll_offset < max_scroll {
             self.scroll_offset += 1;
         }
     }
 
+    /// Scroll up by.
     pub fn scroll_up_by(&mut self, lines: usize) {
         let lines = lines.max(1);
         self.scroll_offset = self.scroll_offset.saturating_sub(lines);
     }
 
+    /// Scroll down by.
     pub fn scroll_down_by(&mut self, lines: usize) {
         let lines = lines.max(1);
         let max_scroll = self.max_scroll_offset();
         self.scroll_offset = self.scroll_offset.saturating_add(lines).min(max_scroll);
     }
 
+    /// Scroll up mouse.
     pub fn scroll_up_mouse(&mut self) {
         self.scroll_up_by(MOUSE_SCROLL_LINES);
     }
 
+    /// Scroll down mouse.
     pub fn scroll_down_mouse(&mut self) {
         self.scroll_down_by(MOUSE_SCROLL_LINES);
     }
 
+    /// Scroll page up.
     pub fn scroll_page_up(&mut self) {
         let step = self.messages_viewport_height.saturating_sub(1).max(1);
         self.scroll_offset = self.scroll_offset.saturating_sub(step);
     }
 
+    /// Scroll page down.
     pub fn scroll_page_down(&mut self) {
         let step = self.messages_viewport_height.saturating_sub(1).max(1);
         let max_scroll = self.max_scroll_offset();
         self.scroll_offset = (self.scroll_offset + step).min(max_scroll);
     }
 
+    /// Scroll to message.
     pub fn scroll_to_message(&mut self, message_id: &str) {
         if let Some(first_line) = self.message_first_lines.get(message_id).copied() {
             self.scroll_offset = first_line.min(self.max_scroll_offset());
@@ -1050,12 +1098,12 @@ impl SessionView {
         }
     }
 
-    fn max_scroll_offset(&self) -> usize {
+    const fn max_scroll_offset(&self) -> usize {
         self.rendered_line_count
             .saturating_sub(self.messages_viewport_height)
     }
 
-    fn is_near_bottom(&self, tolerance_lines: usize) -> bool {
+    const fn is_near_bottom(&self, tolerance_lines: usize) -> bool {
         self.max_scroll_offset().saturating_sub(self.scroll_offset) <= tolerance_lines
     }
 }
@@ -1123,16 +1171,17 @@ fn paint_block_lines(
         .map(|span| span.content.to_string())
         .filter(|value| is_gutter_span(value.as_str()));
 
-    let padding_line = if let Some(gutter) = gutter {
-        paint_block_line(
-            Line::from(vec![Span::raw(gutter)]),
-            background,
-            border_color,
-            width,
-        )
-    } else {
-        paint_block_line(Line::from(""), background, border_color, width)
-    };
+    let padding_line = gutter.map_or_else(
+        || paint_block_line(Line::from(""), background, border_color, width),
+        |gutter| {
+            paint_block_line(
+                Line::from(vec![Span::raw(gutter)]),
+                background,
+                border_color,
+                width,
+            )
+        },
+    );
 
     let mut padded = Vec::with_capacity(painted.len() + 2);
     padded.push(padding_line.clone());
@@ -1222,7 +1271,7 @@ fn is_gutter_span(content: &str) -> bool {
     has_border
 }
 
-fn point_in_optional_rect(area: Option<Rect>, col: u16, row: u16) -> bool {
+const fn point_in_optional_rect(area: Option<Rect>, col: u16, row: u16) -> bool {
     let Some(area) = area else {
         return false;
     };
@@ -1231,7 +1280,11 @@ fn point_in_optional_rect(area: Option<Rect>, col: u16, row: u16) -> bool {
     col >= area.x && col < max_x && row >= area.y && row < max_y
 }
 
-#[allow(dead_code)]
+#[allow(dead_code, reason = "kept for API/serde compatibility")]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
 fn tint_sidebar_overlay(background: Color, accent: Color) -> Color {
     match (background, accent) {
         (Color::Rgb(br, bg, bb), Color::Rgb(ar, ag, ab)) => {
@@ -1243,6 +1296,10 @@ fn tint_sidebar_overlay(background: Color, accent: Color) -> Color {
     }
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>> {
     if width == 0 {
         return vec![spans];
@@ -1261,7 +1318,7 @@ fn wrap_spans(spans: Vec<Span<'static>>, width: usize) -> Vec<Vec<Span<'static>>
             }
 
             let ch_width = UnicodeWidthChar::width(ch).unwrap_or(0);
-            if current_width + ch_width > width && !out.last().is_some_and(|line| line.is_empty()) {
+            if current_width + ch_width > width && !out.last().is_some_and(Vec::is_empty) {
                 out.push(Vec::new());
                 current_width = 0;
             }
@@ -1352,6 +1409,14 @@ fn assistant_footer(
     Some(Line::from(spans))
 }
 
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "value is non-negative by construction; cast is intentional"
+)]
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display-only conversion where f64 precision is sufficient"
+)]
 fn assistant_duration(
     messages: &[Message],
     idx: usize,
@@ -1390,18 +1455,18 @@ fn is_assistant_interrupted(message: &Message) -> bool {
     if message.finish.as_deref() == Some("abort") {
         return true;
     }
-    message
-        .error
-        .as_deref()
-        .map(|err| {
-            let lower = err.to_ascii_lowercase();
-            lower.contains("messageabortederror")
-                || lower.contains("abortederror")
-                || lower.contains("abort")
-        })
-        .unwrap_or(false)
+    message.error.as_deref().is_some_and(|err| {
+        let lower = err.to_ascii_lowercase();
+        lower.contains("messageabortederror")
+            || lower.contains("abortederror")
+            || lower.contains("abort")
+    })
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
 fn assistant_marker_color(agent: Option<&str>, theme: &crate::theme::Theme) -> Color {
     let Some(agent) = agent else {
         return theme.primary;
@@ -1411,6 +1476,10 @@ fn assistant_marker_color(agent: Option<&str>, theme: &crate::theme::Theme) -> C
     theme.agent_color(hasher.finish() as usize)
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
 fn user_border_color_for_agent(agent: Option<&str>, theme: &crate::theme::Theme) -> Color {
     let Some(agent) = agent else {
         return theme.primary;
@@ -1422,10 +1491,9 @@ fn user_border_color_for_agent(agent: Option<&str>, theme: &crate::theme::Theme)
 
 fn titlecase(value: &str) -> String {
     let mut chars = value.chars();
-    match chars.next() {
-        Some(first) => first.to_uppercase().collect::<String>() + chars.as_str(),
-        None => String::new(),
-    }
+    chars.next().map_or_else(String::new, |first| {
+        first.to_uppercase().collect::<String>() + chars.as_str()
+    })
 }
 
 fn format_number(value: u64) -> String {

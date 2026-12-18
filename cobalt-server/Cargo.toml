@@ -3,6 +3,8 @@ name = "cobalt-server"
 version = "0.1.0"
 edition = "2021"
 description = "Cobalt Server — Local AI inference orchestrator, OpenAI proxy, TUI, WebApp, and GUI"
+license = "MIT"
+publish = false
 
 [features]
 default = []
@@ -15,7 +17,7 @@ path = "src/main.rs"
 [dependencies]
 anyhow = "1"
 axum = { version = "0.8", features = ["ws"] }
-axum-server = { version = "0.7", features = ["tls-rustls"] }
+axum-server = { version = "0.7", features = ["tls-rustls-no-provider"] }
 bytes = "1"
 clap = { version = "4", features = ["derive"] }
 crossterm = "0.28"
@@ -35,10 +37,60 @@ tokio-stream = "0.1"
 toml = "0.8"
 tower-http = { version = "0.6", features = ["cors"] }
 tracing = "0.1"
-tracing-subscriber = { version = "0.3", features = ["env-filter"] }
 tao = { version = "0.38", optional = true }
 uuid = { version = "1", features = ["v4"] }
 wry = { version = "0.58", optional = true }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 muda = { version = "0.22", optional = true }
+
+[lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+non_ascii_idents = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+let_underscore_drop = "warn"
+unused_lifetimes = "warn"
+redundant_lifetimes = "warn"
+meta_variable_misuse = "warn"
+unit_bindings = "warn"
+
+[lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+mem_forget = "warn"
+exit = "warn"
+string_slice = "warn"
+get_unwrap = "warn"
+unwrap_in_result = "warn"
+rc_mutex = "warn"
+lossy_float_literal = "warn"
+float_cmp_const = "warn"
+infinite_loop = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+fn_to_numeric_cast_any = "warn"
+as_ptr_cast_mut = "warn"
+allow_attributes_without_reason = "warn"
+redundant_pub_crate = "allow"
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"

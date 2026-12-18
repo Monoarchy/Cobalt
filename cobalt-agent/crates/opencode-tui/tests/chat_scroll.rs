@@ -3,6 +3,7 @@
 //! Regression: the transcript was pinned to the bottom and the mouse wheel never
 //! moved it, so a long session could only ever be read at its end.
 
+use opencode_tui::context::TokenUsage;
 use opencode_tui::context::{Message, MessagePart, MessageRole, SessionStatus};
 use opencode_tui::{App, Route};
 use ratatui::{backend::TestBackend, Terminal};
@@ -15,6 +16,10 @@ fn app_with_long_transcript(messages: usize) -> App {
     app_with_status(messages, SessionStatus::Idle)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 fn app_with_status(messages: usize, status: SessionStatus) -> App {
     let mut app = App::new_for_test().expect("headless App should construct");
     let session_id = SESSION.to_string();
@@ -38,22 +43,24 @@ fn app_with_status(messages: usize, status: SessionStatus) -> App {
                     error: None,
                     completed_at: None,
                     cost: 0.0,
-                    tokens: Default::default(),
+                    tokens: TokenUsage::default(),
                     parts: vec![MessagePart::Text {
                         text: format!("MARKER{i:03}"),
                     }],
                 },
             );
         }
-        ctx.set_status(&session_id, status.clone());
+        ctx.set_status(&session_id, status);
     }
 
-    app.navigate(Route::Session {
-        session_id: session_id.clone(),
-    });
+    app.navigate(Route::Session { session_id });
     app
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 fn paint(app: &mut App, terminal: &mut Terminal<TestBackend>) -> String {
     terminal
         .draw(|frame| app.render(frame))
@@ -133,7 +140,7 @@ fn scrolling_back_survives_a_transcript_that_is_still_growing() {
                 error: None,
                 completed_at: None,
                 cost: 0.0,
-                tokens: Default::default(),
+                tokens: TokenUsage::default(),
                 parts: vec![MessagePart::Text {
                     text: format!("LATE{i:03}"),
                 }],

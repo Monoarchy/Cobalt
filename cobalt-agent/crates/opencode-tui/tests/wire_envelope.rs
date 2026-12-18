@@ -78,7 +78,7 @@ fn server_envelope() -> Value {
 #[test]
 fn server_envelope_deserializes_into_api_message() {
     let envelope = server_envelope();
-    let parsed: ApiMessage = serde_json::from_value(envelope.clone())
+    let parsed: ApiMessage = serde_json::from_value(envelope)
         .unwrap_or_else(|e| panic!("the pinned {{info, parts}} envelope must parse, got: {e}"));
 
     assert_eq!(
@@ -173,7 +173,10 @@ fn sibling_tool_parts_keep_one_shared_call_id() {
     // carries the output. The fold has to merge both halves.
     assert_eq!(tool_parts[0].tool.as_deref(), Some("read"));
     assert_eq!(
-        tool_parts[0].state.as_ref().and_then(|s| s.status_rank()),
+        tool_parts[0]
+            .state
+            .as_ref()
+            .and_then(opencode_tui::api::ToolState::status_rank),
         Some(ToolRank::Pending)
     );
     assert_eq!(tool_parts[1].tool, None, "the result sibling names no tool");

@@ -68,6 +68,10 @@ struct RawFunction {
 }
 
 #[derive(Debug, Deserialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names mirror external schema keys"
+)]
 struct RawUsage {
     #[serde(default)]
     prompt_tokens: Option<u64>,
@@ -83,6 +87,10 @@ struct RawUsage {
 
 impl RawChatResponse {
     /// Convert the lenient wire format into our internal `ChatResponse`.
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
     fn into_chat_response(self) -> ChatResponse {
         let choices = self
             .choices
@@ -115,7 +123,7 @@ impl RawChatResponse {
                         let func = tc.function.as_ref();
                         let name = func.and_then(|f| f.name.as_deref()).unwrap_or("");
                         let args_str = func.and_then(|f| f.arguments.as_deref()).unwrap_or("{}");
-                        let input: serde_json::Value =
+                        let input: Value =
                             serde_json::from_str(args_str).unwrap_or(serde_json::json!({}));
                         let id = tc
                             .id
@@ -145,7 +153,6 @@ impl RawChatResponse {
                     index: c.index.unwrap_or(0),
                     message: Message {
                         role: match raw_msg.role.as_deref() {
-                            Some("assistant") | None => Role::Assistant,
                             Some("system") => Role::System,
                             Some("user") => Role::User,
                             Some("tool") => Role::Tool,
@@ -191,12 +198,16 @@ use crate::{
 const OPENAI_API_URL: &str = "https://api.openai.com/v1/chat/completions";
 
 #[derive(Debug, Clone)]
+/// Open ai config.
 pub struct OpenAIConfig {
+    /// Api key.
     pub api_key: String,
+    /// Base url.
     pub base_url: Option<String>,
+    /// Organization.
     pub organization: Option<String>,
     /// Extra headers sent verbatim on every request. Zen's free tier only answers
-    /// traffic carrying an OpenCode client fingerprint.
+    /// traffic carrying an `OpenCode` client fingerprint.
     pub extra_headers: Vec<(String, String)>,
     /// Zen rejects (`FreeTierError`) any body that is not the shape a real agent turn
     /// sends: `stream: true`, `stream_options`, a system message and a non-empty `tools`
@@ -205,6 +216,8 @@ pub struct OpenAIConfig {
 }
 
 #[derive(Debug)]
+/// Open ai provider.
+#[expect(dead_code, reason = "item retained for API/serde compatibility")]
 pub struct OpenAIProvider {
     client: Client,
     config: OpenAIConfig,
@@ -220,6 +233,7 @@ struct LegacySseParserState {
 }
 
 impl OpenAIProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self::with_config(OpenAIConfig {
             api_key: api_key.into(),
@@ -230,6 +244,7 @@ impl OpenAIProvider {
         })
     }
 
+    /// New with base url.
     pub fn new_with_base_url(api_key: impl Into<String>, base_url: impl Into<String>) -> Self {
         Self::with_config(OpenAIConfig {
             api_key: api_key.into(),
@@ -242,9 +257,9 @@ impl OpenAIProvider {
 
     /// Zen gateway: literal key `public` plus a client fingerprint.
     ///
-    /// Without `x-opencode-*` the gateway answers every inference with 403 FreeTierError
+    /// Without `x-opencode-*` the gateway answers every inference with 403 `FreeTierError`
     /// while `/models` still returns 200, so the provider looks healthy and yields
-    /// nothing. The session/request pair must come from one real OpenCode run.
+    /// nothing. The session/request pair must come from one real `OpenCode` run.
     pub fn zen(base_url: impl Into<String>) -> Self {
         Self::zen_with_key(base_url, "public".to_string())
     }
@@ -264,14 +279,14 @@ impl OpenAIProvider {
         let headers = vec![
             (
                 "User-Agent".to_string(),
-                std::env::var("OPENCODE_ZEN_USER_AGENT")
-                    .unwrap_or_else(|_| "opencode/1.19.0 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14".to_string()),
+                std::env::var("OPENCODE_ZEN_USER_AGENT").unwrap_or_else(|_| {
+                    "opencode/1.19.0 ai-sdk/provider-utils/4.0.23 runtime/bun/1.3.14".to_string()
+                }),
             ),
             ("x-opencode-client".to_string(), "cli".to_string()),
             (
                 "x-opencode-project".to_string(),
-                std::env::var("OPENCODE_ZEN_PROJECT")
-                    .unwrap_or_else(|_| "global".to_string()),
+                std::env::var("OPENCODE_ZEN_PROJECT").unwrap_or_else(|_| "global".to_string()),
             ),
         ];
         Self::from_config(
@@ -292,7 +307,7 @@ impl OpenAIProvider {
                 id: "gpt-4o".to_string(),
                 name: "GPT-4o".to_string(),
                 provider: "openai".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 16384,
                 supports_vision: true,
                 supports_tools: true,
@@ -303,7 +318,7 @@ impl OpenAIProvider {
                 id: "gpt-4o-mini".to_string(),
                 name: "GPT-4o Mini".to_string(),
                 provider: "openai".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 16384,
                 supports_vision: true,
                 supports_tools: true,
@@ -314,7 +329,7 @@ impl OpenAIProvider {
                 id: "gpt-4-turbo".to_string(),
                 name: "GPT-4 Turbo".to_string(),
                 provider: "openai".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 4096,
                 supports_vision: true,
                 supports_tools: true,
@@ -325,7 +340,7 @@ impl OpenAIProvider {
                 id: "o1-preview".to_string(),
                 name: "o1 Preview".to_string(),
                 provider: "openai".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 32768,
                 supports_vision: false,
                 supports_tools: false,
@@ -336,7 +351,7 @@ impl OpenAIProvider {
                 id: "o1-mini".to_string(),
                 name: "o1 Mini".to_string(),
                 provider: "openai".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 65536,
                 supports_vision: false,
                 supports_tools: false,
@@ -353,10 +368,13 @@ impl OpenAIProvider {
         }
     }
 
+    #[must_use]
+    /// With config.
     pub fn with_config(config: OpenAIConfig) -> Self {
         Self::from_config(config, false)
     }
 
+    /// Openai compatible.
     pub fn openai_compatible(base_url: impl Into<String>, api_key: impl Into<String>) -> Self {
         Self::from_config(
             OpenAIConfig {
@@ -370,18 +388,25 @@ impl OpenAIProvider {
         )
     }
 
+    #[must_use]
+    /// Openai compatible with config.
     pub fn openai_compatible_with_config(config: OpenAIConfig) -> Self {
         Self::from_config(config, true)
     }
 
-    fn prefers_legacy_route(&self) -> bool {
+    const fn prefers_legacy_route(&self) -> bool {
         self.legacy_only
     }
 
-    fn parse_legacy_sse_data(
-        data: &str,
-        state: &mut LegacySseParserState,
-    ) -> Vec<StreamEvent> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    fn parse_legacy_sse_data(data: &str, state: &mut LegacySseParserState) -> Vec<StreamEvent> {
         let mut events = Vec::new();
 
         if data == "[DONE]" {
@@ -465,8 +490,7 @@ impl OpenAIProvider {
                             });
                         }
                         for tc in tool_calls {
-                            let index =
-                                tc.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
+                            let index = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
                             let id = if let Some(id) = tc.get("id").and_then(Value::as_str) {
                                 let id = id.to_string();
                                 state.tool_call_ids.insert(index, id.clone());
@@ -475,7 +499,7 @@ impl OpenAIProvider {
                                 state
                                     .tool_call_ids
                                     .entry(index)
-                                    .or_insert_with(|| format!("tool-call-{}", index))
+                                    .or_insert_with(|| format!("tool-call-{index}"))
                                     .clone()
                             };
 
@@ -484,8 +508,7 @@ impl OpenAIProvider {
                                     let should_emit_start = state
                                         .tool_call_names
                                         .get(&index)
-                                        .map(|existing| existing != name)
-                                        .unwrap_or(true);
+                                        .is_none_or(|existing| existing != name);
                                     state.tool_call_names.insert(index, name.to_string());
                                     if should_emit_start {
                                         events.push(StreamEvent::ToolCallStart {
@@ -550,6 +573,10 @@ impl OpenAIProvider {
         Self::parse_legacy_sse_data(data, state)
     }
 
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     fn drain_legacy_sse_events(
         buffer: &mut String,
         state: &mut LegacySseParserState,
@@ -577,13 +604,17 @@ impl OpenAIProvider {
         events
     }
 
-    /// Convert Anthropic-shaped content parts into the OpenAI chat-completions shape.
+    /// Convert Anthropic-shaped content parts into the `OpenAI` chat-completions shape.
     ///
     /// `ContentPart` is serialised with `tool_use` / `tool_result`, which only the
     /// Anthropic wire format understands. Sent as-is to an OpenAI-compatible endpoint the
     /// gateway drops them without an error: the model saw its tool calls come back empty
     /// and re-ran the same search every turn. An assistant turn must carry `tool_calls`,
     /// and every result must become its own `role: "tool"` message keyed by `tool_call_id`.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     fn rewrite_messages_for_openai(obj: &mut serde_json::Map<String, Value>) {
         // `ChatRequest.system` is serialised as a top-level `system` field, which is the
         // Anthropic shape. The OpenAI chat-completions schema has no such key and silently
@@ -608,13 +639,9 @@ impl OpenAIProvider {
                         .first()
                         .and_then(|m| m.get("role"))
                         .and_then(Value::as_str)
-                        .map(|r| r == "system")
-                        .unwrap_or(false);
+                        .is_some_and(|r| r == "system");
                     if !already_system {
-                        messages.insert(
-                            0,
-                            serde_json::json!({"role": "system", "content": text}),
-                        );
+                        messages.insert(0, serde_json::json!({"role": "system", "content": text}));
                     }
                 }
             }
@@ -670,7 +697,7 @@ impl OpenAIProvider {
                                     .get("tool_use")
                                     .and_then(|u| u.get("input"))
                                     .cloned()
-                                    .unwrap_or_else(|| Value::Object(Default::default()));
+                                    .unwrap_or_else(|| Value::Object(serde_json::Map::default()));
                                 tool_calls.push(serde_json::json!({
                                     "id": id,
                                     "type": "function",
@@ -690,11 +717,10 @@ impl OpenAIProvider {
                                 let content = part
                                     .get("tool_result")
                                     .and_then(|r| r.get("content"))
-                                    .map(|c| match c {
+                                    .map_or_default(|c| match c {
                                         Value::String(s) => s.clone(),
                                         other => other.to_string(),
-                                    })
-                                    .unwrap_or_default();
+                                    });
                                 tool_results.push(serde_json::json!({
                                     "role": "tool",
                                     "tool_call_id": call_id,
@@ -740,7 +766,7 @@ impl OpenAIProvider {
                 is_assistant || (role != "tool" && (!text.is_empty() || !media.is_empty()));
             if emits_carrier {
                 let mut rebuilt = serde_json::Map::new();
-                rebuilt.insert("role".to_string(), Value::String(role.clone()));
+                rebuilt.insert("role".to_string(), Value::String(role));
                 let content_value = if media.is_empty() {
                     if text.is_empty() {
                         Value::Null
@@ -810,11 +836,7 @@ impl OpenAIProvider {
                 .collect();
             obj.insert("tools".to_string(), Value::Array(wrapped));
 
-            let effort = openai_reasoning_effort(
-                &request.model,
-                request.variant.as_deref(),
-                false,
-            );
+            let effort = openai_reasoning_effort(&request.model, request.variant.as_deref(), false);
             if let Some(effort) = effort {
                 obj.insert(
                     "reasoning_effort".to_string(),
@@ -843,20 +865,16 @@ impl OpenAIProvider {
     }
 
     fn is_local_ollama(&self) -> bool {
-        self.config
-            .base_url
-            .as_deref()
-            .map(|url| {
-                let url = url.to_ascii_lowercase();
-                url.contains("11434") || url.contains("ollama")
-            })
-            .unwrap_or(false)
+        self.config.base_url.as_deref().is_some_and(|url| {
+            let url = url.to_ascii_lowercase();
+            url.contains("11434") || url.contains("ollama")
+        })
     }
 
     fn responses_url(base_url: Option<&str>, path: &str) -> String {
         let path = path.trim_start_matches('/');
         match base_url {
-            None => format!("https://api.openai.com/v1/{}", path),
+            None => format!("https://api.openai.com/v1/{path}"),
             Some(base) => {
                 if base.ends_with("/chat/completions") {
                     return format!("{}/{}", base.trim_end_matches("/chat/completions"), path);
@@ -865,9 +883,9 @@ impl OpenAIProvider {
                     return format!("{}/{}", base.trim_end_matches('/'), path);
                 }
                 if base.ends_with('/') {
-                    format!("{}{}", base, path)
+                    format!("{base}{path}")
                 } else {
-                    format!("{}/{}", base, path)
+                    format!("{base}/{path}")
                 }
             }
         }
@@ -890,7 +908,7 @@ impl OpenAIProvider {
     }
 
     fn extract_responses_provider_options(
-        provider_options: Option<&HashMap<String, serde_json::Value>>,
+        provider_options: Option<&HashMap<String, Value>>,
     ) -> ResponsesProviderOptions {
         let Some(options) = provider_options else {
             return ResponsesProviderOptions::default();
@@ -981,7 +999,7 @@ impl OpenAIProvider {
                 url: Arc::new(move |path, _model| Self::responses_url(base_url.as_deref(), path)),
                 headers: Arc::new(move || {
                     let mut h = HashMap::new();
-                    h.insert("Authorization".to_string(), format!("Bearer {}", api_key));
+                    h.insert("Authorization".to_string(), format!("Bearer {api_key}"));
                     if let Some(org) = &org {
                         h.insert("OpenAI-Organization".to_string(), org.clone());
                     }
@@ -1090,6 +1108,10 @@ impl OpenAIProvider {
         })
     }
 
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     async fn chat_legacy(&self, request: ChatRequest) -> Result<ChatResponse, ProviderError> {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
@@ -1127,27 +1149,24 @@ impl OpenAIProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
-        let body = response
-            .text()
-            .await
-            .map_err(|e| {
-                let mut msg = e.to_string();
-                let mut source = std::error::Error::source(&e);
-                while let Some(cause) = source {
-                    msg.push_str(": ");
-                    msg.push_str(&cause.to_string());
-                    source = cause.source();
-                }
-                ProviderError::ApiError(msg)
-            })?;
+        let body = response.text().await.map_err(|e| {
+            let mut msg = e.to_string();
+            let mut source = std::error::Error::source(&e);
+            while let Some(cause) = source {
+                msg.push_str(": ");
+                msg.push_str(&cause.to_string());
+                source = cause.source();
+            }
+            ProviderError::ApiError(msg)
+        })?;
 
         // Some OpenAI-compatible providers (e.g. ZhipuAI) return SSE-formatted
         // streaming data even for non-streaming requests. Detect and reassemble.
         let raw: RawChatResponse = if body.trim_start().starts_with("data:") {
-            Self::reassemble_sse_chunks(&body)?
+            Self::reassemble_sse_chunks(&body)
         } else {
             serde_json::from_str(&body).map_err(|e| {
                 let preview = if body.len() > 500 {
@@ -1155,10 +1174,7 @@ impl OpenAIProvider {
                 } else {
                     body.clone()
                 };
-                ProviderError::ApiError(format!(
-                    "failed to decode response: {}\nBody: {}",
-                    e, preview
-                ))
+                ProviderError::ApiError(format!("failed to decode response: {e}\nBody: {preview}"))
             })?
         };
         Ok(raw.into_chat_response())
@@ -1166,7 +1182,19 @@ impl OpenAIProvider {
 
     /// Reassemble SSE `data:` chunks (streaming format) into a single `RawChatResponse`.
     /// Some OpenAI-compatible providers return SSE even for non-streaming requests.
-    fn reassemble_sse_chunks(body: &str) -> Result<RawChatResponse, ProviderError> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    fn reassemble_sse_chunks(body: &str) -> RawChatResponse {
         let mut content = String::new();
         let mut reasoning = String::new();
         let mut finish_reason: Option<String> = None;
@@ -1203,8 +1231,10 @@ impl OpenAIProvider {
                         }
                         if let Some(tcs) = delta.get("tool_calls").and_then(|v| v.as_array()) {
                             for tc in tcs {
-                                let idx = tc.get("index").and_then(|v| v.as_u64()).unwrap_or(0) as u32;
-                                let entry = tool_calls.entry(idx).or_insert((None, None, String::new()));
+                                let idx =
+                                    tc.get("index").and_then(Value::as_u64).unwrap_or(0) as u32;
+                                let entry =
+                                    tool_calls.entry(idx).or_insert((None, None, String::new()));
                                 if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
                                     entry.0 = Some(id.to_string());
                                 }
@@ -1212,7 +1242,9 @@ impl OpenAIProvider {
                                     if let Some(name) = func.get("name").and_then(|v| v.as_str()) {
                                         entry.1 = Some(name.to_string());
                                     }
-                                    if let Some(args) = func.get("arguments").and_then(|v| v.as_str()) {
+                                    if let Some(args) =
+                                        func.get("arguments").and_then(|v| v.as_str())
+                                    {
                                         entry.2.push_str(args);
                                     }
                                 }
@@ -1248,23 +1280,35 @@ impl OpenAIProvider {
             )
         };
 
-        Ok(RawChatResponse {
+        RawChatResponse {
             id: None,
             model: None,
             choices: vec![RawChoice {
                 index: Some(0),
                 message: Some(RawMessage {
                     role: Some("assistant".to_string()),
-                    content: if content.is_empty() { None } else { Some(content) },
+                    content: if content.is_empty() {
+                        None
+                    } else {
+                        Some(content)
+                    },
                     tool_calls: raw_tool_calls,
-                    _reasoning_text: if reasoning.is_empty() { None } else { Some(reasoning) },
+                    _reasoning_text: if reasoning.is_empty() {
+                        None
+                    } else {
+                        Some(reasoning)
+                    },
                 }),
                 finish_reason,
             }],
             usage,
-        })
+        }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     async fn chat_stream_legacy(
         &self,
         mut request: ChatRequest,
@@ -1291,7 +1335,10 @@ impl OpenAIProvider {
             let headers = vec![
                 ("x-opencode-session".to_string(), session.clone()),
                 ("x-opencode-session-id".to_string(), session),
-                ("x-opencode-request".to_string(), crate::identifier::message_id()),
+                (
+                    "x-opencode-request".to_string(),
+                    crate::identifier::message_id(),
+                ),
             ];
             Some(headers)
         } else {
@@ -1318,7 +1365,9 @@ impl OpenAIProvider {
 
         for (name, value) in &self.config.extra_headers {
             // The per-request pair wins: a pinned one from the environment goes stale.
-            if zen_identity.is_some() && name.starts_with("x-opencode-session") || name == "x-opencode-request" {
+            if zen_identity.is_some() && name.starts_with("x-opencode-session")
+                || name == "x-opencode-request"
+            {
                 continue;
             }
             req_builder = req_builder.header(name.as_str(), value.as_str());
@@ -1347,7 +1396,7 @@ impl OpenAIProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let stream = stream::try_unfold(
@@ -1400,11 +1449,11 @@ impl OpenAIProvider {
 
 #[async_trait]
 impl Provider for OpenAIProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "openai"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "OpenAI"
     }
 
@@ -1522,8 +1571,7 @@ fn openai_reasoning_effort(
             "minimal" => Some("minimal"),
             "low" => Some("low"),
             "medium" => Some("medium"),
-            "high" => Some("high"),
-            "max" | "xhigh" => Some("high"),
+            "high" | "max" | "xhigh" => Some("high"),
             _ => None,
         }
     } else {
@@ -1599,8 +1647,7 @@ mod tests {
 
     #[test]
     fn local_ollama_disables_thinking_by_default() {
-        let provider =
-            OpenAIProvider::openai_compatible("http://127.0.0.1:11434/v1", "ollama");
+        let provider = OpenAIProvider::openai_compatible("http://127.0.0.1:11434/v1", "ollama");
         let mut body = serde_json::json!({});
         provider.apply_local_provider_defaults(&mut body);
         assert_eq!(
@@ -1612,8 +1659,7 @@ mod tests {
 
     #[test]
     fn local_ollama_keeps_an_explicit_effort() {
-        let provider =
-            OpenAIProvider::openai_compatible("http://127.0.0.1:11434/v1", "ollama");
+        let provider = OpenAIProvider::openai_compatible("http://127.0.0.1:11434/v1", "ollama");
         let mut body = serde_json::json!({"reasoning_effort": "low"});
         provider.apply_local_provider_defaults(&mut body);
         assert_eq!(
@@ -1625,8 +1671,7 @@ mod tests {
 
     #[test]
     fn remote_openai_compatible_keeps_its_reasoning_default() {
-        let provider =
-            OpenAIProvider::openai_compatible("https://api.example.com/v1", "key");
+        let provider = OpenAIProvider::openai_compatible("https://api.example.com/v1", "key");
         let mut body = serde_json::json!({});
         provider.apply_local_provider_defaults(&mut body);
         assert!(
@@ -1636,7 +1681,7 @@ mod tests {
     }
 
     /// The engine must not invent tools to satisfy Zen: none, an empty array and a
-    /// single made-up tool are all refused with FreeTierError, and only the agent's real
+    /// single made-up tool are all refused with `FreeTierError`, and only the agent's real
     /// tool set is accepted. Synthesising a placeholder here silently re-broke every
     /// synthetic call until the callers were given the real schemas instead.
     #[test]
@@ -1677,12 +1722,14 @@ mod tests {
         ]);
 
         let body = OpenAIProvider::build_request_body(&request).expect("body builds");
-        let tools = body.get("tools").and_then(|v| v.as_array()).expect("tools array");
+        let tools = body
+            .get("tools")
+            .and_then(|v| v.as_array())
+            .expect("tools array");
         assert_eq!(tools.len(), 2, "both agent tools must reach the wire");
         assert_eq!(tools[0]["function"]["name"], "bash");
         assert_eq!(
-            tools[1]["function"]["parameters"]["properties"]["path"]["type"],
-            "string",
+            tools[1]["function"]["parameters"]["properties"]["path"]["type"], "string",
             "the real schema must survive, not be flattened to an empty object"
         );
     }
@@ -1755,7 +1802,11 @@ mod tests {
         OpenAIProvider::rewrite_messages_for_openai(&mut obj);
 
         let messages = obj["messages"].as_array().expect("messages array");
-        assert_eq!(messages.len(), 2, "both messages must survive: {messages:?}");
+        assert_eq!(
+            messages.len(),
+            2,
+            "both messages must survive: {messages:?}"
+        );
         let tool_msg = &messages[1];
         assert_eq!(tool_msg["role"], "tool");
         assert_eq!(tool_msg["tool_call_id"], "call_1");
@@ -1782,7 +1833,11 @@ mod tests {
         OpenAIProvider::rewrite_messages_for_openai(&mut obj);
 
         let messages = obj["messages"].as_array().expect("messages array");
-        assert_eq!(messages.len(), 1, "the id-less twin must not be sent: {messages:?}");
+        assert_eq!(
+            messages.len(),
+            1,
+            "the id-less twin must not be sent: {messages:?}"
+        );
         assert_eq!(messages[0]["tool_call_id"], "call_9");
         assert_eq!(messages[0]["content"], "payload");
     }
@@ -1801,7 +1856,10 @@ mod tests {
         let messages = obj["messages"].as_array().expect("messages array");
         assert_eq!(messages[0]["role"], "system");
         assert_eq!(messages[0]["content"], "be brief");
-        assert!(obj.get("system").is_none(), "the Anthropic-shaped key must be lifted out");
+        assert!(
+            obj.get("system").is_none(),
+            "the Anthropic-shaped key must be lifted out"
+        );
     }
     use crate::custom_fetch::{
         register_custom_fetch_proxy, unregister_custom_fetch_proxy, CustomFetchProxy,

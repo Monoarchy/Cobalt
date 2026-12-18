@@ -1,3 +1,5 @@
+use std::cmp::Ordering;
+
 use ratatui::{
     layout::{Alignment, Constraint, Direction, Layout, Rect},
     style::{Color, Modifier, Style},
@@ -13,7 +15,7 @@ use crate::theme::Theme;
 const COBALT_BLUE: Color = Color::Rgb(59, 130, 246);
 const COBALT_BLUE_BRIGHT: Color = Color::Rgb(96, 165, 250);
 
-pub fn supports_looping(model_id: &str) -> bool {
+pub(super) fn supports_looping(model_id: &str) -> bool {
     let lower = model_id.to_ascii_lowercase();
     lower.contains("inkling2")
         || lower.contains("inkling-2")
@@ -25,7 +27,7 @@ pub fn supports_looping(model_id: &str) -> bool {
         || lower.contains("loop-9b")
 }
 
-pub fn default_loops_for_model(model_id: &str) -> u32 {
+pub(super) fn default_loops_for_model(model_id: &str) -> u32 {
     let lower = model_id.to_ascii_lowercase();
     if lower.contains("inkling2") || lower.contains("inkling-2") || lower.contains("inkling_2") {
         3
@@ -34,6 +36,8 @@ pub fn default_loops_for_model(model_id: &str) -> u32 {
     }
 }
 
+/// Loops select dialog.
+#[derive(Debug)]
 pub struct LoopsSelectDialog {
     open: bool,
     model_id: String,
@@ -43,6 +47,8 @@ pub struct LoopsSelectDialog {
 }
 
 impl LoopsSelectDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             open: false,
@@ -53,7 +59,9 @@ impl LoopsSelectDialog {
         }
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
@@ -72,55 +80,63 @@ impl LoopsSelectDialog {
         self.server_origin = server_origin;
         self.stops = vec![1, 2, 3, 4, 5, 6];
         let target = current_loops.unwrap_or_else(|| default_loops_for_model(model_id));
-        self.selected = self
-            .stops
-            .iter()
-            .position(|&v| v == target)
-            .unwrap_or(2);
+        self.selected = self.stops.iter().position(|&v| v == target).unwrap_or(2);
         self.open = true;
         true
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn move_left(&mut self) {
+    /// Move left.
+    pub const fn move_left(&mut self) {
         if self.selected > 0 {
             self.selected -= 1;
         }
     }
 
-    pub fn move_right(&mut self) {
+    /// Move right.
+    pub const fn move_right(&mut self) {
         if self.selected + 1 < self.stops.len() {
             self.selected += 1;
         }
     }
 
-    pub fn move_start(&mut self) {
+    /// Move start.
+    pub const fn move_start(&mut self) {
         self.selected = 0;
     }
 
-    pub fn move_end(&mut self) {
+    /// Move end.
+    pub const fn move_end(&mut self) {
         if !self.stops.is_empty() {
             self.selected = self.stops.len() - 1;
         }
     }
 
-    pub fn select_index(&mut self, index: usize) {
+    /// Select index.
+    pub const fn select_index(&mut self, index: usize) {
         if index < self.stops.len() {
             self.selected = index;
         }
     }
 
+    #[must_use]
+    /// Selected loops.
     pub fn selected_loops(&self) -> u32 {
         self.stops.get(self.selected).copied().unwrap_or(3)
     }
 
+    #[must_use]
+    /// Server origin.
     pub fn server_origin(&self) -> &str {
         &self.server_origin
     }
 
+    #[must_use]
+    /// Bare model id.
     pub fn bare_model_id(&self) -> String {
         self.model_id
             .rsplit('/')
@@ -141,13 +157,18 @@ impl LoopsSelectDialog {
             _ => "Custom recurrent pass count",
         };
         if is_default {
-            format!("{} (model default)", base)
+            format!("{base} (model default)")
         } else {
             base.to_string()
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "single dialog render composing a slider, labels and hints in one layout"
+    )]
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open || self.stops.is_empty() {
             return;
         }
@@ -186,10 +207,8 @@ impl LoopsSelectDialog {
         // Title bar
         let title_left = " Recurrent Loops";
         let title_right = "esc ";
-        let pad = inner
-            .width
-            .saturating_sub((title_left.len() + title_right.len()) as u16)
-            as usize;
+        let title_len = u16::try_from(title_left.len() + title_right.len()).unwrap_or(u16::MAX);
+        let pad = usize::from(inner.width.saturating_sub(title_len));
         let title_line = Line::from(vec![
             Span::styled(
                 title_left,
@@ -207,12 +226,12 @@ impl LoopsSelectDialog {
         let current_loops = self.selected_loops();
         let subtitle = Line::from(vec![
             Span::styled(
-                format!(" {}  ", model_display),
+                format!(" {model_display}  "),
                 Style::default().fg(theme.text_muted),
             ),
             Span::styled("·", Style::default().fg(theme.border_subtle)),
             Span::styled(
-                format!("  {}x", current_loops),
+                format!("  {current_loops}x"),
                 Style::default()
                     .fg(COBALT_BLUE_BRIGHT)
                     .add_modifier(Modifier::BOLD),
@@ -230,9 +249,7 @@ impl LoopsSelectDialog {
             let usable = track_span.saturating_sub(count);
             let base = usable / gaps;
             let rem = usable % gaps;
-            (0..gaps)
-                .map(|i| base + if i < rem { 1 } else { 0 })
-                .collect()
+            (0..gaps).map(|i| base + usize::from(i < rem)).collect()
         } else {
             Vec::new()
         };
@@ -241,31 +258,34 @@ impl LoopsSelectDialog {
         bar_spans.push(Span::raw(" ".repeat(margin)));
 
         for i in 0..count {
-            if i == self.selected {
-                bar_spans.push(Span::styled(
+            match i.cmp(&self.selected) {
+                Ordering::Equal => bar_spans.push(Span::styled(
                     "◉",
                     Style::default()
                         .fg(COBALT_BLUE_BRIGHT)
                         .add_modifier(Modifier::BOLD),
-                ));
-            } else if i < self.selected {
-                bar_spans.push(Span::styled("●", Style::default().fg(COBALT_BLUE)));
-            } else {
-                bar_spans.push(Span::styled("○", Style::default().fg(theme.text_muted)));
+                )),
+                Ordering::Less => {
+                    bar_spans.push(Span::styled("●", Style::default().fg(COBALT_BLUE)));
+                }
+                Ordering::Greater => {
+                    bar_spans.push(Span::styled("○", Style::default().fg(theme.text_muted)));
+                }
             }
 
             if i + 1 < count {
-                let seg_w = step_widths[i];
-                if i < self.selected {
-                    bar_spans.push(Span::styled(
-                        "━".repeat(seg_w),
-                        Style::default().fg(COBALT_BLUE),
-                    ));
-                } else {
-                    bar_spans.push(Span::styled(
-                        "─".repeat(seg_w),
-                        Style::default().fg(theme.border_subtle),
-                    ));
+                if let Some(&seg_w) = step_widths.get(i) {
+                    if i < self.selected {
+                        bar_spans.push(Span::styled(
+                            "━".repeat(seg_w),
+                            Style::default().fg(COBALT_BLUE),
+                        ));
+                    } else {
+                        bar_spans.push(Span::styled(
+                            "─".repeat(seg_w),
+                            Style::default().fg(theme.border_subtle),
+                        ));
+                    }
                 }
             }
         }
@@ -274,16 +294,15 @@ impl LoopsSelectDialog {
         // Aligned labels underneath each snap stop (1x, 2x, 3x, ...)
         let mut stop_positions: Vec<usize> = Vec::with_capacity(count);
         let mut pos = margin;
-        for i in 0..count {
+        for &seg_w in &step_widths {
             stop_positions.push(pos);
-            if i + 1 < count {
-                pos += 1 + step_widths[i];
-            }
+            pos += 1 + seg_w;
         }
+        stop_positions.push(pos);
 
         let mut label_buf: Vec<(usize, String, bool)> = Vec::with_capacity(count);
         for (i, &val) in self.stops.iter().enumerate() {
-            let text = format!("{}x", val);
+            let text = format!("{val}x");
             let center = stop_positions[i];
             let start = center.saturating_sub(text.len() / 2);
             label_buf.push((start, text, i == self.selected));
@@ -292,7 +311,7 @@ impl LoopsSelectDialog {
         let mut label_spans: Vec<Span<'static>> = Vec::new();
         let mut cursor = 0usize;
         for (desired_start, text, is_sel) in label_buf {
-            let start = desired_start.max(cursor + if cursor == 0 { 0 } else { 1 });
+            let start = desired_start.max(cursor + usize::from(cursor != 0));
             if start > cursor {
                 label_spans.push(Span::raw(" ".repeat(start - cursor)));
             }

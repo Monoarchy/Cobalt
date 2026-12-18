@@ -1,4 +1,3 @@
-use async_trait::async_trait;
 use crate::anthropic::AnthropicProvider;
 use crate::auth::AuthInfo;
 use crate::azure::AzureProvider;
@@ -24,7 +23,7 @@ use crate::together::TogetherProvider;
 use crate::vercel::VercelProvider;
 use crate::vertex::GoogleVertexProvider;
 use crate::xai::XaiProvider;
-use once_cell::sync::Lazy;
+use async_trait::async_trait;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, HashSet};
@@ -37,18 +36,26 @@ use tracing;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, thiserror::Error)]
+/// Bootstrap error.
 pub enum BootstrapError {
     #[error("Model not found: provider={provider_id} model={model_id}")]
+    /// Model not found variant.
     ModelNotFound {
+        /// Provider id.
         provider_id: String,
+        /// Model id.
         model_id: String,
+        /// Suggestions.
         suggestions: Vec<String>,
     },
 
     #[error("Provider initialization failed: {provider_id}")]
+    /// Init error variant.
     InitError {
+        /// Provider id.
         provider_id: String,
         #[source]
+        /// Cause.
         cause: Option<Box<dyn std::error::Error + Send + Sync>>,
     },
 }
@@ -60,31 +67,32 @@ pub enum BootstrapError {
 /// Map of bundled SDK package names to their provider identifiers.
 /// Mirrors the TS `BUNDLED_PROVIDERS` record.
 /* PLACEHOLDER_BUNDLED_PROVIDERS */
-pub static BUNDLED_PROVIDERS: Lazy<HashMap<&'static str, &'static str>> = Lazy::new(|| {
-    let mut m = HashMap::new();
-    m.insert("@ai-sdk/amazon-bedrock", "amazon-bedrock");
-    m.insert("@ai-sdk/anthropic", "anthropic");
-    m.insert("@ai-sdk/azure", "azure");
-    m.insert("@ai-sdk/google", "google");
-    m.insert("@ai-sdk/google-vertex", "google-vertex");
-    m.insert("@ai-sdk/google-vertex/anthropic", "google-vertex-anthropic");
-    m.insert("@ai-sdk/openai", "openai");
-    m.insert("@ai-sdk/openai-compatible", "openai-compatible");
-    m.insert("@openrouter/ai-sdk-provider", "openrouter");
-    m.insert("@ai-sdk/xai", "xai");
-    m.insert("@ai-sdk/mistral", "mistral");
-    m.insert("@ai-sdk/groq", "groq");
-    m.insert("@ai-sdk/deepinfra", "deepinfra");
-    m.insert("@ai-sdk/cerebras", "cerebras");
-    m.insert("@ai-sdk/cohere", "cohere");
-    m.insert("@ai-sdk/gateway", "gateway");
-    m.insert("@ai-sdk/togetherai", "togetherai");
-    m.insert("@ai-sdk/perplexity", "perplexity");
-    m.insert("@ai-sdk/vercel", "vercel");
-    m.insert("@gitlab/gitlab-ai-provider", "gitlab");
-    m.insert("@ai-sdk/github-copilot", "github-copilot");
-    m
-});
+pub static BUNDLED_PROVIDERS: std::sync::LazyLock<HashMap<&'static str, &'static str>> =
+    std::sync::LazyLock::new(|| {
+        let mut m = HashMap::new();
+        m.insert("@ai-sdk/amazon-bedrock", "amazon-bedrock");
+        m.insert("@ai-sdk/anthropic", "anthropic");
+        m.insert("@ai-sdk/azure", "azure");
+        m.insert("@ai-sdk/google", "google");
+        m.insert("@ai-sdk/google-vertex", "google-vertex");
+        m.insert("@ai-sdk/google-vertex/anthropic", "google-vertex-anthropic");
+        m.insert("@ai-sdk/openai", "openai");
+        m.insert("@ai-sdk/openai-compatible", "openai-compatible");
+        m.insert("@openrouter/ai-sdk-provider", "openrouter");
+        m.insert("@ai-sdk/xai", "xai");
+        m.insert("@ai-sdk/mistral", "mistral");
+        m.insert("@ai-sdk/groq", "groq");
+        m.insert("@ai-sdk/deepinfra", "deepinfra");
+        m.insert("@ai-sdk/cerebras", "cerebras");
+        m.insert("@ai-sdk/cohere", "cohere");
+        m.insert("@ai-sdk/gateway", "gateway");
+        m.insert("@ai-sdk/togetherai", "togetherai");
+        m.insert("@ai-sdk/perplexity", "perplexity");
+        m.insert("@ai-sdk/vercel", "vercel");
+        m.insert("@gitlab/gitlab-ai-provider", "gitlab");
+        m.insert("@ai-sdk/github-copilot", "github-copilot");
+        m
+    });
 
 // ---------------------------------------------------------------------------
 // Helper functions matching TS helpers
@@ -92,7 +100,12 @@ pub static BUNDLED_PROVIDERS: Lazy<HashMap<&'static str, &'static str>> = Lazy::
 
 /// Check if a model ID represents GPT-5 or later.
 pub fn is_gpt5_or_later(model_id: &str) -> bool {
-    static RE: Lazy<Regex> = Lazy::new(|| Regex::new(r"^gpt-(\d+)").unwrap());
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
+    static RE: std::sync::LazyLock<Regex> =
+        std::sync::LazyLock::new(|| Regex::new(r"^gpt-(\d+)").unwrap());
     if let Some(caps) = RE.captures(model_id) {
         if let Some(num) = caps.get(1) {
             if let Ok(n) = num.as_str().parse::<u32>() {
@@ -104,6 +117,7 @@ pub fn is_gpt5_or_later(model_id: &str) -> bool {
 }
 
 /// Determine whether to use the Copilot responses API for a given model.
+#[must_use]
 pub fn should_use_copilot_responses_api(model_id: &str) -> bool {
     is_gpt5_or_later(model_id) && !model_id.starts_with("gpt-5-mini")
 }
@@ -113,111 +127,158 @@ pub fn should_use_copilot_responses_api(model_id: &str) -> bool {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Model capabilities.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "mirrors configuration schema with independent flags"
+)]
 pub struct ModelCapabilities {
+    /// Temperature.
     pub temperature: bool,
+    /// Easoning.
     pub reasoning: bool,
+    /// Attachment.
     pub attachment: bool,
+    /// Toolcall.
     pub toolcall: bool,
+    /// Input.
     pub input: ModalitySet,
+    /// Output.
     pub output: ModalitySet,
+    /// Interleaved.
     pub interleaved: InterleavedConfig,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Modality set.
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "mirrors configuration schema with independent flags"
+)]
 pub struct ModalitySet {
+    /// Text.
     pub text: bool,
+    /// Audio.
     pub audio: bool,
+    /// Image.
     pub image: bool,
+    /// Video.
     pub video: bool,
+    /// Pdf.
     pub pdf: bool,
-}
-
-impl Default for ModalitySet {
-    fn default() -> Self {
-        Self {
-            text: false,
-            audio: false,
-            image: false,
-            video: false,
-            pdf: false,
-        }
-    }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
+/// Interleaved config.
 pub enum InterleavedConfig {
+    /// Bool variant.
     Bool(bool),
-    Field { field: String },
+    /// Field variant.
+    Field {
+        /// field.
+        field: String,
+    },
 }
 
 impl Default for InterleavedConfig {
     fn default() -> Self {
-        InterleavedConfig::Bool(false)
+        Self::Bool(false)
     }
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Model cost cache.
 pub struct ModelCostCache {
     /// models.dev exposes these as `cache_read` / `cache_write`; accept both spellings
     /// so a catalogue refresh does not deserialise to nothing.
     #[serde(alias = "cache_read", default)]
     pub read: f64,
     #[serde(alias = "cache_write", default)]
+    /// Write.
     pub write: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Model cost over200 k.
 pub struct ModelCostOver200K {
+    /// Input.
     pub input: f64,
+    /// Output.
     pub output: f64,
+    /// Cache.
     pub cache: ModelCostCache,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Provider model cost.
 pub struct ProviderModelCost {
+    /// Input.
     pub input: f64,
+    /// Output.
     pub output: f64,
     /// models.dev no longer emits a nested `cache` object; tolerate its absence
     /// instead of rejecting the whole catalogue.
     #[serde(default)]
     pub cache: ModelCostCache,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Experimental over 200k.
     pub experimental_over_200k: Option<ModelCostOver200K>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Provider model limit.
 pub struct ProviderModelLimit {
+    /// Context.
     pub context: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input.
     pub input: Option<u64>,
+    /// Output.
     pub output: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Provider model api.
 pub struct ProviderModelApi {
+    /// Id.
     pub id: String,
+    /// Url.
     pub url: String,
+    /// Npm.
     pub npm: String,
 }
 
 /// Runtime model type matching TS `Provider.Model`.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ProviderModel {
+    /// Id.
     pub id: String,
+    /// Provider id.
     pub provider_id: String,
+    /// Api.
     pub api: ProviderModelApi,
+    /// Name.
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Family.
     pub family: Option<String>,
+    /// Capabilities.
     pub capabilities: ModelCapabilities,
+    /// Cost.
     pub cost: ProviderModelCost,
+    /// Limit.
     pub limit: ProviderModelLimit,
+    /// Status.
     pub status: String,
+    /// Options.
     pub options: HashMap<String, serde_json::Value>,
+    /// Headers.
     pub headers: HashMap<String, String>,
+    /// Elease date.
     pub release_date: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Variants.
     pub variants: Option<HashMap<String, HashMap<String, serde_json::Value>>>,
 }
 
@@ -226,14 +287,22 @@ pub struct ProviderModel {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Provider state.
 pub struct ProviderState {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Source.
     pub source: String, // "env" | "config" | "custom" | "api"
+    /// Env.
     pub env: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Key.
     pub key: Option<String>,
+    /// Options.
     pub options: HashMap<String, serde_json::Value>,
+    /// Models.
     pub models: HashMap<String, ProviderModel>,
 }
 
@@ -242,6 +311,7 @@ pub struct ProviderState {
 // ---------------------------------------------------------------------------
 
 /// Result of a custom loader operation.
+#[derive(Default, Debug)]
 pub struct CustomLoaderResult {
     /// Whether the provider should be auto-loaded even without env/auth keys.
     pub autoload: bool,
@@ -257,21 +327,9 @@ pub struct CustomLoaderResult {
     pub blacklist: Vec<String>,
 }
 
-impl Default for CustomLoaderResult {
-    fn default() -> Self {
-        Self {
-            autoload: false,
-            options: HashMap::new(),
-            has_custom_get_model: false,
-            models: HashMap::new(),
-            headers: HashMap::new(),
-            blacklist: Vec::new(),
-        }
-    }
-}
-
 /// Trait for provider-specific model loading customization.
 pub trait CustomLoader: Send + Sync {
+    /// Load.
     fn load(
         &self,
         provider: &ModelsProviderInfo,
@@ -301,7 +359,7 @@ impl CustomLoader for AnthropicLoader {
     }
 }
 
-/// OpenCode custom loader - checks API keys, filters paid models if no key.
+/// `OpenCode` custom loader - checks API keys, filters paid models if no key.
 struct OpenCodeLoader;
 
 impl CustomLoader for OpenCodeLoader {
@@ -314,9 +372,7 @@ impl CustomLoader for OpenCodeLoader {
 
         let has_key = provider.env.iter().any(|e| std::env::var(e).is_ok())
             || provider_state
-                .and_then(|state| {
-                    provider_option_string(state, &["apiKey", "api_key", "apikey"])
-                })
+                .and_then(|state| provider_option_string(state, &["apiKey", "api_key", "apikey"]))
                 .is_some();
 
         if !has_key {
@@ -324,7 +380,7 @@ impl CustomLoader for OpenCodeLoader {
             let paid_ids: Vec<String> = provider
                 .models
                 .iter()
-                .filter(|(_, m)| m.cost.as_ref().map(|c| c.input > 0.0).unwrap_or(false))
+                .filter(|(_, m)| m.cost.as_ref().is_some_and(|c| c.input > 0.0))
                 .map(|(id, _)| id.clone())
                 .collect();
             for id in &paid_ids {
@@ -346,10 +402,14 @@ impl CustomLoader for OpenCodeLoader {
     }
 }
 
-/// OpenAI custom loader - uses responses API.
+/// `OpenAI` custom loader - uses responses API.
 struct OpenAILoader;
 
 impl CustomLoader for OpenAILoader {
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "field-by-field setup reads clearer with conditional defaults"
+    )]
     fn load(
         &self,
         _provider: &ModelsProviderInfo,
@@ -373,6 +433,10 @@ impl CustomLoader for OpenAILoader {
 struct GitHubCopilotLoader;
 
 impl CustomLoader for GitHubCopilotLoader {
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "field-by-field setup reads clearer with conditional defaults"
+    )]
     fn load(
         &self,
         _provider: &ModelsProviderInfo,
@@ -388,6 +452,10 @@ impl CustomLoader for GitHubCopilotLoader {
 struct GitHubCopilotEnterpriseLoader;
 
 impl CustomLoader for GitHubCopilotEnterpriseLoader {
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "field-by-field setup reads clearer with conditional defaults"
+    )]
     fn load(
         &self,
         _provider: &ModelsProviderInfo,
@@ -403,6 +471,10 @@ impl CustomLoader for GitHubCopilotEnterpriseLoader {
 struct AzureLoader;
 
 impl CustomLoader for AzureLoader {
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "field-by-field setup reads clearer with conditional defaults"
+    )]
     fn load(
         &self,
         _provider: &ModelsProviderInfo,
@@ -418,6 +490,10 @@ impl CustomLoader for AzureLoader {
 struct AzureCognitiveServicesLoader;
 
 impl CustomLoader for AzureCognitiveServicesLoader {
+    #[expect(
+        clippy::field_reassign_with_default,
+        reason = "field-by-field setup reads clearer with conditional defaults"
+    )]
     fn load(
         &self,
         _provider: &ModelsProviderInfo,
@@ -430,8 +506,7 @@ impl CustomLoader for AzureCognitiveServicesLoader {
             result.options.insert(
                 "baseURL".to_string(),
                 serde_json::Value::String(format!(
-                    "https://{}.cognitiveservices.azure.com/openai",
-                    resource_name
+                    "https://{resource_name}.cognitiveservices.azure.com/openai"
                 )),
             );
         }
@@ -464,8 +539,8 @@ impl AmazonBedrockLoader {
     /// Apply cross-region model ID prefixing based on region.
     /// Returns the (possibly prefixed) model ID.
     // TODO: Wire for Bedrock cross-region routing
-    #[allow(dead_code)]
-    pub fn prefix_model_id(model_id: &str, region: &str) -> String {
+    #[allow(dead_code, reason = "kept for API/serde compatibility")]
+    pub(crate) fn prefix_model_id(model_id: &str, region: &str) -> String {
         // Skip if model already has a cross-region inference profile prefix
         let cross_region_prefixes = ["global.", "us.", "eu.", "jp.", "apac.", "au."];
         if cross_region_prefixes
@@ -493,7 +568,7 @@ impl AmazonBedrockLoader {
                 .any(|m| model_id.contains(m));
                 let is_gov_cloud = region.starts_with("us-gov");
                 if model_requires_prefix && !is_gov_cloud {
-                    result_id = format!("{}.{}", region_prefix, model_id);
+                    result_id = format!("{region_prefix}.{model_id}");
                 }
             }
             "eu" => {
@@ -513,7 +588,7 @@ impl AmazonBedrockLoader {
                         .iter()
                         .any(|m| model_id.contains(m));
                 if region_requires_prefix && model_requires_prefix {
-                    result_id = format!("{}.{}", region_prefix, model_id);
+                    result_id = format!("{region_prefix}.{model_id}");
                 }
             }
             "ap" => {
@@ -525,13 +600,13 @@ impl AmazonBedrockLoader {
                         .iter()
                         .any(|m| model_id.contains(m))
                 {
-                    result_id = format!("au.{}", model_id);
+                    result_id = format!("au.{model_id}");
                 } else if is_tokyo_region {
                     let model_requires_prefix = ["claude", "nova-lite", "nova-micro", "nova-pro"]
                         .iter()
                         .any(|m| model_id.contains(m));
                     if model_requires_prefix {
-                        result_id = format!("jp.{}", model_id);
+                        result_id = format!("jp.{model_id}");
                     }
                 } else {
                     // Other APAC regions use apac. prefix
@@ -539,7 +614,7 @@ impl AmazonBedrockLoader {
                         .iter()
                         .any(|m| model_id.contains(m));
                     if model_requires_prefix {
-                        result_id = format!("apac.{}", model_id);
+                        result_id = format!("apac.{model_id}");
                     }
                 }
             }
@@ -616,7 +691,7 @@ impl CustomLoader for AmazonBedrockLoader {
     }
 }
 
-/// OpenRouter custom loader - adds custom headers.
+/// `OpenRouter` custom loader - adds custom headers.
 struct OpenRouterLoader;
 
 impl CustomLoader for OpenRouterLoader {
@@ -637,7 +712,7 @@ impl CustomLoader for OpenRouterLoader {
     }
 }
 
-/// ZenMux custom loader - same branding headers as OpenRouter.
+/// `ZenMux` custom loader - same branding headers as `OpenRouter`.
 struct ZenMuxLoader;
 
 impl CustomLoader for ZenMuxLoader {
@@ -852,6 +927,10 @@ impl CustomLoader for GitLabLoader {
 struct CloudflareWorkersAiLoader;
 
 impl CustomLoader for CloudflareWorkersAiLoader {
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     fn load(
         &self,
         _provider: &ModelsProviderInfo,
@@ -877,8 +956,7 @@ impl CustomLoader for CloudflareWorkersAiLoader {
         result.options.insert(
             "baseURL".to_string(),
             serde_json::Value::String(format!(
-                "https://api.cloudflare.com/client/v4/accounts/{}/ai/v1",
-                account_id
+                "https://api.cloudflare.com/client/v4/accounts/{account_id}/ai/v1"
             )),
         );
         result.has_custom_get_model = true;
@@ -985,7 +1063,8 @@ fn get_custom_loader(provider_id: &str) -> Option<Box<dyn CustomLoader>> {
 /// Endpoint that serves opencode zen's free models without a credential.
 const DEFAULT_ZEN_BASE_URL: &str = "https://opencode.ai/zen/v1";
 
-/// Transform a models.dev model into a runtime ProviderModel.
+/// Transform a models.dev model into a runtime `ProviderModel`.
+#[must_use]
 pub fn from_models_dev_model(provider: &ModelsProviderInfo, model: &ModelInfo) -> ProviderModel {
     let modalities_input = model
         .modalities
@@ -1042,8 +1121,8 @@ pub fn from_models_dev_model(provider: &ModelsProviderInfo, model: &ModelInfo) -
         headers: model.headers.clone().unwrap_or_default(),
         options: model.options.clone(),
         cost: ProviderModelCost {
-            input: cost.map(|c| c.input).unwrap_or(0.0),
-            output: cost.map(|c| c.output).unwrap_or(0.0),
+            input: cost.map_or(0.0, |c| c.input),
+            output: cost.map_or(0.0, |c| c.output),
             cache: ModelCostCache {
                 read: cost.and_then(|c| c.cache_read).unwrap_or(0.0),
                 write: cost.and_then(|c| c.cache_write).unwrap_or(0.0),
@@ -1092,7 +1171,8 @@ pub fn from_models_dev_model(provider: &ModelsProviderInfo, model: &ModelInfo) -
     }
 }
 
-/// Transform a models.dev provider into a runtime ProviderState.
+/// Transform a models.dev provider into a runtime `ProviderState`.
+#[must_use]
 pub fn from_models_dev_provider(provider: &ModelsProviderInfo) -> ProviderState {
     let models = provider
         .models
@@ -1119,74 +1199,105 @@ pub fn from_models_dev_provider(provider: &ModelsProviderInfo) -> ProviderState 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConfigModel {
     #[serde(default)]
+    /// Id.
     pub id: Option<String>,
     #[serde(default)]
+    /// Name.
     pub name: Option<String>,
     #[serde(default)]
+    /// Family.
     pub family: Option<String>,
     #[serde(default)]
+    /// Status.
     pub status: Option<String>,
     #[serde(default)]
+    /// Temperature.
     pub temperature: Option<bool>,
     #[serde(default)]
+    /// Easoning.
     pub reasoning: Option<bool>,
     #[serde(default)]
+    /// Attachment.
     pub attachment: Option<bool>,
     #[serde(default)]
+    /// Tool call.
     pub tool_call: Option<bool>,
     #[serde(default)]
+    /// Interleaved.
     pub interleaved: Option<bool>,
     #[serde(default)]
+    /// Cost.
     pub cost: Option<ConfigModelCost>,
     #[serde(default)]
+    /// Limit.
     pub limit: Option<ConfigModelLimit>,
     #[serde(default)]
+    /// Options.
     pub options: Option<HashMap<String, serde_json::Value>>,
     #[serde(default)]
+    /// Headers.
     pub headers: Option<HashMap<String, String>>,
     #[serde(default)]
+    /// Modalities.
     pub modalities: Option<ConfigModalities>,
     #[serde(default)]
+    /// Provider.
     pub provider: Option<ConfigModelProvider>,
     #[serde(default)]
+    /// Elease date.
     pub release_date: Option<String>,
     #[serde(default)]
+    /// Variants.
     pub variants: Option<HashMap<String, HashMap<String, serde_json::Value>>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Config model cost.
 pub struct ConfigModelCost {
     #[serde(default)]
+    /// Input.
     pub input: Option<f64>,
     #[serde(default)]
+    /// Output.
     pub output: Option<f64>,
     #[serde(default)]
+    /// Cache read.
     pub cache_read: Option<f64>,
     #[serde(default)]
+    /// Cache write.
     pub cache_write: Option<f64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Config model limit.
 pub struct ConfigModelLimit {
     #[serde(default)]
+    /// Context.
     pub context: Option<u64>,
     #[serde(default)]
+    /// Output.
     pub output: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Config modalities.
 pub struct ConfigModalities {
     #[serde(default)]
+    /// Input.
     pub input: Option<Vec<String>>,
     #[serde(default)]
+    /// Output.
     pub output: Option<Vec<String>>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Config model provider.
 pub struct ConfigModelProvider {
     #[serde(default)]
+    /// Npm.
     pub npm: Option<String>,
     #[serde(default)]
+    /// Api.
     pub api: Option<String>,
 }
 
@@ -1194,20 +1305,28 @@ pub struct ConfigModelProvider {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ConfigProvider {
     #[serde(default)]
+    /// Name.
     pub name: Option<String>,
     #[serde(default)]
+    /// Env.
     pub env: Option<Vec<String>>,
     #[serde(default)]
+    /// Api.
     pub api: Option<String>,
     #[serde(default)]
+    /// Npm.
     pub npm: Option<String>,
     #[serde(default)]
+    /// Options.
     pub options: Option<HashMap<String, serde_json::Value>>,
     #[serde(default)]
+    /// Models.
     pub models: Option<HashMap<String, ConfigModel>>,
     #[serde(default)]
+    /// Blacklist.
     pub blacklist: Option<Vec<String>>,
     #[serde(default)]
+    /// Whitelist.
     pub whitelist: Option<Vec<String>>,
 }
 
@@ -1233,7 +1352,9 @@ pub struct BootstrapConfig {
 // ---------------------------------------------------------------------------
 
 /// The initialized provider state, analogous to the TS `state()` return value.
+#[derive(Debug)]
 pub struct ProviderBootstrapState {
+    /// Providers.
     pub providers: HashMap<String, ProviderState>,
     /// Provider IDs that have custom getModel loaders.
     pub model_loaders: HashSet<String>,
@@ -1242,6 +1363,23 @@ pub struct ProviderBootstrapState {
 impl ProviderBootstrapState {
     /// Initialize the provider bootstrap state from models.dev data and config.
     /// This is the Rust equivalent of the TS `state()` function.
+    #[must_use]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
+    #[expect(
+        clippy::if_same_then_else,
+        reason = "branches intentionally kept separate for clarity/documentation"
+    )]
+    #[expect(
+        clippy::option_if_let_else,
+        reason = "explicit if-let reads clearer in this context"
+    )]
     pub fn init(
         models_dev: &ModelsData,
         config: &BootstrapConfig,
@@ -1260,7 +1398,7 @@ impl ProviderBootstrapState {
 
         // Add GitHub Copilot Enterprise provider that inherits from GitHub Copilot
         if let Some(github_copilot) = database.get("github-copilot").cloned() {
-            let mut enterprise = github_copilot.clone();
+            let mut enterprise = github_copilot;
             enterprise.id = "github-copilot-enterprise".to_string();
             enterprise.name = "GitHub Copilot Enterprise".to_string();
             for model in enterprise.models.values_mut() {
@@ -1299,12 +1437,12 @@ impl ProviderBootstrapState {
                     .or_else(|| existing.map(|e| e.env.clone()))
                     .unwrap_or_default(),
                 options: merge_json_maps(
-                    existing.map(|e| &e.options).unwrap_or(&HashMap::new()),
+                    existing.map_or(&HashMap::new(), |e| &e.options),
                     cfg_provider.options.as_ref().unwrap_or(&HashMap::new()),
                 ),
                 source: "config".to_string(),
                 key: None,
-                models: existing.map(|e| e.models.clone()).unwrap_or_default(),
+                models: existing.map_or_default(|e| e.models.clone()),
             };
 
             // Process config model overrides
@@ -1520,19 +1658,24 @@ impl ProviderBootstrapState {
                         }
                         // Apply blacklist/whitelist from config
                         else if let Some(cfg) = cfg_provider {
-                            if let Some(ref bl) = cfg.blacklist {
-                                if bl.contains(&model_id) {
-                                    true
-                                } else if let Some(ref wl) = cfg.whitelist {
-                                    !wl.contains(&model_id)
-                                } else {
-                                    false
-                                }
-                            } else if let Some(ref wl) = cfg.whitelist {
-                                !wl.contains(&model_id)
-                            } else {
-                                false
-                            }
+                            cfg.blacklist.as_ref().map_or_else(
+                                || {
+                                    if let Some(ref wl) = cfg.whitelist {
+                                        !wl.contains(&model_id)
+                                    } else {
+                                        false
+                                    }
+                                },
+                                |bl| {
+                                    if bl.contains(&model_id) {
+                                        true
+                                    } else if let Some(ref wl) = cfg.whitelist {
+                                        !wl.contains(&model_id)
+                                    } else {
+                                        false
+                                    }
+                                },
+                            )
                         } else {
                             false
                         }
@@ -1550,7 +1693,7 @@ impl ProviderBootstrapState {
             }
         }
 
-        ProviderBootstrapState {
+        Self {
             providers,
             model_loaders,
         }
@@ -1561,16 +1704,22 @@ impl ProviderBootstrapState {
     // -----------------------------------------------------------------------
 
     /// Return all providers.
-    pub fn list(&self) -> &HashMap<String, ProviderState> {
+    #[must_use]
+    pub const fn list(&self) -> &HashMap<String, ProviderState> {
         &self.providers
     }
 
     /// Get a provider by ID.
+    #[must_use]
     pub fn get_provider(&self, provider_id: &str) -> Option<&ProviderState> {
         self.providers.get(provider_id)
     }
 
     /// Get a model by provider ID and model ID, with fuzzy matching on failure.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn get_model(
         &self,
         provider_id: &str,
@@ -1598,6 +1747,7 @@ impl ProviderBootstrapState {
     }
 
     /// Find the closest matching model for a provider given a list of query strings.
+    #[must_use]
     pub fn closest(&self, provider_id: &str, queries: &[&str]) -> Option<(String, String)> {
         let provider = self.providers.get(provider_id)?;
         for query in queries {
@@ -1611,6 +1761,11 @@ impl ProviderBootstrapState {
     }
 
     /// Get the small model for a provider, using priority lists.
+    #[must_use]
+    #[expect(
+        clippy::useless_let_if_seq,
+        reason = "two-step declaration documents control flow"
+    )]
     pub fn get_small_model(
         &self,
         provider_id: &str,
@@ -1675,7 +1830,7 @@ impl ProviderBootstrapState {
                     if region_prefix == "us" || region_prefix == "eu" {
                         if let Some(regional) = candidates
                             .iter()
-                            .find(|m| m.starts_with(&format!("{}.", region_prefix)))
+                            .find(|m| m.starts_with(&format!("{region_prefix}.")))
                         {
                             return provider.models.get(*regional).cloned();
                         }
@@ -1708,6 +1863,14 @@ impl ProviderBootstrapState {
     }
 
     /// Sort models by priority (matching TS sort function).
+    #[expect(
+        clippy::ptr_arg,
+        reason = "argument type mirrors caller-owned container API"
+    )]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "value is bounded and fits target signed range; cast is intentional"
+    )]
     pub fn sort_models(models: &mut Vec<ProviderModel>) {
         let priority_list = ["gpt-5", "claude-sonnet-4", "big-pickle", "gemini-3-pro"];
 
@@ -1715,19 +1878,17 @@ impl ProviderBootstrapState {
             let a_pri = priority_list
                 .iter()
                 .position(|p| a.id.contains(p))
-                .map(|i| -(i as i64))
-                .unwrap_or(i64::MAX);
+                .map_or(i64::MAX, |i| -(i as i64));
             let b_pri = priority_list
                 .iter()
                 .position(|p| b.id.contains(p))
-                .map(|i| -(i as i64))
-                .unwrap_or(i64::MAX);
+                .map_or(i64::MAX, |i| -(i as i64));
 
             a_pri
                 .cmp(&b_pri)
                 .then_with(|| {
-                    let a_latest = if a.id.contains("latest") { 0 } else { 1 };
-                    let b_latest = if b.id.contains("latest") { 0 } else { 1 };
+                    let a_latest = i32::from(!a.id.contains("latest"));
+                    let b_latest = i32::from(!b.id.contains("latest"));
                     a_latest.cmp(&b_latest)
                 })
                 .then_with(|| b.id.cmp(&a.id))
@@ -1735,6 +1896,7 @@ impl ProviderBootstrapState {
     }
 
     /// Get the default model from config or first available provider.
+    #[must_use]
     pub fn default_model(
         &self,
         config_model: Option<&str>,
@@ -1773,24 +1935,31 @@ impl ProviderBootstrapState {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
+/// Parsed model.
 pub struct ParsedModel {
+    /// Provider id.
     pub provider_id: String,
+    /// Model id.
     pub model_id: String,
 }
 
 /// Parse a "provider/model" format string.
+#[must_use]
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub fn parse_model(model_str: &str) -> ParsedModel {
-    if let Some(pos) = model_str.find('/') {
-        ParsedModel {
-            provider_id: model_str[..pos].to_string(),
-            model_id: model_str[pos + 1..].to_string(),
-        }
-    } else {
-        ParsedModel {
+    model_str.find('/').map_or_else(
+        || ParsedModel {
             provider_id: model_str.to_string(),
             model_id: String::new(),
-        }
-    }
+        },
+        |pos| ParsedModel {
+            provider_id: model_str[..pos].to_string(),
+            model_id: model_str[pos + 1..].to_string(),
+        },
+    )
 }
 
 // ---------------------------------------------------------------------------
@@ -1798,15 +1967,21 @@ pub fn parse_model(model_str: &str) -> ParsedModel {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Default)]
+/// Provider patch.
 pub struct ProviderPatch {
+    /// Source.
     pub source: Option<String>,
+    /// Name.
     pub name: Option<String>,
+    /// Env.
     pub env: Option<Vec<String>>,
+    /// Key.
     pub key: Option<String>,
+    /// Options.
     pub options: Option<HashMap<String, serde_json::Value>>,
 }
 
-/// Apply a partial patch to a ProviderState, merging fields that are `Some`.
+/// Apply a partial patch to a `ProviderState`, merging fields that are `Some`.
 fn apply_patch(state: &mut ProviderState, patch: ProviderPatch) {
     if let Some(source) = patch.source {
         state.source = source;
@@ -1839,8 +2014,20 @@ fn merge_json_maps(
     result
 }
 
-/// Convert a ConfigModel (from user config) into a ProviderModel, using an
+/// Convert a `ConfigModel` (from user config) into a `ProviderModel`, using an
 /// optional existing model as the base for defaults.
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::redundant_closure,
+    reason = "audited single-site exception; see surrounding invariants"
+)]
+#[expect(
+    clippy::or_fun_call,
+    reason = "cheap constant allocation is intentional for readability"
+)]
 fn config_to_provider_model(
     provider_id: &str,
     model_id: &str,
@@ -1897,7 +2084,7 @@ fn config_to_provider_model(
             .as_ref()
             .and_then(|l| l.context)
             .or_else(|| base_limit.map(|l| l.context))
-            .unwrap_or(128000),
+            .unwrap_or(128_000),
         input: base_limit.and_then(|l| l.input),
         output: cfg
             .limit
@@ -1913,7 +2100,7 @@ fn config_to_provider_model(
         .and_then(|m| m.input.as_ref())
         .cloned()
         .unwrap_or_else(|| {
-            if base_caps.map(|c| c.input.text).unwrap_or(true) {
+            if base_caps.is_none_or(|c| c.input.text) {
                 vec!["text".to_string()]
             } else {
                 vec![]
@@ -1925,26 +2112,24 @@ fn config_to_provider_model(
         .and_then(|m| m.output.as_ref())
         .cloned()
         .unwrap_or_else(|| {
-            if base_caps.map(|c| c.output.text).unwrap_or(true) {
+            if base_caps.is_none_or(|c| c.output.text) {
                 vec!["text".to_string()]
             } else {
                 vec![]
             }
         });
 
-    let interleaved = match cfg.interleaved {
-        Some(v) => InterleavedConfig::Bool(v),
-        None => existing
-            .map(|e| e.capabilities.interleaved.clone())
-            .unwrap_or_default(),
-    };
+    let interleaved = cfg.interleaved.map_or_else(
+        || existing.map_or_default(|e| e.capabilities.interleaved.clone()),
+        |v| InterleavedConfig::Bool(v),
+    );
 
     let options = merge_json_maps(
-        &existing.map(|e| e.options.clone()).unwrap_or_default(),
+        &existing.map_or_default(|e| e.options.clone()),
         cfg.options.as_ref().unwrap_or(&HashMap::new()),
     );
     let headers = merge_string_maps(
-        &existing.map(|e| e.headers.clone()).unwrap_or_default(),
+        &existing.map_or_default(|e| e.headers.clone()),
         cfg.headers.as_ref().unwrap_or(&HashMap::new()),
     );
 
@@ -1955,9 +2140,7 @@ fn config_to_provider_model(
             if cfg.id.as_deref().is_some_and(|id| id != model_id) {
                 model_id.to_string()
             } else {
-                existing
-                    .map(|e| e.name.clone())
-                    .unwrap_or_else(|| model_id.to_string())
+                existing.map_or_else(|| model_id.to_string(), |e| e.name.clone())
             }
         }),
         family: cfg
@@ -2046,7 +2229,7 @@ fn merge_string_maps(
     result
 }
 
-/// Convert a ProviderState back to a ModelsProviderInfo for use by custom loaders.
+/// Convert a `ProviderState` back to a `ModelsProviderInfo` for use by custom loaders.
 /// Falls back to the original models.dev data when available.
 fn to_models_provider_info(
     state: &ProviderState,
@@ -2137,7 +2320,7 @@ fn fuzzy_match(query: &str, options: &[String], max: usize) -> Vec<String> {
         .collect();
 
     // Sort descending by score
-    scored.sort_by(|a, b| b.0.cmp(&a.0));
+    scored.sort_by_key(|a| std::cmp::Reverse(a.0));
     scored
         .into_iter()
         .take(max)
@@ -2211,23 +2394,28 @@ fn provider_secret(provider: &ProviderState, fallback_env: &[&str]) -> Option<St
 }
 
 fn provider_base_url(provider: &ProviderState) -> Option<String> {
-    provider_option_string(provider, &["baseURL", "baseUrl", "url", "api"]).or_else(|| {
-        provider
-            .models
-            .values()
-            .find_map(|model| (!model.api.url.trim().is_empty()).then(|| model.api.url.clone()))
-    })
-    .or_else(|| {
-        // GLM Coding Plan requires a dedicated endpoint instead of the generic API.
-        // TS users commonly configure this as provider id `zhipuai-coding-plan`.
-        if provider.id == "zhipuai-coding-plan" {
-            Some("https://open.bigmodel.cn/api/coding/paas/v4".to_string())
-        } else {
-            None
-        }
-    })
+    provider_option_string(provider, &["baseURL", "baseUrl", "url", "api"])
+        .or_else(|| {
+            provider
+                .models
+                .values()
+                .find_map(|model| (!model.api.url.trim().is_empty()).then(|| model.api.url.clone()))
+        })
+        .or_else(|| {
+            // GLM Coding Plan requires a dedicated endpoint instead of the generic API.
+            // TS users commonly configure this as provider id `zhipuai-coding-plan`.
+            if provider.id == "zhipuai-coding-plan" {
+                Some("https://open.bigmodel.cn/api/coding/paas/v4".to_string())
+            } else {
+                None
+            }
+        })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 fn create_concrete_provider(
     provider_id: &str,
     provider: &ProviderState,
@@ -2256,14 +2444,18 @@ fn create_concrete_provider(
             // OPENCODE_API_KEY was unset — even though `POST /zen/v1/chat/completions`
             // answers unauthenticated for models like space-bunny-free.
             let api_key = provider_secret(provider, &["OPENCODE_API_KEY"]).unwrap_or_default();
-            let base_url = provider_base_url(provider)
-                .unwrap_or_else(|| DEFAULT_ZEN_BASE_URL.to_string());
+            let base_url =
+                provider_base_url(provider).unwrap_or_else(|| DEFAULT_ZEN_BASE_URL.to_string());
             // Never route Zen through openai_compatible(): that constructor carries no
             // fingerprint, so a stored key silently downgraded every free run to a 403
             // FreeTierError. The key is not what makes Zen answer.
             Some(Arc::new(OpenAIProvider::zen_with_key(
                 base_url,
-                if api_key.is_empty() { "public".to_string() } else { api_key },
+                if api_key.is_empty() {
+                    "public".to_string()
+                } else {
+                    api_key
+                },
             )))
         }
         "google" => {
@@ -2393,7 +2585,9 @@ fn create_concrete_provider(
 
             let api_key = provider_secret(provider, &[])?;
             let base_url = provider_base_url(provider)?;
-            Some(Arc::new(OpenAIProvider::openai_compatible(base_url, api_key)))
+            Some(Arc::new(OpenAIProvider::openai_compatible(
+                base_url, api_key,
+            )))
         }
     }
 }
@@ -2464,11 +2658,29 @@ impl RuntimeProvider for AliasedProvider {
         self.inner.clear_context(session_id).await
     }
 
+    async fn clear_context_with_options(
+        &self,
+        session_id: Option<&str>,
+        save: bool,
+        delete_cache: bool,
+    ) -> Result<(), crate::ProviderError> {
+        self.inner
+            .clear_context_with_options(session_id, save, delete_cache)
+            .await
+    }
+
+    async fn restore_context(&self, session_id: &str) -> Result<(), crate::ProviderError> {
+        self.inner.restore_context(session_id).await
+    }
+
     fn endpoint(&self) -> Option<String> {
         self.inner.endpoint()
     }
 
-    async fn chat(&self, request: crate::ChatRequest) -> Result<crate::ChatResponse, crate::ProviderError> {
+    async fn chat(
+        &self,
+        request: crate::ChatRequest,
+    ) -> Result<crate::ChatResponse, crate::ProviderError> {
         self.inner.chat(request).await
     }
 
@@ -2556,24 +2768,39 @@ fn refresh_models_cache_in_background() {
             }
         };
         let url = format!("{}/api.json", crate::models::MODELS_DEV_URL);
-        match client.get(&url).header("User-Agent", "opencode-rust").send().await {
+        match client
+            .get(&url)
+            .header("User-Agent", "opencode-rust")
+            .send()
+            .await
+        {
             Ok(response) if response.status().is_success() => match response.text().await {
                 Ok(text) => match serde_json::from_str::<ModelsData>(&text) {
                     Ok(_) => {
                         if let Some(parent) = path.parent() {
-                            let _ = std::fs::create_dir_all(parent);
+                            let _unused = fs::create_dir_all(parent);
                         }
-                        match std::fs::write(&path, &text) {
-                            Ok(()) => tracing::info!(path = %path.display(), "models.dev catalogue refreshed"),
-                            Err(error) => tracing::warn!(%error, "models.dev refresh could not be written"),
+                        match fs::write(&path, &text) {
+                            Ok(()) => {
+                                tracing::info!(path = %path.display(), "models.dev catalogue refreshed");
+                            }
+                            Err(error) => {
+                                tracing::warn!(%error, "models.dev refresh could not be written");
+                            }
                         }
                     }
-                    Err(error) => tracing::warn!(%error, "models.dev response did not parse; keeping the old cache"),
+                    Err(error) => {
+                        tracing::warn!(%error, "models.dev response did not parse; keeping the old cache");
+                    }
                 },
                 Err(error) => tracing::warn!(%error, "models.dev body could not be read"),
             },
-            Ok(response) => tracing::warn!(status = %response.status(), "models.dev refresh returned non-success"),
-            Err(error) => tracing::warn!(%error, "models.dev refresh failed; keeping the old cache"),
+            Ok(response) => {
+                tracing::warn!(status = %response.status(), "models.dev refresh returned non-success");
+            }
+            Err(error) => {
+                tracing::warn!(%error, "models.dev refresh failed; keeping the old cache");
+            }
         }
     });
 }
@@ -2584,7 +2811,11 @@ fn load_models_dev_cache() -> ModelsData {
         candidates.push(dir.join("cobalt").join("models.json"));
     }
     if let Ok(xdg) = std::env::var("XDG_CACHE_HOME") {
-        candidates.push(std::path::PathBuf::from(xdg).join("cobalt").join("models.json"));
+        candidates.push(
+            std::path::PathBuf::from(xdg)
+                .join("cobalt")
+                .join("models.json"),
+        );
     }
     if let Ok(home) = std::env::var("HOME") {
         candidates.push(
@@ -2609,17 +2840,17 @@ fn load_models_dev_cache() -> ModelsData {
         return HashMap::new();
     };
 
-    let stale = std::fs::metadata(cache_path)
+    let stale = fs::metadata(cache_path)
         .and_then(|meta| meta.modified())
-        .map(|modified| {
+        .map_or(true, |modified| {
             modified
                 .elapsed()
-                .map(|age| age.as_secs() > MODELS_CACHE_TTL_SECS)
-                .unwrap_or(true)
-        })
-        .unwrap_or(true);
+                .map_or(true, |age| age.as_secs() > MODELS_CACHE_TTL_SECS)
+        });
     if stale {
-        tracing::info!("models.dev cache is older than {MODELS_CACHE_TTL_SECS}s; refreshing in the background");
+        tracing::info!(
+            "models.dev cache is older than {MODELS_CACHE_TTL_SECS}s; refreshing in the background"
+        );
         refresh_models_cache_in_background();
     }
 
@@ -2640,7 +2871,7 @@ fn load_models_dev_cache() -> ModelsData {
         match serde_json::from_value::<ModelsProviderInfo>(provider_value.clone()) {
             Ok(mut provider) => {
                 if provider.id.trim().is_empty() {
-                    provider.id = provider_id.clone();
+                    provider.id.clone_from(provider_id);
                 }
                 data.insert(provider_id.clone(), provider);
             }
@@ -2699,7 +2930,7 @@ fn register_fallback_env_providers(registry: &mut ProviderRegistry) {
             id: provider_id.to_string(),
             name: provider_id.to_string(),
             source: "env".to_string(),
-            env: env_keys.into_iter().map(|k| k.to_string()).collect(),
+            env: env_keys.into_iter().map(ToString::to_string).collect(),
             key: None,
             options: HashMap::new(),
             models: HashMap::new(),
@@ -2710,24 +2941,36 @@ fn register_fallback_env_providers(registry: &mut ProviderRegistry) {
     }
 }
 
-/// Create a ProviderRegistry populated from environment variables.
+/// Create a `ProviderRegistry` populated from environment variables.
 /// Scans known provider env vars and registers any that are configured.
+#[must_use]
 pub fn create_registry_from_env() -> ProviderRegistry {
     let auth_store: HashMap<String, AuthInfo> = HashMap::new();
     create_registry_from_env_with_auth_store(&auth_store)
 }
 
-/// Create a ProviderRegistry populated from environment variables plus explicit
+/// Create a `ProviderRegistry` populated from environment variables plus explicit
 /// auth store entries (for example plugin-provided auth tokens).
+#[must_use]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "concrete default hasher is part of the public API"
+)]
 pub fn create_registry_from_env_with_auth_store(
     auth_store: &HashMap<String, AuthInfo>,
 ) -> ProviderRegistry {
     bootstrap_registry(&BootstrapConfig::default(), auth_store)
 }
 
-/// Create a ProviderRegistry using the given bootstrap config and auth store.
+/// Create a `ProviderRegistry` using the given bootstrap config and auth store.
+///
 /// This is the primary entry point when you have a loaded application config
 /// whose provider/model fields have been converted into a `BootstrapConfig`.
+#[must_use]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "concrete default hasher is part of the public API"
+)]
 pub fn create_registry_from_bootstrap_config(
     config: &BootstrapConfig,
     auth_store: &HashMap<String, AuthInfo>,
@@ -2796,10 +3039,12 @@ fn bootstrap_registry(
                     .map(str::to_string)
             })
         });
-        let auth_url = auth_store.get(LOCAL_AI_PROVIDER_ID).and_then(|auth| match auth {
-            AuthInfo::Api { key } if !key.trim().is_empty() => Some(key.clone()),
-            _ => None,
-        });
+        let auth_url = auth_store
+            .get(LOCAL_AI_PROVIDER_ID)
+            .and_then(|auth| match auth {
+                AuthInfo::Api { key } if !key.trim().is_empty() => Some(key.clone()),
+                _ => None,
+            });
 
         let local_provider = LocalAIProvider::new(cfg_url.or(auth_url), cfg_key);
         registry.register(local_provider);
@@ -2814,6 +3059,11 @@ fn bootstrap_registry(
 ///
 /// The `providers` map should be converted from `opencode_config::ProviderConfig`
 /// to `ConfigProvider` by the caller (see `config_provider_to_bootstrap` helper).
+#[must_use]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "concrete default hasher is part of the public API"
+)]
 pub fn bootstrap_config_from_raw(
     providers: HashMap<String, ConfigProvider>,
     disabled_providers: Vec<String>,

@@ -4,6 +4,8 @@ use std::hash::Hash;
 use nucleo_matcher::pattern::{CaseMatching, Normalization, Pattern};
 use nucleo_matcher::{Config, Matcher, Utf32Str};
 
+#[must_use]
+/// Fuzzy match.
 pub fn fuzzy_match(query: &str, target: &str) -> Option<i32> {
     let trimmed = query.trim();
     if trimmed.is_empty() {
@@ -15,103 +17,180 @@ pub fn fuzzy_match(query: &str, target: &str) -> Option<i32> {
     let mut utf32_buf = Vec::new();
     pattern
         .score(Utf32Str::new(target, &mut utf32_buf), &mut matcher)
-        .map(|score| score.min(i32::MAX as u32) as i32)
+        .map(|score| score.min(i32::MAX as u32).cast_signed())
 }
 
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
+/// Command category.
 pub enum CommandCategory {
+    /// Session variant.
     Session,
+    /// Model agent variant.
     ModelAgent,
+    /// Display variant.
     Display,
+    /// Navigation variant.
     Navigation,
+    /// System variant.
     System,
+    /// Prompt variant.
     Prompt,
 }
 
 #[derive(Clone, Debug)]
+/// Slash command.
 pub struct SlashCommand {
+    /// Name.
     pub name: String,
+    /// Aliases.
     pub aliases: Vec<String>,
+    /// Title.
     pub title: String,
+    /// Description.
     pub description: String,
+    /// Category.
     pub category: CommandCategory,
+    /// Keybind.
     pub keybind: Option<String>,
+    /// Suggested.
     pub suggested: bool,
+    /// Action.
     pub action: CommandAction,
 }
 
 #[derive(Clone, Debug)]
+/// Command action.
 pub enum CommandAction {
     // Session
+    /// New session variant.
     NewSession,
+    /// List sessions variant.
     ListSessions,
+    /// Share session variant.
     ShareSession,
+    /// Unshare session variant.
     UnshareSession,
+    /// Rename session variant.
     RenameSession,
+    /// Fork session variant.
     ForkSession,
+    /// Compact session variant.
     CompactSession,
+    /// Timeline variant.
     Timeline,
+    /// Undo variant.
     Undo,
+    /// Redo variant.
     Redo,
+    /// Copy session variant.
     CopySession,
+    /// Export session variant.
     ExportSession,
     // Model/Agent
+    /// Switch model variant.
     SwitchModel,
+    /// Switch agent variant.
     SwitchAgent,
+    /// Manage mcp variant.
     ManageMcp,
+    /// Connect provider variant.
     ConnectProvider,
+    /// Model config variant.
     ModelConfig,
+    /// Cycle variant variant.
     CycleVariant,
     // Display
+    /// Switch theme variant.
     SwitchTheme,
+    /// Toggle appearance variant.
     ToggleAppearance,
+    /// Show status variant.
     ShowStatus,
+    /// View status variant.
     ViewStatus,
+    /// Show help variant.
     ShowHelp,
+    /// External editor variant.
     ExternalEditor,
+    /// Toggle timestamps variant.
     ToggleTimestamps,
+    /// Toggle thinking variant.
     ToggleThinking,
+    /// Select effort variant.
     SelectEffort,
+    /// Select loops variant.
     SelectLoops,
+    /// Toggle tool details variant.
     ToggleToolDetails,
+    /// Toggle density variant.
     ToggleDensity,
+    /// Toggle semantic highlight variant.
     ToggleSemanticHighlight,
+    /// Toggle header variant.
     ToggleHeader,
+    /// Toggle scrollbar variant.
     ToggleScrollbar,
+    /// Toggle sidebar variant.
     ToggleSidebar,
+    /// Toggle mcp variant.
     ToggleMcp,
+    /// Toggle tips variant.
     ToggleTips,
+    /// Toggle command palette variant.
     ToggleCommandPalette,
     // Navigation
+    /// Open session list variant.
     OpenSessionList,
+    /// Switch session variant.
     SwitchSession,
+    /// Open model list variant.
     OpenModelList,
+    /// Open agent list variant.
     OpenAgentList,
+    /// Open mcp list variant.
     OpenMcpList,
+    /// Open theme list variant.
     OpenThemeList,
+    /// Open stash variant.
     OpenStash,
+    /// Open skills variant.
     OpenSkills,
     // Prompt
+    /// Submit prompt variant.
     SubmitPrompt,
+    /// Clear prompt variant.
     ClearPrompt,
+    /// Paste clipboard variant.
     PasteClipboard,
+    /// Copy prompt variant.
     CopyPrompt,
+    /// Cut prompt variant.
     CutPrompt,
+    /// History previous variant.
     HistoryPrevious,
+    /// History next variant.
     HistoryNext,
+    /// Prompt stash push variant.
     PromptStashPush,
+    /// Prompt stash list variant.
     PromptStashList,
+    /// Prompt skill list variant.
     PromptSkillList,
     // System
+    /// Exit variant.
     Exit,
 }
 
+/// Command registry.
+#[derive(Debug)]
 pub struct CommandRegistry {
     commands: HashMap<String, SlashCommand>,
     by_category: HashMap<CommandCategory, Vec<String>>,
 }
 
 impl CommandRegistry {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         let mut registry = Self {
             commands: HashMap::new(),
@@ -121,13 +200,17 @@ impl CommandRegistry {
         registry
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     fn register(&mut self, cmd: SlashCommand) {
         let name = cmd.name.clone();
         self.commands.insert(name.clone(), cmd.clone());
 
         self.by_category
             .entry(cmd.category.clone())
-            .or_insert_with(Vec::new)
+            .or_default()
             .push(name);
 
         for alias in &cmd.aliases {
@@ -135,6 +218,10 @@ impl CommandRegistry {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     fn register_all(&mut self) {
         self.register(SlashCommand {
             name: "/new".to_string(),
@@ -316,7 +403,8 @@ impl CommandRegistry {
             name: "/modelconfig".to_string(),
             aliases: vec![],
             title: "Model Config (Cobalt Server)".to_string(),
-            description: "Configure Cobalt Server engram table, NVMe/RAM storage, and active model".to_string(),
+            description: "Configure Cobalt Server engram table, NVMe/RAM storage, and active model"
+                .to_string(),
             category: CommandCategory::ModelAgent,
             keybind: None,
             suggested: false,
@@ -523,10 +611,14 @@ impl CommandRegistry {
         });
     }
 
+    #[must_use]
+    /// Get.
     pub fn get(&self, name: &str) -> Option<&SlashCommand> {
         self.commands.get(name)
     }
 
+    #[must_use]
+    /// Search.
     pub fn search(&self, query: &str) -> Vec<&SlashCommand> {
         let mut scored: Vec<(&SlashCommand, i32)> = self
             .all_commands()
@@ -556,18 +648,19 @@ impl CommandRegistry {
         scored.into_iter().map(|(cmd, _)| cmd).collect()
     }
 
+    #[must_use]
+    /// Get by category.
     pub fn get_by_category(&self, category: &CommandCategory) -> Vec<&SlashCommand> {
-        self.by_category
-            .get(category)
-            .map(|names| {
-                names
-                    .iter()
-                    .filter_map(|name| self.commands.get(name))
-                    .collect()
-            })
-            .unwrap_or_default()
+        self.by_category.get(category).map_or_default(|names| {
+            names
+                .iter()
+                .filter_map(|name| self.commands.get(name))
+                .collect()
+        })
     }
 
+    #[must_use]
+    /// All commands.
     pub fn all_commands(&self) -> Vec<&SlashCommand> {
         let mut seen = std::collections::HashSet::new();
         self.commands
@@ -576,6 +669,8 @@ impl CommandRegistry {
             .collect()
     }
 
+    #[must_use]
+    /// Suggested commands.
     pub fn suggested_commands(&self) -> Vec<&SlashCommand> {
         self.all_commands()
             .into_iter()

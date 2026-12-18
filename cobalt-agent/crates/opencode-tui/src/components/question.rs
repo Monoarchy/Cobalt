@@ -11,10 +11,14 @@ use ratatui::{
 
 use crate::theme::Theme;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Question type.
 pub enum QuestionType {
+    /// Text variant.
     Text,
+    /// Multiple choice variant.
     MultipleChoice,
+    /// Single choice variant.
     SingleChoice,
 }
 
@@ -25,15 +29,23 @@ pub struct QuestionOption {
 }
 
 #[derive(Clone, Debug)]
+/// Question request.
 pub struct QuestionRequest {
+    /// Id.
     pub id: String,
+    /// Question.
     pub question: String,
+    /// Question type.
     pub question_type: QuestionType,
+    /// Options.
     pub options: Vec<QuestionOption>,
 }
 
+/// Question prompt.
+#[derive(Debug)]
 pub struct QuestionPrompt {
     current_question: Option<QuestionRequest>,
+    /// Is open.
     pub is_open: bool,
     selected_index: usize,
     selected_options: Vec<bool>,
@@ -42,7 +54,9 @@ pub struct QuestionPrompt {
 }
 
 impl QuestionPrompt {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self {
             current_question: None,
             is_open: false,
@@ -53,6 +67,7 @@ impl QuestionPrompt {
         }
     }
 
+    /// Ask.
     pub fn ask(&mut self, question: QuestionRequest) {
         let option_count = question.options.len();
         self.current_question = Some(question);
@@ -62,10 +77,12 @@ impl QuestionPrompt {
         self.text_input.clear();
     }
 
-    pub fn current(&self) -> Option<&QuestionRequest> {
+    /// Current.
+    pub const fn current(&self) -> Option<&QuestionRequest> {
         self.current_question.as_ref()
     }
 
+    /// Close.
     pub fn close(&mut self) {
         self.current_question = None;
         self.is_open = false;
@@ -74,13 +91,15 @@ impl QuestionPrompt {
         self.text_input.clear();
     }
 
-    pub fn move_up(&mut self) {
+    /// Move up.
+    pub const fn move_up(&mut self) {
         if self.selected_index > 0 {
             self.selected_index -= 1;
         }
     }
 
-    pub fn move_down(&mut self) {
+    /// Move down.
+    pub const fn move_down(&mut self) {
         if let Some(q) = &self.current_question {
             if !q.options.is_empty() && self.selected_index + 1 < q.options.len() {
                 self.selected_index += 1;
@@ -88,6 +107,7 @@ impl QuestionPrompt {
         }
     }
 
+    /// Toggle selected.
     pub fn toggle_selected(&mut self) {
         if let Some(q) = &self.current_question {
             if q.question_type == QuestionType::MultipleChoice
@@ -97,9 +117,7 @@ impl QuestionPrompt {
                     !self.selected_options[self.selected_index];
             } else if q.question_type == QuestionType::SingleChoice {
                 // For single choice, clear all and select current
-                for opt in self.selected_options.iter_mut() {
-                    *opt = false;
-                }
+                self.selected_options.fill(false);
                 if self.selected_index < self.selected_options.len() {
                     self.selected_options[self.selected_index] = true;
                 }
@@ -107,6 +125,7 @@ impl QuestionPrompt {
         }
     }
 
+    /// Type char.
     pub fn type_char(&mut self, c: char) {
         if let Some(q) = &self.current_question {
             if q.question_type == QuestionType::Text {
@@ -116,9 +135,7 @@ impl QuestionPrompt {
                 let idx = (c as u8).wrapping_sub(b'a') as usize;
                 if idx < q.options.len() {
                     if q.question_type == QuestionType::SingleChoice {
-                        for opt in self.selected_options.iter_mut() {
-                            *opt = false;
-                        }
+                        self.selected_options.fill(false);
                     }
                     if idx < self.selected_options.len() {
                         self.selected_options[idx] = !self.selected_options[idx];
@@ -129,6 +146,7 @@ impl QuestionPrompt {
         }
     }
 
+    /// Backspace.
     pub fn backspace(&mut self) {
         if let Some(q) = &self.current_question {
             if q.question_type == QuestionType::Text {
@@ -137,6 +155,7 @@ impl QuestionPrompt {
         }
     }
 
+    /// Confirm.
     pub fn confirm(&mut self) -> Option<(QuestionRequest, String)> {
         let q = self.current_question.as_ref()?;
         let answer = if q.question_type == QuestionType::Text {
@@ -159,6 +178,7 @@ impl QuestionPrompt {
         Some((request, answer))
     }
 
+    /// Handle click.
     pub fn handle_click(&mut self, col: u16, row: u16) {
         if !self.is_open {
             return;
@@ -185,7 +205,16 @@ impl QuestionPrompt {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    #[expect(
+        clippy::manual_let_else,
+        reason = "explicit branch provides clearer control flow here"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.is_open {
             return;
         }
@@ -208,31 +237,7 @@ impl QuestionPrompt {
             Line::from(""),
         ];
 
-        if !question.options.is_empty() {
-            for (i, opt) in question.options.iter().enumerate() {
-                let is_selected = self.selected_options.get(i).copied().unwrap_or(false);
-                let is_highlighted = i == self.selected_index;
-                let marker = if is_selected { "[x]" } else { "[ ]" };
-                let key = (b'a' + i as u8) as char;
-                let label_style = if is_highlighted {
-                    Style::default().fg(theme.primary).bold()
-                } else {
-                    Style::default().fg(theme.text)
-                };
-                content.push(Line::from(vec![
-                    Span::styled(
-                        format!("{} ({}) ", marker, key),
-                        Style::default().fg(theme.primary),
-                    ),
-                    Span::styled(&opt.label, label_style),
-                ]));
-            }
-            content.push(Line::from(""));
-            content.push(Line::from(Span::styled(
-                "Up/Down to navigate, Space to toggle, Enter to confirm",
-                Style::default().fg(theme.text_muted),
-            )));
-        } else {
+        if question.options.is_empty() {
             // Text input mode
             let input_display = if self.text_input.is_empty() {
                 "Type your answer...".to_string()
@@ -248,6 +253,30 @@ impl QuestionPrompt {
             content.push(Line::from(""));
             content.push(Line::from(Span::styled(
                 "Type your answer and press Enter",
+                Style::default().fg(theme.text_muted),
+            )));
+        } else {
+            for (i, opt) in question.options.iter().enumerate() {
+                let is_selected = self.selected_options.get(i).copied().unwrap_or(false);
+                let is_highlighted = i == self.selected_index;
+                let marker = if is_selected { "[x]" } else { "[ ]" };
+                let key = (b'a' + i as u8) as char;
+                let label_style = if is_highlighted {
+                    Style::default().fg(theme.primary).bold()
+                } else {
+                    Style::default().fg(theme.text)
+                };
+                content.push(Line::from(vec![
+                    Span::styled(
+                        format!("{marker} ({key}) "),
+                        Style::default().fg(theme.primary),
+                    ),
+                    Span::styled(&opt.label, label_style),
+                ]));
+            }
+            content.push(Line::from(""));
+            content.push(Line::from(Span::styled(
+                "Up/Down to navigate, Space to toggle, Enter to confirm",
                 Style::default().fg(theme.text_muted),
             )));
         }

@@ -7,6 +7,10 @@
 use opencode_cli::children::{list_children, omo_db_path};
 use opencode_cli::livestream::poll_frames;
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 async fn omo_db(path: &std::path::Path) -> sqlx::SqlitePool {
     // mode=rwc creates the file; without it sqlx refuses to open a non-existent database and the
     // test fails in setup instead of on the assertion it is meant to pin.
@@ -34,7 +38,11 @@ async fn children_resolve_through_the_parent_link() {
     let parent = "ses_parent";
 
     for (id, parent_id, title) in [
-        ("ses_child_a", parent, "explore the run path (@explore subagent)"),
+        (
+            "ses_child_a",
+            parent,
+            "explore the run path (@explore subagent)",
+        ),
         ("ses_child_b", parent, "plan the fix (@plan subagent)"),
         ("ses_other", "ses_unrelated", "not mine"),
     ] {
@@ -60,11 +68,18 @@ async fn children_resolve_through_the_parent_link() {
 }
 
 #[tokio::test]
+#[expect(
+    trivial_casts,
+    reason = "cast documents numeric/type intent explicitly"
+)]
 async fn children_are_empty_when_there_are_none() {
     let dir = tempfile::tempdir().unwrap();
     let _pool = omo_db(&dir.path().join("opencode.db")).await;
     let db = dir.path().join("opencode.db");
-    assert!(list_children(&db, "ses_lonely").await.is_empty());
+    assert_eq!(
+        list_children(&db, "ses_lonely").await,
+        [] as [opencode_cli::children::ChildSession; 0]
+    );
 }
 
 #[tokio::test]
@@ -125,12 +140,11 @@ async fn frames_stream_incrementally_and_never_repeat() {
 #[tokio::test]
 async fn omo_db_path_is_discovered_from_home() {
     let path = omo_db_path();
-    match path {
-        Some(p) => assert!(
+    if let Some(p) = path {
+        assert!(
             p.to_string_lossy().contains("opencode"),
             "expected an opencode database, got {}",
             p.display()
-        ),
-        None => {}
+        );
     }
 }

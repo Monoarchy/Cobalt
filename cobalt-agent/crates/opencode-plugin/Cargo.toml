@@ -3,6 +3,8 @@ name = "opencode-plugin"
 version = "0.1.0"
 edition = "2021"
 
+license.workspace = true
+publish = false
 [dependencies]
 serde = { version = "1.0", features = ["derive"] }
 serde_json = "1.0"
@@ -14,3 +16,6 @@ chrono = { version = "0.4", features = ["serde"] }
 tracing = "0.1"
 which = "7"
 dirs = "6"
+
+[lints]
+workspace = true

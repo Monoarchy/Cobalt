@@ -1,29 +1,32 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::{
-    ChatRequest, ChatResponse, Choice, Message, ModelInfo,
-    Provider, ProviderError, StreamEvent, StreamResult, Usage,
+    ChatRequest, ChatResponse, Choice, Message, ModelInfo, Provider, ProviderError, StreamEvent,
+    StreamResult, Usage,
 };
 
 const ANTHROPIC_API_URL: &str = "https://api.anthropic.com/v1/messages";
 
 #[derive(Debug, Clone)]
+/// Anthropic config.
 pub struct AnthropicConfig {
+    /// Api key.
     pub api_key: String,
+    /// Base url.
     pub base_url: Option<String>,
 }
 
 #[derive(Debug)]
+/// Anthropic provider.
 pub struct AnthropicProvider {
-    client: Client,
     config: AnthropicConfig,
     models: Vec<ModelInfo>,
 }
 
 impl AnthropicProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self::with_config(AnthropicConfig {
             api_key: api_key.into(),
@@ -31,6 +34,8 @@ impl AnthropicProvider {
         })
     }
 
+    #[must_use]
+    /// With config.
     pub fn with_config(config: AnthropicConfig) -> Self {
         let models = vec![
             ModelInfo {
@@ -48,7 +53,7 @@ impl AnthropicProvider {
                 id: "claude-sonnet-4-20250514".to_string(),
                 name: "Claude Sonnet 4".to_string(),
                 provider: "anthropic".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 16000,
                 supports_vision: true,
                 supports_tools: true,
@@ -59,7 +64,7 @@ impl AnthropicProvider {
                 id: "claude-3-5-sonnet-20241022".to_string(),
                 name: "Claude 3.5 Sonnet".to_string(),
                 provider: "anthropic".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -70,7 +75,7 @@ impl AnthropicProvider {
                 id: "claude-3-5-haiku-20241022".to_string(),
                 name: "Claude 3.5 Haiku".to_string(),
                 provider: "anthropic".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -81,7 +86,7 @@ impl AnthropicProvider {
                 id: "claude-3-opus-20240229".to_string(),
                 name: "Claude 3 Opus".to_string(),
                 provider: "anthropic".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 4096,
                 supports_vision: true,
                 supports_tools: true,
@@ -90,14 +95,10 @@ impl AnthropicProvider {
             },
         ];
 
-        Self {
-            client: Client::new(),
-            config,
-            models,
-        }
+        Self { config, models }
     }
 
-    fn convert_request(&self, request: ChatRequest) -> AnthropicRequest {
+    fn convert_request(request: ChatRequest) -> AnthropicRequest {
         let max_tokens = request.max_tokens.unwrap_or(4096);
         let mut messages = Vec::new();
         let mut system = None;
@@ -112,7 +113,6 @@ impl AnthropicProvider {
                 _ => {
                     messages.push(AnthropicMessage {
                         role: match msg.role {
-                            crate::Role::User => "user".to_string(),
                             crate::Role::Assistant => "assistant".to_string(),
                             _ => "user".to_string(),
                         },
@@ -120,13 +120,7 @@ impl AnthropicProvider {
                             crate::Content::Text(text) => vec![AnthropicContent::Text { text }],
                             crate::Content::Parts(parts) => parts
                                 .into_iter()
-                                .filter_map(|p| {
-                                    if let Some(text) = p.text {
-                                        Some(AnthropicContent::Text { text })
-                                    } else {
-                                        None
-                                    }
-                                })
+                                .filter_map(|p| p.text.map(|text| AnthropicContent::Text { text }))
                                 .collect(),
                         },
                     });
@@ -147,11 +141,11 @@ impl AnthropicProvider {
 
 #[async_trait]
 impl Provider for AnthropicProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "anthropic"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Anthropic"
     }
 
@@ -166,7 +160,7 @@ impl Provider for AnthropicProvider {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ProviderError> {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
-        let anthropic_request = self.convert_request(request);
+        let anthropic_request = Self::convert_request(request);
 
         let url = self.config.base_url.as_deref().unwrap_or(ANTHROPIC_API_URL);
 
@@ -184,7 +178,7 @@ impl Provider for AnthropicProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let anthropic_response: AnthropicResponse = response
@@ -198,7 +192,7 @@ impl Provider for AnthropicProvider {
     async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
-        let mut anthropic_request = self.convert_request(request);
+        let mut anthropic_request = Self::convert_request(request);
         anthropic_request.stream = Some(true);
 
         let url = self.config.base_url.as_deref().unwrap_or(ANTHROPIC_API_URL);
@@ -218,7 +212,7 @@ impl Provider for AnthropicProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let stream = response
@@ -227,8 +221,7 @@ impl Provider for AnthropicProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if let Some(event) = crate::stream::parse_anthropic_sse(data) {
                                 return Ok(event);
                             }
@@ -323,8 +316,7 @@ fn convert_response(response: AnthropicResponse) -> ChatResponse {
         .content
         .iter()
         .filter_map(|c| c.text.clone())
-        .collect::<Vec<_>>()
-        .join("");
+        .collect::<String>();
 
     ChatResponse {
         id: response.id,

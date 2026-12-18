@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
 use std::future::Future;
@@ -51,19 +50,23 @@ where
 }
 
 #[derive(Debug, Clone)]
+/// Git hub copilot config.
 pub struct GitHubCopilotConfig {
+    /// Oauth token.
     pub oauth_token: String,
+    /// Base url.
     pub base_url: Option<String>,
 }
 
 #[derive(Debug)]
+/// Git hub copilot provider.
 pub struct GitHubCopilotProvider {
-    client: Client,
     config: GitHubCopilotConfig,
     models: Vec<ModelInfo>,
 }
 
 impl GitHubCopilotProvider {
+    /// New.
     pub fn new(oauth_token: impl Into<String>) -> Self {
         Self::with_config(GitHubCopilotConfig {
             oauth_token: oauth_token.into(),
@@ -71,13 +74,15 @@ impl GitHubCopilotProvider {
         })
     }
 
+    #[must_use]
+    /// With config.
     pub fn with_config(config: GitHubCopilotConfig) -> Self {
         let models = vec![
             ModelInfo {
                 id: "gpt-4o".to_string(),
                 name: "GPT-4o (GitHub Copilot)".to_string(),
                 provider: "github-copilot".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 16384,
                 supports_vision: true,
                 supports_tools: true,
@@ -88,7 +93,7 @@ impl GitHubCopilotProvider {
                 id: "gpt-4o-mini".to_string(),
                 name: "GPT-4o Mini (GitHub Copilot)".to_string(),
                 provider: "github-copilot".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 16384,
                 supports_vision: true,
                 supports_tools: true,
@@ -99,7 +104,7 @@ impl GitHubCopilotProvider {
                 id: "claude-3.5-sonnet".to_string(),
                 name: "Claude 3.5 Sonnet (GitHub Copilot)".to_string(),
                 provider: "github-copilot".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -110,7 +115,7 @@ impl GitHubCopilotProvider {
                 id: "claude-3.5-haiku".to_string(),
                 name: "Claude 3.5 Haiku (GitHub Copilot)".to_string(),
                 provider: "github-copilot".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -121,8 +126,8 @@ impl GitHubCopilotProvider {
                 id: "o1".to_string(),
                 name: "o1 (GitHub Copilot)".to_string(),
                 provider: "github-copilot".to_string(),
-                context_window: 200000,
-                max_output_tokens: 100000,
+                context_window: 200_000,
+                max_output_tokens: 100_000,
                 supports_vision: true,
                 supports_tools: false,
                 cost_per_million_input: 0.0,
@@ -132,7 +137,7 @@ impl GitHubCopilotProvider {
                 id: "o1-mini".to_string(),
                 name: "o1 Mini (GitHub Copilot)".to_string(),
                 provider: "github-copilot".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 65536,
                 supports_vision: false,
                 supports_tools: false,
@@ -141,23 +146,18 @@ impl GitHubCopilotProvider {
             },
         ];
 
-        Self {
-            client: Client::new(),
-            config,
-            models,
-        }
+        Self { config, models }
     }
 
-    fn convert_request(&self, request: ChatRequest) -> CopilotRequest {
+    fn convert_request(request: ChatRequest) -> CopilotRequest {
         let messages: Vec<CopilotMessage> = request
             .messages
             .into_iter()
             .map(|msg| CopilotMessage {
                 role: match msg.role {
                     Role::System => "system".to_string(),
-                    Role::User => "user".to_string(),
+                    Role::User | Role::Tool => "user".to_string(),
                     Role::Assistant => "assistant".to_string(),
-                    Role::Tool => "user".to_string(),
                 },
                 content: match msg.content {
                     Content::Text(t) => CopilotContent::Text(t),
@@ -205,15 +205,15 @@ impl GitHubCopilotProvider {
     fn responses_url(base_url: Option<&str>, path: &str) -> String {
         let path = path.trim_start_matches('/');
         match base_url {
-            None => format!("https://api.githubcopilot.com/{}", path),
+            None => format!("https://api.githubcopilot.com/{path}"),
             Some(base) => {
                 if base.ends_with("/chat/completions") {
                     return format!("{}/{}", base.trim_end_matches("/chat/completions"), path);
                 }
                 if base.ends_with('/') {
-                    format!("{}{}", base, path)
+                    format!("{base}{path}")
                 } else {
-                    format!("{}/{}", base, path)
+                    format!("{base}/{path}")
                 }
             }
         }
@@ -257,7 +257,7 @@ impl GitHubCopilotProvider {
         )
     }
 
-    fn responses_generate_options(&self, request: &ChatRequest) -> GenerateOptions {
+    fn responses_generate_options(request: &ChatRequest) -> GenerateOptions {
         let mut prompt = request.messages.clone();
         if let Some(system) = &request.system {
             let has_system = prompt.iter().any(|m| matches!(m.role, Role::System));
@@ -307,7 +307,7 @@ impl GitHubCopilotProvider {
                 url: Arc::new(move |path, _model| Self::responses_url(base_url.as_deref(), path)),
                 headers: Arc::new(move || {
                     let mut h = HashMap::new();
-                    h.insert("Authorization".to_string(), format!("Bearer {}", token));
+                    h.insert("Authorization".to_string(), format!("Bearer {token}"));
                     h.insert(
                         "Copilot-Integration-Id".to_string(),
                         "vscode-chat".to_string(),
@@ -371,7 +371,7 @@ impl GitHubCopilotProvider {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
         let url = self.config.base_url.as_deref().unwrap_or(COPILOT_API_URL);
-        let copilot_request = self.convert_request(request);
+        let copilot_request = Self::convert_request(request);
 
         let response = client
             .post(url)
@@ -390,7 +390,7 @@ impl GitHubCopilotProvider {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             return Err(ProviderError::api_error_with_status(
-                format!("{}: {}", status, body),
+                format!("{status}: {body}"),
                 status.as_u16(),
             ));
         }
@@ -410,7 +410,7 @@ impl GitHubCopilotProvider {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
         let url = self.config.base_url.as_deref().unwrap_or(COPILOT_API_URL);
-        let mut copilot_request = self.convert_request(request);
+        let mut copilot_request = Self::convert_request(request);
         copilot_request.stream = true;
 
         let response = client
@@ -431,7 +431,7 @@ impl GitHubCopilotProvider {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             return Err(ProviderError::api_error_with_status(
-                format!("{}: {}", status, body),
+                format!("{status}: {body}"),
                 status.as_u16(),
             ));
         }
@@ -442,8 +442,7 @@ impl GitHubCopilotProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if data == "[DONE]" {
                                 return Ok(StreamEvent::Done);
                             }
@@ -463,11 +462,11 @@ impl GitHubCopilotProvider {
 
 #[async_trait]
 impl Provider for GitHubCopilotProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "github-copilot"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "GitHub Copilot"
     }
 
@@ -483,7 +482,7 @@ impl Provider for GitHubCopilotProvider {
         if select_copilot_route(&request.model) == CopilotRoute::Responses {
             let response_model =
                 self.responses_model(&request.model, request.session_id.as_deref());
-            let options = self.responses_generate_options(&request);
+            let options = Self::responses_generate_options(&request);
             let request_for_primary = request.clone();
             let model_for_log = request.model.clone();
             return resolve_with_fallback(
@@ -521,7 +520,7 @@ impl Provider for GitHubCopilotProvider {
             let response_model =
                 self.responses_model(&request.model, request.session_id.as_deref());
             let options = StreamOptions {
-                generate: self.responses_generate_options(&request),
+                generate: Self::responses_generate_options(&request),
             };
             let model_for_log = request.model.clone();
             return resolve_with_fallback(
@@ -566,8 +565,7 @@ fn copilot_reasoning_effort(model_id: &str, variant: Option<&str>) -> Option<&'s
         "minimal" => Some("minimal"),
         "low" => Some("low"),
         "medium" => Some("medium"),
-        "high" => Some("high"),
-        "max" | "xhigh" => Some("high"),
+        "high" | "max" | "xhigh" => Some("high"),
         _ => None,
     }
 }
@@ -636,9 +634,12 @@ struct CopilotResponseMessage {
 
 #[derive(Debug, Deserialize)]
 struct CopilotUsage {
-    prompt_tokens: u64,
-    completion_tokens: u64,
-    total_tokens: u64,
+    #[serde(rename = "prompt_tokens")]
+    prompt: u64,
+    #[serde(rename = "completion_tokens")]
+    completion: u64,
+    #[serde(rename = "total_tokens")]
+    total: u64,
 }
 
 #[derive(Debug, Deserialize)]
@@ -665,9 +666,9 @@ fn convert_copilot_response(response: CopilotResponse) -> ChatResponse {
         .unwrap_or_default();
 
     let usage = response.usage.map(|u| Usage {
-        prompt_tokens: u.prompt_tokens,
-        completion_tokens: u.completion_tokens,
-        total_tokens: u.total_tokens,
+        prompt_tokens: u.prompt,
+        completion_tokens: u.completion,
+        total_tokens: u.total,
         cache_read_input_tokens: None,
         cache_creation_input_tokens: None,
     });

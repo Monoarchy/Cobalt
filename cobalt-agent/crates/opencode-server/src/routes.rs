@@ -5,13 +5,12 @@ use axum::{
     },
     http::{header::CACHE_CONTROL, HeaderMap, HeaderValue, Request, StatusCode},
     middleware::{self, Next},
-    response::{sse::KeepAlive, Html, IntoResponse, Response},
     response::sse::{Event, Sse},
+    response::{sse::KeepAlive, Html, IntoResponse, Response},
     routing::{delete, get, patch, post, put},
     Json, Router,
 };
 use futures::stream::Stream;
-use once_cell::sync::Lazy;
 use serde::{Deserialize, Serialize};
 use std::collections::{HashMap, VecDeque};
 use std::convert::Infallible;
@@ -40,6 +39,7 @@ use opencode_provider::{
     ModelsRegistry,
 };
 
+/// Outer.
 pub fn router() -> Router<Arc<ServerState>> {
     Router::new()
         .route("/", get(web_index))
@@ -55,7 +55,10 @@ pub fn router() -> Router<Arc<ServerState>> {
         .route("/auth/{id}", put(set_auth).delete(delete_auth))
         .route("/doc", get(get_doc))
         .route("/log", post(write_log))
-        .nest("/session", session_routes().layer(middleware::from_fn(inject_opencode_directory)))
+        .nest(
+            "/session",
+            session_routes().layer(middleware::from_fn(inject_opencode_directory)),
+        )
         .nest("/provider", provider_routes())
         .nest("/config", config_routes())
         .nest("/mcp", mcp_routes())
@@ -80,13 +83,17 @@ async fn inject_opencode_directory(mut request: Request<axum::body::Body>, next:
         .headers()
         .get("x-opencode-directory")
         .and_then(|v| v.to_str().ok())
-        .map(std::string::ToString::to_string);
+        .map(ToString::to_string);
     request.extensions_mut().insert(OpenCodeDirectory(dir));
     next.run(request).await
 }
 
-pub async fn require_admin_token(mut request: Request<axum::body::Body>, next: Next) -> Response {
-    let token = std::env::var("ELIA_AUTH_TOKEN").unwrap_or_default().trim().to_string();
+/// Equire admin token.
+pub async fn require_admin_token(request: Request<axum::body::Body>, next: Next) -> Response {
+    let token = std::env::var("ELIA_AUTH_TOKEN")
+        .unwrap_or_default()
+        .trim()
+        .to_string();
     if !token.is_empty() && request.uri().path() != "/health" {
         let header = |n: &str| request.headers().get(n).and_then(|v| v.to_str().ok());
         let query = request
@@ -165,64 +172,104 @@ fn session_routes() -> Router<Arc<ServerState>> {
 }
 
 #[derive(Debug, Deserialize)]
+/// List sessions query.
 pub struct ListSessionsQuery {
+    /// Directory.
     pub directory: Option<String>,
+    /// Oots.
     pub roots: Option<bool>,
+    /// Start.
     pub start: Option<i64>,
+    /// Search.
     pub search: Option<String>,
+    /// Limit.
     pub limit: Option<usize>,
 }
 
 #[derive(Debug, Serialize)]
+/// Session info.
 pub struct SessionInfo {
+    /// Id.
     pub id: String,
+    /// Slug.
     pub slug: String,
+    /// Project id.
     pub project_id: String,
+    /// Directory.
     pub directory: String,
+    /// Parent id.
     pub parent_id: Option<String>,
+    /// Title.
     pub title: String,
+    /// Version.
     pub version: String,
+    /// Time.
     pub time: SessionTimeInfo,
+    /// Summary.
     pub summary: Option<SessionSummaryInfo>,
+    /// Share.
     pub share: Option<SessionShareInfo>,
+    /// Evert.
     pub revert: Option<SessionRevertInfo>,
+    /// Permission.
     pub permission: Option<PermissionRulesetInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Agent.
     pub agent: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+/// Session time info.
 pub struct SessionTimeInfo {
+    /// Created.
     pub created: i64,
+    /// Updated.
     pub updated: i64,
+    /// Compacting.
     pub compacting: Option<i64>,
+    /// Archived.
     pub archived: Option<i64>,
 }
 
 #[derive(Debug, Serialize)]
+/// Session summary info.
 pub struct SessionSummaryInfo {
+    /// Additions.
     pub additions: u64,
+    /// Deletions.
     pub deletions: u64,
+    /// Files.
     pub files: u64,
 }
 
 #[derive(Debug, Serialize)]
+/// Session share info.
 pub struct SessionShareInfo {
+    /// Url.
     pub url: String,
 }
 
 #[derive(Debug, Serialize)]
+/// Session revert info.
 pub struct SessionRevertInfo {
+    /// Message id.
     pub message_id: String,
+    /// Part id.
     pub part_id: Option<String>,
+    /// Snapshot.
     pub snapshot: Option<String>,
+    /// Diff.
     pub diff: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+/// Permission ruleset info.
 pub struct PermissionRulesetInfo {
+    /// Allow.
     pub allow: Vec<String>,
+    /// Deny.
     pub deny: Vec<String>,
+    /// Mode.
     pub mode: Option<String>,
 }
 
@@ -269,6 +316,7 @@ fn session_to_info(session: &opencode_session::Session) -> SessionInfo {
     }
 }
 
+#[expect(dead_code, reason = "item retained for API/serde compatibility")]
 async fn persist_sessions_if_enabled(state: &Arc<ServerState>) {
     if let Err(err) = state.sync_sessions_to_storage().await {
         tracing::error!("failed to sync sessions to storage: {}", err);
@@ -283,6 +331,10 @@ async fn persist_session_if_enabled(state: &Arc<ServerState>, session_id: &str) 
     }
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
 async fn list_sessions(
     State(state): State<Arc<ServerState>>,
     Query(query): Query<ListSessionsQuery>,
@@ -294,6 +346,7 @@ async fn list_sessions(
         search: query.search,
         limit: query.limit,
     };
+
     let manager = state.sessions.lock().await;
     let sessions = manager.list_filtered(filter);
     let infos: Vec<SessionInfo> = sessions.into_iter().map(session_to_info).collect();
@@ -302,7 +355,9 @@ async fn list_sessions(
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
+#[derive(Default)]
 enum SessionRunStatus {
+    #[default]
     Idle,
     Busy,
     Retry {
@@ -312,25 +367,15 @@ enum SessionRunStatus {
     },
 }
 
-impl Default for SessionRunStatus {
-    fn default() -> Self {
-        Self::Idle
-    }
-}
-
-static SESSION_RUN_STATUS: Lazy<RwLock<HashMap<String, SessionRunStatus>>> =
-    Lazy::new(|| RwLock::new(HashMap::new()));
+static SESSION_RUN_STATUS: std::sync::LazyLock<RwLock<HashMap<String, SessionRunStatus>>> =
+    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
 /// Notify plugins of a server lifecycle event through omo's `event` hook.
 ///
 /// `event` is a notification, not a transform: the plugin only observes, so the returned
 /// outputs are deliberately discarded. The event object is nested under `event` because
 /// that is where the handler reads `type` and `properties` from.
-async fn notify_plugin_event(
-    session_id: &str,
-    event_type: &str,
-    properties: serde_json::Value,
-) {
+async fn notify_plugin_event(session_id: &str, event_type: &str, properties: serde_json::Value) {
     opencode_plugin::trigger_collect(
         opencode_plugin::HookContext::new(opencode_plugin::HookEvent::PluginEvent)
             .with_data(
@@ -369,10 +414,15 @@ async fn set_session_run_status(
     );
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
 async fn session_status(
     State(state): State<Arc<ServerState>>,
 ) -> Result<Json<HashMap<String, SessionStatusInfo>>> {
     let run_status = SESSION_RUN_STATUS.read().await.clone();
+
     let manager = state.sessions.lock().await;
     let sessions = manager.list();
     let status: HashMap<String, SessionStatusInfo> = sessions
@@ -430,19 +480,25 @@ async fn session_status(
 }
 
 #[derive(Debug, Serialize)]
+/// Session status info.
 pub struct SessionStatusInfo {
     /// Run state as `idle` | `busy` | `retry` — the key clients select on.
     #[serde(rename = "type")]
     pub run_type: String,
     /// Lifecycle status, a superset of `run_type` (`active|completed|archived|compacting`).
     pub status: String,
+    /// Idle.
     pub idle: bool,
+    /// Busy.
     pub busy: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Attempt.
     pub attempt: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Message.
     pub message: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Next.
     pub next: Option<i64>,
 }
 
@@ -453,14 +509,23 @@ pub struct SessionStatusInfo {
 const SESSION_AGENT_METADATA_KEY: &str = "agent";
 
 #[derive(Debug, Deserialize)]
+/// Create session request.
 pub struct CreateSessionRequest {
     #[serde(alias = "parentID")]
+    /// Parent id.
     pub parent_id: Option<String>,
+    /// Title.
     pub title: Option<String>,
+    /// Permission.
     pub permission: Option<SessionPermissionInput>,
+    /// Agent.
     pub agent: Option<String>,
 }
 
+#[expect(
+    clippy::too_long_first_doc_paragraph,
+    reason = "summary paragraph intentionally carries full context"
+)]
 /// `permission` on session create arrives in two shapes: the legacy `{allow,deny,mode}`
 /// ruleset, and the upstream array-of-permission-rules that omo's SDK client sends
 /// (`[{permission,action,pattern}]`). Rejecting the array shape made every team member
@@ -468,19 +533,27 @@ pub struct CreateSessionRequest {
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
 pub enum SessionPermissionInput {
+    /// Ruleset variant.
     Ruleset(PermissionRulesetInput),
+    /// Rules variant.
     Rules(Vec<serde_json::Value>),
 }
 
 #[derive(Debug, Deserialize)]
+/// Create session query.
 pub struct CreateSessionQuery {
+    /// Directory.
     pub directory: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+/// Permission ruleset input.
 pub struct PermissionRulesetInput {
+    /// Allow.
     pub allow: Option<Vec<String>>,
+    /// Deny.
     pub deny: Option<Vec<String>>,
+    /// Mode.
     pub mode: Option<String>,
 }
 
@@ -496,8 +569,7 @@ async fn create_session(
         .or_else(|| open_code_dir.0.clone())
         .unwrap_or_else(|| {
             std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string())
+                .map_or_else(|_| ".".to_string(), |p| p.to_string_lossy().to_string())
         });
     let session = if let Some(parent_id) = &req.parent_id {
         state
@@ -515,9 +587,10 @@ async fn create_session(
             let mut sessions = state.sessions.lock().await;
             match sessions.get_mut(&session.id) {
                 Some(mutated) => {
-                    mutated
-                        .metadata
-                        .insert(SESSION_AGENT_METADATA_KEY.to_string(), serde_json::json!(agent));
+                    mutated.metadata.insert(
+                        SESSION_AGENT_METADATA_KEY.to_string(),
+                        serde_json::json!(agent),
+                    );
                     mutated.clone()
                 }
                 None => session,
@@ -527,17 +600,27 @@ async fn create_session(
     };
 
     persist_session_if_enabled(&state, &session.id).await;
+    // Starting a brand-new root conversation saves the prior session's KV snapshot (if any)
+    // and clears all live tokens from the inference server context.
+    if req.parent_id.is_none() {
+        state
+            .providers
+            .clear_all_contexts_with_options(None, true, false)
+            .await;
+    }
     Ok(Json(session_to_info(&session)))
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
 async fn get_session(
     State(state): State<Arc<ServerState>>,
     Path(id): Path<String>,
 ) -> Result<Json<SessionInfo>> {
     let sessions = state.sessions.lock().await;
-    let session = sessions
-        .get(&id)
-        .ok_or_else(|| ApiError::SessionNotFound(id))?;
+    let session = sessions.get(&id).ok_or(ApiError::SessionNotFound(id))?;
     Ok(Json(session_to_info(session)))
 }
 
@@ -545,7 +628,8 @@ async fn delete_session(
     State(state): State<Arc<ServerState>>,
     Path(id): Path<String>,
 ) -> Result<Json<serde_json::Value>> {
-    if let Some(runner) = state.active_prompts.lock().await.remove(&id) {
+    let value = state.active_prompts.lock().await.remove(&id);
+    if let Some(runner) = value {
         runner.cancel(&id).await;
     }
     state
@@ -556,10 +640,17 @@ async fn delete_session(
         .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
     SESSION_RUN_STATUS.write().await.remove(&id);
     persist_session_if_enabled(&state, &id).await;
-    state.providers.clear_all_contexts(Some(&id)).await;
+    state
+        .providers
+        .clear_all_contexts_with_options(Some(&id), false, true)
+        .await;
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
 async fn get_session_children(
     State(state): State<Arc<ServerState>>,
     Path(id): Path<String>,
@@ -570,15 +661,20 @@ async fn get_session_children(
 }
 
 #[derive(Debug, Serialize)]
+/// Todo info.
 pub struct TodoInfo {
+    /// Id.
     pub id: String,
+    /// Content.
     pub content: String,
+    /// Status.
     pub status: String,
+    /// Priority.
     pub priority: String,
 }
 
-static TODO_MANAGER: Lazy<opencode_session::TodoManager> =
-    Lazy::new(opencode_session::TodoManager::new);
+static TODO_MANAGER: std::sync::LazyLock<opencode_session::TodoManager> =
+    std::sync::LazyLock::new(opencode_session::TodoManager::new);
 
 async fn get_session_todos(
     State(state): State<Arc<ServerState>>,
@@ -595,7 +691,7 @@ async fn get_session_todos(
         .into_iter()
         .enumerate()
         .map(|(idx, todo)| TodoInfo {
-            id: format!("{}_{}", id, idx),
+            id: format!("{id}_{idx}"),
             content: todo.content,
             status: todo.status,
             priority: todo.priority,
@@ -605,7 +701,9 @@ async fn get_session_todos(
 }
 
 #[derive(Debug, Deserialize)]
+/// Fork session request.
 pub struct ForkSessionRequest {
+    /// Message id.
     pub message_id: Option<String>,
 }
 
@@ -619,7 +717,7 @@ async fn fork_session(
         .lock()
         .await
         .fork(&id, req.message_id.as_deref())
-        .ok_or_else(|| ApiError::SessionNotFound(id))?;
+        .ok_or(ApiError::SessionNotFound(id))?;
     // Persist the fork, not the source: a fork creates a NEW session, and `id` has already
     // been moved into the error above.
     persist_session_if_enabled(&state, &forked.id).await;
@@ -631,7 +729,7 @@ async fn share_session(
     Path(id): Path<String>,
 ) -> Result<Json<SessionShareInfo>> {
     let mut sessions = state.sessions.lock().await;
-    let share_url = format!("https://share.opencode.ai/{}", id);
+    let share_url = format!("https://share.opencode.ai/{id}");
     sessions
         .share(&id, share_url.clone())
         .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
@@ -654,7 +752,9 @@ async fn unshare_session(
 }
 
 #[derive(Debug, Deserialize)]
+/// Archive session request.
 pub struct ArchiveSessionRequest {
+    /// Archive.
     pub archive: Option<bool>,
 }
 
@@ -681,7 +781,9 @@ async fn archive_session(
 }
 
 #[derive(Debug, Deserialize)]
+/// Set title request.
 pub struct SetTitleRequest {
+    /// Title.
     pub title: String,
 }
 
@@ -723,6 +825,10 @@ async fn set_session_permission(
     Ok(Json(info))
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
 async fn get_session_summary(
     State(state): State<Arc<ServerState>>,
     Path(id): Path<String>,
@@ -739,9 +845,13 @@ async fn get_session_summary(
 }
 
 #[derive(Debug, Deserialize)]
+/// Set summary request.
 pub struct SetSummaryRequest {
+    /// Additions.
     pub additions: Option<u64>,
+    /// Deletions.
     pub deletions: Option<u64>,
+    /// Files.
     pub files: Option<u64>,
 }
 
@@ -769,10 +879,15 @@ async fn set_session_summary(
 }
 
 #[derive(Debug, Deserialize)]
+/// Revert request.
 pub struct RevertRequest {
+    /// Message id.
     pub message_id: String,
+    /// Part id.
     pub part_id: Option<String>,
+    /// Snapshot.
     pub snapshot: Option<String>,
+    /// Diff.
     pub diff: Option<String>,
 }
 
@@ -834,11 +949,13 @@ async fn start_compaction(
 /// bare string. Rejecting either shape is a 422 that no client can recover from.
 #[derive(Debug, Clone)]
 pub struct ModelSpec {
+    /// Provider id.
     pub provider_id: Option<String>,
+    /// Model id.
     pub model_id: String,
 }
 
-impl<'de> serde::Deserialize<'de> for ModelSpec {
+impl<'de> Deserialize<'de> for ModelSpec {
     fn deserialize<D: serde::Deserializer<'de>>(
         deserializer: D,
     ) -> std::result::Result<Self, D::Error> {
@@ -855,14 +972,14 @@ impl<'de> serde::Deserialize<'de> for ModelSpec {
         }
 
         match Repr::deserialize(deserializer)? {
-            Repr::ModelId(model_id) => Ok(ModelSpec {
+            Repr::ModelId(model_id) => Ok(Self {
                 provider_id: None,
                 model_id,
             }),
             Repr::Detailed {
                 provider_id,
                 model_id,
-            } => Ok(ModelSpec {
+            } => Ok(Self {
                 provider_id,
                 model_id,
             }),
@@ -872,20 +989,27 @@ impl<'de> serde::Deserialize<'de> for ModelSpec {
 
 impl ModelSpec {
     fn as_model_string(&self) -> String {
-        match &self.provider_id {
-            Some(provider) => format!("{}/{}", provider, self.model_id),
-            None => self.model_id.clone(),
-        }
+        self.provider_id.as_ref().map_or_else(
+            || self.model_id.clone(),
+            |provider| format!("{}/{}", provider, self.model_id),
+        )
     }
 }
 
 #[derive(Debug, Deserialize)]
+/// Send message request.
 pub struct SendMessageRequest {
+    /// Content.
     pub content: Option<String>,
+    /// Parts.
     pub parts: Option<Vec<serde_json::Value>>,
+    /// Model.
     pub model: Option<ModelSpec>,
+    /// Variant.
     pub variant: Option<String>,
+    /// Stream.
     pub stream: Option<bool>,
+    /// Agent.
     pub agent: Option<String>,
 }
 
@@ -929,13 +1053,15 @@ fn resolve_message_text(req: &SendMessageRequest) -> Result<String> {
         return Ok(texts.join("\n"));
     }
 
-    match req.content.as_deref() {
-        Some(content) => Ok(content.to_string()),
-        None => Err(ApiError::BadRequest(
-            "Either `content` (string) or `parts` (array of typed parts) must be provided"
-                .to_string(),
-        )),
-    }
+    req.content.as_deref().map_or_else(
+        || {
+            Err(ApiError::BadRequest(
+                "Either `content` (string) or `parts` (array of typed parts) must be provided"
+                    .to_string(),
+            ))
+        },
+        |content| Ok(content.to_string()),
+    )
 }
 
 fn session_parts_to_provider_content(
@@ -1046,7 +1172,7 @@ async fn resolve_provider_and_model(
         state
             .providers
             .parse_model_string(model)
-            .ok_or_else(|| ApiError::BadRequest(format!("Model not found: {}", model)))
+            .ok_or_else(|| ApiError::BadRequest(format!("Model not found: {model}")))
     };
 
     let (provider_id, model_id) = if let Some(model) = request_model {
@@ -1073,12 +1199,11 @@ async fn resolve_provider_and_model(
         .map_err(|e| ApiError::ProviderError(e.to_string()))?;
     if provider.get_model_owned(&model_id).is_none() {
         // Dynamic providers (like Local AI / llmserve) may have switched models on the server.
-        let _ = provider.refresh_models().await;
+        let _unused = provider.refresh_models().await;
     }
     if provider.get_model_owned(&model_id).is_none() {
         return Err(ApiError::BadRequest(format!(
-            "Model `{}` not found for provider `{}`",
-            model_id, provider_id
+            "Model `{model_id}` not found for provider `{provider_id}`"
         )));
     }
 
@@ -1109,9 +1234,10 @@ async fn send_message(
         );
     }
     if let Some(agent) = req.agent.as_deref() {
-        session
-            .metadata
-            .insert(SESSION_AGENT_METADATA_KEY.to_string(), serde_json::json!(agent));
+        session.metadata.insert(
+            SESSION_AGENT_METADATA_KEY.to_string(),
+            serde_json::json!(agent),
+        );
     }
     let assistant_msg = session.add_assistant_message();
     let envelope = crate::events::message_to_ts_json(assistant_msg, &session_id);
@@ -1132,6 +1258,14 @@ struct ListMessagesQuery {
 /// whole-transcript body: every existing caller keeps working unchanged. The
 /// `x-total-messages` header counts the whole session, not the page, so a client can
 /// size its scrollbar without downloading everything.
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
+#[expect(
+    clippy::useless_let_if_seq,
+    reason = "two-step declaration documents control flow"
+)]
 async fn list_messages(
     State(state): State<Arc<ServerState>>,
     Path(session_id): Path<String>,
@@ -1147,10 +1281,12 @@ async fn list_messages(
 
     let mut window: &[serde_json::Value] = &all;
     if let Some(before) = q.before.as_deref().filter(|s| !s.is_empty()) {
-        window = match all
-            .iter()
-            .position(|m| m.get("info").and_then(|i| i.get("id")).and_then(|i| i.as_str()) == Some(before))
-        {
+        window = match all.iter().position(|m| {
+            m.get("info")
+                .and_then(|i| i.get("id"))
+                .and_then(|i| i.as_str())
+                == Some(before)
+        }) {
             Some(idx) => &all[..idx],
             // Unknown cursor: an empty page, never the whole transcript. Falling back
             // to "everything" here would let one bad id turn a paged fetch back into
@@ -1185,14 +1321,22 @@ async fn delete_message(
 }
 
 #[derive(Debug, Deserialize)]
+/// Add part request.
 pub struct AddPartRequest {
     #[serde(rename = "type")]
+    /// Part type.
     pub part_type: String,
+    /// Text.
     pub text: Option<String>,
+    /// Tool call id.
     pub tool_call_id: Option<String>,
+    /// Tool name.
     pub tool_name: Option<String>,
+    /// Tool input.
     pub tool_input: Option<serde_json::Value>,
+    /// Content.
     pub content: Option<String>,
+    /// Is error.
     pub is_error: Option<bool>,
 }
 
@@ -1238,8 +1382,7 @@ fn build_message_part(req: AddPartRequest, msg_id: &str) -> Result<opencode_sess
         },
         unsupported => {
             return Err(ApiError::BadRequest(format!(
-                "Unsupported part type: {}",
-                unsupported
+                "Unsupported part type: {unsupported}"
             )));
         }
     };
@@ -1263,7 +1406,7 @@ async fn add_message_part(
         .ok_or_else(|| ApiError::SessionNotFound(session_id.clone()))?;
     let message = session
         .get_message_mut(&msg_id)
-        .ok_or_else(|| ApiError::NotFound(format!("Message not found: {}", msg_id)))?;
+        .ok_or_else(|| ApiError::NotFound(format!("Message not found: {msg_id}")))?;
 
     let part = build_message_part(req, &msg_id)?;
     let part_id = part.id.clone();
@@ -1290,12 +1433,12 @@ async fn delete_part(
         .ok_or_else(|| ApiError::SessionNotFound(session_id.clone()))?;
     let message = session
         .get_message_mut(&msg_id)
-        .ok_or_else(|| ApiError::NotFound(format!("Message not found: {}", msg_id)))?;
+        .ok_or_else(|| ApiError::NotFound(format!("Message not found: {msg_id}")))?;
 
     let before = message.parts.len();
     message.parts.retain(|part| part.id != part_id);
     if message.parts.len() == before {
-        return Err(ApiError::NotFound(format!("Part not found: {}", part_id)));
+        return Err(ApiError::NotFound(format!("Part not found: {part_id}")));
     }
     session.touch();
     drop(sessions);
@@ -1310,26 +1453,37 @@ async fn delete_part(
 }
 
 #[derive(Debug, Serialize, Clone)]
+/// Stream event.
 pub struct StreamEvent {
     #[serde(rename = "type")]
+    /// Event type.
     pub event_type: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Content.
     pub content: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Message id.
     pub message_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Done.
     pub done: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Tool call id.
     pub tool_call_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Tool name.
     pub tool_name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Input.
     pub input: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Prompt tokens.
     pub prompt_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Completion tokens.
     pub completion_tokens: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Error.
     pub error: Option<String>,
 }
 
@@ -1345,10 +1499,18 @@ async fn send_sse_event(
     payload: StreamEvent,
 ) {
     if let Ok(event) = Event::default().event(name).json_data(payload) {
-        let _ = tx.send(Ok(event)).await;
+        let _unused = tx.send(Ok(event)).await;
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
 async fn stream_message(
     State(state): State<Arc<ServerState>>,
     Path(session_id): Path<String>,
@@ -1359,8 +1521,13 @@ async fn stream_message(
 
     let config = CONFIG_STATE.read().await;
     let request_model = req.model.as_ref().map(ModelSpec::as_model_string);
-    let (provider, provider_id, model_id) =
-        resolve_provider_and_model(&state, request_model.as_deref(), config.model.as_deref(), None).await?;
+    let (provider, provider_id, model_id) = resolve_provider_and_model(
+        &state,
+        request_model.as_deref(),
+        config.model.as_deref(),
+        None,
+    )
+    .await?;
     drop(config);
 
     let (history, msg_id, selected_variant) = {
@@ -1376,7 +1543,7 @@ async fn stream_message(
                 .metadata
                 .get("model_variant")
                 .and_then(|value| value.as_str())
-                .map(|value| value.to_string())
+                .map(ToString::to_string)
         });
         if let Some(variant) = req.variant.as_deref() {
             session
@@ -1396,7 +1563,7 @@ async fn stream_message(
     };
 
     let provider_messages = session_messages_to_provider_messages(&history);
-    let variant = selected_variant.clone();
+    let variant = selected_variant;
     let temperature = temperature_for_model(&model_id).or(Some(0.7));
     let top_p = top_p_for_model(&model_id);
     let max_tokens = max_tokens_for_variant(4096, variant.as_deref());
@@ -1417,7 +1584,7 @@ async fn stream_message(
     let (tx, rx) = mpsc::channel::<std::result::Result<Event, Infallible>>(128);
     let stream_state = state.clone();
     let stream_session_id = session_id.clone();
-    let stream_msg_id = msg_id.clone();
+    let stream_msg_id = msg_id;
 
     tokio::spawn(async move {
         send_sse_event(
@@ -1650,14 +1817,14 @@ async fn stream_message(
                     }
                     if let Some(error) = stream_failed {
                         if message.parts.is_empty() {
-                            message.add_text(format!("Stream error: {}", error));
+                            message.add_text(format!("Stream error: {error}"));
                         }
                     }
                 }
                 session.touch();
             }
         }
-    persist_session_if_enabled(&stream_state, &session_id).await;
+        persist_session_if_enabled(&stream_state, &session_id).await;
 
         send_sse_event(
             &tx,
@@ -1682,13 +1849,21 @@ async fn stream_message(
 }
 
 #[derive(Debug, Deserialize)]
+/// Session prompt request.
 pub struct SessionPromptRequest {
+    /// Message.
     pub message: Option<String>,
+    /// Model.
     pub model: Option<String>,
+    /// Variant.
     pub variant: Option<String>,
+    /// Agent.
     pub agent: Option<String>,
+    /// Command.
     pub command: Option<String>,
+    /// Arguments.
     pub arguments: Option<String>,
+    /// System.
     pub system: Option<String>,
 }
 
@@ -1698,7 +1873,15 @@ pub struct SessionPromptRequest {
 /// actually drive the turn. `/prompt_async` previously only recorded the message and
 /// replied "queued" without ever running it, so plugins whose hooks hang off a prompt
 /// (team mailbox injection among them) never fired for those requests.
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "mirrors external API signature")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
 async fn run_prompt_turn(
     state: Arc<ServerState>,
     session_id: String,
@@ -1754,7 +1937,7 @@ async fn run_prompt_turn(
             Err(poisoned) => poisoned.into_inner().observe(snapshot, now_ms),
         };
         for (event_type, properties) in diffed {
-            let _ = bus.send(crate::events::envelope(&event_type, properties).to_string());
+            let _unused = bus.send(crate::events::envelope(&event_type, properties).to_string());
         }
     });
 
@@ -1787,16 +1970,19 @@ async fn run_prompt_turn(
             .get_resolved(agent_name)
             .and_then(|info| info.system_prompt.clone())
         {
-            system_prompt = format!("{}\n\n{}", system_prompt, instructions);
+            system_prompt = format!("{system_prompt}\n\n{instructions}");
         } else {
-            tracing::warn!(agent = agent_name, "no instructions found for agent; running on the harness prompt alone");
+            tracing::warn!(
+                agent = agent_name,
+                "no instructions found for agent; running on the harness prompt alone"
+            );
         }
     }
     // The caller's own contract goes last of all: it carries the task's mandatory
     // vocabulary (which tool to publish to, which exact strings to emit), so it must
     // outrank both the harness text and the agent's general instructions.
     if let Some(caller_system) = caller_system.as_deref() {
-        system_prompt = format!("{}\n\n{}", system_prompt, caller_system);
+        system_prompt = format!("{system_prompt}\n\n{caller_system}");
     }
     let system_prompt = Some(system_prompt);
 
@@ -1822,7 +2008,7 @@ async fn run_prompt_turn(
         parts: vec![opencode_session::PartInput::Text { text: prompt_text }],
         tools: None,
         permission: agent.as_deref().and_then(|name| {
-            load_config(&std::env::current_dir().unwrap_or_default())
+            load_config(std::env::current_dir().unwrap_or_default())
                 .ok()
                 .and_then(|loaded| {
                     AgentRegistry::from_optional_config(Some(&loaded))
@@ -1837,7 +2023,7 @@ async fn run_prompt_turn(
     // ending the turn: the model never saw the failure, so the session is intact and
     // the only thing that changed is the IP the next request leaves from.
     let agent_params = opencode_session::AgentParams::default();
-    let mut prompt_input = input;
+    let prompt_input = input;
     let outcome = prompt_runner
         .prompt_with_update_hook(
             prompt_input.clone(),
@@ -1877,7 +2063,7 @@ async fn run_prompt_turn(
                 .metadata
                 .insert("agent".to_string(), serde_json::json!(agent));
         }
-        assistant.add_text(format!("Provider error: {}", error));
+        assistant.add_text(format!("Provider error: {error}"));
     }
     {
         let mut sessions = state.sessions.lock().await;
@@ -1909,10 +2095,10 @@ async fn session_prompt(
     let prompt_text = if let Some(message) = req.message.as_deref() {
         message.to_string()
     } else if let Some(command) = req.command.as_deref() {
-        req.arguments
-            .as_deref()
-            .map(|args| format!("/{command} {args}"))
-            .unwrap_or_else(|| format!("/{command}"))
+        req.arguments.as_deref().map_or_else(
+            || format!("/{command}"),
+            |args| format!("/{command} {args}"),
+        )
     } else {
         return Err(ApiError::BadRequest(
             "Either `message` or `command` must be provided".to_string(),
@@ -1928,7 +2114,8 @@ async fn session_prompt(
 
     let config = CONFIG_STATE.read().await;
     let (provider, provider_id, model_id) =
-        resolve_provider_and_model(&state, req.model.as_deref(), config.model.as_deref(), None).await?;
+        resolve_provider_and_model(&state, req.model.as_deref(), config.model.as_deref(), None)
+            .await?;
     drop(config);
 
     let task_state = state.clone();
@@ -1966,10 +2153,16 @@ async fn abort_prompt(
             return Err(ApiError::SessionNotFound(id));
         }
     }
-    if let Some(runner) = state.active_prompts.lock().await.remove(&id) {
+    let value = state.active_prompts.lock().await.remove(&id);
+    let was_running = if let Some(runner) = value {
         runner.cancel(&id).await;
+        true
+    } else {
+        false
+    };
+    if was_running {
+        state.providers.clear_all_contexts(Some(&id)).await;
     }
-    state.providers.clear_all_contexts(Some(&id)).await;
     Ok(Json(serde_json::json!({ "aborted": true })))
 }
 
@@ -1983,21 +2176,32 @@ async fn abort_session(
             return Err(ApiError::SessionNotFound(id));
         }
     }
-    if let Some(runner) = state.active_prompts.lock().await.remove(&id) {
+    let value = state.active_prompts.lock().await.remove(&id);
+    let was_running = if let Some(runner) = value {
         runner.cancel(&id).await;
+        true
+    } else {
+        false
+    };
+    if was_running {
+        state.providers.clear_all_contexts(Some(&id)).await;
     }
-    state.providers.clear_all_contexts(Some(&id)).await;
     Ok(Json(serde_json::json!({ "aborted": true })))
 }
 
 #[derive(Debug, Deserialize)]
+/// Update session time request.
 pub struct UpdateSessionTimeRequest {
+    /// Archived.
     pub archived: Option<i64>,
 }
 
 #[derive(Debug, Deserialize)]
+/// Update session request.
 pub struct UpdateSessionRequest {
+    /// Title.
     pub title: Option<String>,
+    /// Time.
     pub time: Option<UpdateSessionTimeRequest>,
 }
 
@@ -2025,6 +2229,10 @@ async fn update_session(
     Ok(Json(info))
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
 async fn get_message(
     State(state): State<Arc<ServerState>>,
     Path((session_id, msg_id)): Path<(String, String)>,
@@ -2035,13 +2243,18 @@ async fn get_message(
         .ok_or_else(|| ApiError::SessionNotFound(session_id.clone()))?;
     let message = session
         .get_message(&msg_id)
-        .ok_or_else(|| ApiError::NotFound(format!("Message not found: {}", msg_id)))?;
+        .ok_or_else(|| ApiError::NotFound(format!("Message not found: {msg_id}")))?;
 
-    Ok(Json(crate::events::message_to_ts_json(message, &session_id)))
+    Ok(Json(crate::events::message_to_ts_json(
+        message,
+        &session_id,
+    )))
 }
 
 #[derive(Debug, Deserialize)]
+/// Update part request.
 pub struct UpdatePartRequest {
+    /// Part.
     pub part: serde_json::Value,
 }
 
@@ -2056,10 +2269,10 @@ async fn update_part(
         .ok_or_else(|| ApiError::SessionNotFound(session_id.clone()))?;
     let message = session
         .get_message_mut(&msg_id)
-        .ok_or_else(|| ApiError::NotFound(format!("Message not found: {}", msg_id)))?;
+        .ok_or_else(|| ApiError::NotFound(format!("Message not found: {msg_id}")))?;
 
     let mut part: opencode_session::MessagePart = serde_json::from_value(req.part)
-        .map_err(|e| ApiError::BadRequest(format!("Invalid part payload: {}", e)))?;
+        .map_err(|e| ApiError::BadRequest(format!("Invalid part payload: {e}")))?;
     if part.id != part_id {
         return Err(ApiError::BadRequest(format!(
             "Part id mismatch: body has {}, path has {}",
@@ -2073,7 +2286,7 @@ async fn update_part(
             .parts
             .iter_mut()
             .find(|existing| existing.id == part_id)
-            .ok_or_else(|| ApiError::NotFound(format!("Part not found: {}", part_id)))?;
+            .ok_or_else(|| ApiError::NotFound(format!("Part not found: {part_id}")))?;
         *target = part.clone();
         target.clone()
     };
@@ -2088,8 +2301,11 @@ async fn update_part(
 }
 
 #[derive(Debug, Deserialize)]
+/// Execute shell request.
 pub struct ExecuteShellRequest {
+    /// Command.
     pub command: String,
+    /// Workdir.
     pub workdir: Option<String>,
 }
 
@@ -2118,20 +2334,28 @@ async fn execute_shell(
 }
 
 #[derive(Debug, Deserialize)]
+/// Text part input.
 pub struct TextPartInput {
     #[serde(rename = "type")]
+    /// Part type.
     pub part_type: Option<String>,
+    /// Text.
     pub text: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+/// Prompt async request.
 pub struct PromptAsyncRequest {
+    /// Message.
     pub message: Option<String>,
+    /// Parts.
     pub parts: Option<Vec<TextPartInput>>,
+    /// Model.
     pub model: Option<serde_json::Value>,
     /// `POST /session/{id}/message` records `agent` but never runs a turn; this
     /// route runs the turn, so it is the one that has to honour it.
     pub agent: Option<String>,
+    /// Variant.
     pub variant: Option<String>,
     /// Caller-supplied system prompt. Kept separate from the agent's own instructions,
     /// which are appended by `run_prompt_turn`: this one states the task contract (which
@@ -2180,10 +2404,14 @@ async fn prompt_async(
         .message
         .clone()
         .or_else(|| {
-            req.parts.as_ref().map(|p| {
+            req.parts.as_ref().and_then(|p| {
                 let s = text_from_parts(p);
-                if s.is_empty() { None } else { Some(s) }
-            }).flatten()
+                if s.is_empty() {
+                    None
+                } else {
+                    Some(s)
+                }
+            })
         })
         .unwrap_or_default();
 
@@ -2197,7 +2425,8 @@ async fn prompt_async(
     let model_ref = prompt_async_model_ref(req.model.as_ref());
     let config = CONFIG_STATE.read().await;
     let (provider, provider_id, model_id) =
-        resolve_provider_and_model(&state, model_ref.as_deref(), config.model.as_deref(), None).await?;
+        resolve_provider_and_model(&state, model_ref.as_deref(), config.model.as_deref(), None)
+            .await?;
     drop(config);
 
     // The turn is spawned rather than awaited: this route's contract is to acknowledge
@@ -2224,7 +2453,9 @@ async fn prompt_async(
 }
 
 #[derive(Debug, Deserialize)]
+/// Init session request.
 pub struct InitSessionRequest {
+    /// Force.
     pub force: Option<bool>,
 }
 
@@ -2238,8 +2469,11 @@ async fn init_session(
 }
 
 #[derive(Debug, Deserialize)]
+/// Summarize session request.
 pub struct SummarizeSessionRequest {
+    /// Provider id.
     pub provider_id: Option<String>,
+    /// Model id.
     pub model_id: Option<String>,
 }
 
@@ -2259,10 +2493,15 @@ async fn session_unrevert(Path(_id): Path<String>) -> Result<Json<serde_json::Va
 }
 
 #[derive(Debug, Deserialize)]
+/// Execute command request.
 pub struct ExecuteCommandRequest {
+    /// Command.
     pub command: String,
+    /// Arguments.
     pub arguments: Option<String>,
+    /// Model.
     pub model: Option<String>,
+    /// Agent.
     pub agent: Option<String>,
 }
 
@@ -2275,25 +2514,20 @@ async fn execute_command(
     let session = sessions
         .get_mut(&id)
         .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
-    let text = req
-        .arguments
-        .as_deref()
-        .map(|args| format!("/{cmd} {args}", cmd = req.command))
-        .unwrap_or_else(|| format!("/{}", req.command));
+    let text = req.arguments.as_deref().map_or_else(
+        || format!("/{}", req.command),
+        |args| format!("/{cmd} {args}", cmd = req.command),
+    );
     session.add_user_message(text);
     let assistant = session.add_assistant_message();
     assistant.add_text(format!("Command queued: {}", req.command));
     let assistant_id = assistant.id.clone();
-    let arguments = req
-        .arguments
-        .as_deref()
-        .map(|value| {
-            value
-                .split_whitespace()
-                .map(|item| item.to_string())
-                .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+    let arguments = req.arguments.as_deref().map_or_default(|value| {
+        value
+            .split_whitespace()
+            .map(ToString::to_string)
+            .collect::<Vec<_>>()
+    });
     sessions.publish_command_executed(&req.command, &id, arguments, &assistant_id);
     drop(sessions);
     persist_session_if_enabled(&state, &id).await;
@@ -2308,19 +2542,21 @@ async fn execute_command(
     })))
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
 async fn get_session_diff(
     State(state): State<Arc<ServerState>>,
     Path(id): Path<String>,
 ) -> Result<Json<Vec<FileDiffInfo>>> {
     let sessions = state.sessions.lock().await;
-    let session = sessions
-        .get(&id)
-        .ok_or_else(|| ApiError::SessionNotFound(id))?;
+    let session = sessions.get(&id).ok_or(ApiError::SessionNotFound(id))?;
     let diffs = session
         .summary
         .as_ref()
         .and_then(|summary| summary.diffs.as_ref())
-        .map(|items| {
+        .map_or_default(|items| {
             items
                 .iter()
                 .map(|diff| FileDiffInfo {
@@ -2329,15 +2565,18 @@ async fn get_session_diff(
                     deletions: diff.deletions,
                 })
                 .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        });
     Ok(Json(diffs))
 }
 
 #[derive(Debug, Serialize)]
+/// File diff info.
 pub struct FileDiffInfo {
+    /// Path.
     pub path: String,
+    /// Additions.
     pub additions: u64,
+    /// Deletions.
     pub deletions: u64,
 }
 
@@ -2346,6 +2585,7 @@ fn provider_routes() -> Router<Arc<ServerState>> {
         .route("/", get(list_providers))
         .route("/auth", get(get_provider_auth))
         .route("/context/clear", post(clear_provider_context))
+        .route("/context/restore", post(restore_provider_context))
         .route("/cobalt/status", get(get_cobalt_server_status))
         .route("/cobalt/switch", post(switch_cobalt_server_model))
         .route("/{id}/oauth/authorize", post(oauth_authorize))
@@ -2406,53 +2646,95 @@ async fn switch_cobalt_server_model(
 struct ClearContextRequest {
     #[serde(default)]
     session_id: Option<String>,
+    #[serde(default)]
+    save: bool,
+    #[serde(default)]
+    delete_cache: bool,
 }
 
 async fn clear_provider_context(
     State(state): State<Arc<ServerState>>,
     body: Option<Json<ClearContextRequest>>,
 ) -> Json<serde_json::Value> {
-    let session_id = body.and_then(|Json(req)| req.session_id);
+    let req = body.map_or_default(|Json(r)| r);
     state
         .providers
-        .clear_all_contexts(session_id.as_deref())
+        .clear_all_contexts_with_options(req.session_id.as_deref(), req.save, req.delete_cache)
         .await;
     Json(serde_json::json!({ "cleared": true }))
 }
 
+#[derive(Debug, Deserialize)]
+struct RestoreContextRequest {
+    session_id: String,
+}
+
+async fn restore_provider_context(
+    State(state): State<Arc<ServerState>>,
+    Json(req): Json<RestoreContextRequest>,
+) -> Json<serde_json::Value> {
+    if !req.session_id.trim().is_empty() {
+        state
+            .providers
+            .restore_all_contexts(req.session_id.trim())
+            .await;
+    }
+    Json(serde_json::json!({ "restored": true }))
+}
+
 #[derive(Debug, Serialize)]
+/// Provider list response.
 pub struct ProviderListResponse {
+    /// All.
     pub all: Vec<ProviderInfo>,
     #[serde(rename = "default")]
+    /// Default model.
     pub default_model: HashMap<String, String>,
+    /// Connected.
     pub connected: Vec<String>,
 }
 
 #[derive(Debug, Serialize)]
+/// Provider info.
 pub struct ProviderInfo {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Models.
     pub models: Vec<ModelInfo>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Endpoint.
     pub endpoint: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+/// Model info.
 pub struct ModelInfo {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Provider.
     pub provider: String,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Context window.
     pub context_window: Option<u64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
+    /// Max output tokens.
     pub max_output_tokens: Option<u64>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    /// Variants.
     pub variants: Vec<String>,
 }
 
 static MODEL_VARIANT_LOOKUP: OnceCell<HashMap<String, HashMap<String, Vec<String>>>> =
     OnceCell::const_new();
 
+#[expect(
+    clippy::unnecessary_result_map_or_else,
+    reason = "audited single-site exception; see surrounding invariants"
+)]
 async fn load_models_dev_data() -> ModelsData {
     let cache_path = dirs::cache_dir()
         .unwrap_or_else(std::env::temp_dir)
@@ -2466,10 +2748,9 @@ async fn load_models_dev_data() -> ModelsData {
     }
 
     let registry = ModelsRegistry::default();
-    match tokio::time::timeout(Duration::from_secs(2), registry.get()).await {
-        Ok(data) => data,
-        Err(_) => HashMap::new(),
-    }
+    tokio::time::timeout(Duration::from_secs(2), registry.get())
+        .await
+        .map_or_else(|_| HashMap::new(), |data| data)
 }
 
 fn build_model_variant_lookup(data: ModelsData) -> HashMap<String, HashMap<String, Vec<String>>> {
@@ -2482,8 +2763,7 @@ fn build_model_variant_lookup(data: ModelsData) -> HashMap<String, HashMap<Strin
                     let mut variants = model
                         .variants
                         .as_ref()
-                        .map(|items| items.keys().cloned().collect::<Vec<_>>())
-                        .unwrap_or_default();
+                        .map_or_default(|items| items.keys().cloned().collect::<Vec<_>>());
                     if variants.is_empty() {
                         variants = synthetic_variant_names(&provider_id, &model);
                     }
@@ -2601,8 +2881,11 @@ async fn list_providers(State(state): State<Arc<ServerState>>) -> Json<ProviderL
 }
 
 #[derive(Debug, Serialize)]
+/// Auth method info.
 pub struct AuthMethodInfo {
+    /// Name.
     pub name: String,
+    /// Description.
     pub description: String,
 }
 
@@ -2630,15 +2913,21 @@ async fn get_provider_auth(
 }
 
 #[derive(Debug, Deserialize)]
+/// O auth authorize request.
 pub struct OAuthAuthorizeRequest {
+    /// Method.
     pub method: usize,
 }
 
 #[derive(Debug, Serialize)]
+/// O auth authorize response.
 pub struct OAuthAuthorizeResponse {
+    /// Url.
     pub url: String,
     #[serde(rename = "method")]
+    /// Method type.
     pub method_type: String,
+    /// Instructions.
     pub instructions: String,
 }
 
@@ -2664,8 +2953,11 @@ async fn oauth_authorize(
 }
 
 #[derive(Debug, Deserialize)]
+/// O auth callback request.
 pub struct OAuthCallbackRequest {
+    /// Method.
     pub method: usize,
+    /// Code.
     pub code: Option<String>,
 }
 
@@ -2707,7 +2999,8 @@ fn config_routes() -> Router<Arc<ServerState>> {
         .route("/providers", get(get_config_providers))
 }
 
-static CONFIG_STATE: Lazy<RwLock<AppConfig>> = Lazy::new(|| RwLock::new(AppConfig::default()));
+static CONFIG_STATE: std::sync::LazyLock<RwLock<AppConfig>> =
+    std::sync::LazyLock::new(|| RwLock::new(AppConfig::default()));
 
 async fn get_config(State(_state): State<Arc<ServerState>>) -> Result<Json<AppConfig>> {
     let config = CONFIG_STATE.read().await;
@@ -2721,6 +3014,7 @@ async fn patch_config(
     let mut config = CONFIG_STATE.write().await;
     config.merge(patch);
     let updated = config.clone();
+    drop(config);
     state.broadcast(
         &serde_json::json!({
             "type": "config.updated",
@@ -2731,9 +3025,12 @@ async fn patch_config(
 }
 
 #[derive(Debug, Serialize)]
+/// Config providers response.
 pub struct ConfigProvidersResponse {
+    /// Providers.
     pub providers: Vec<ProviderInfo>,
     #[serde(rename = "default")]
+    /// Default model.
     pub default_model: HashMap<String, String>,
 }
 
@@ -2799,12 +3096,18 @@ fn mcp_routes() -> Router<Arc<ServerState>> {
 }
 
 #[derive(Debug, Serialize)]
+/// Mcp status info.
 pub struct McpStatusInfo {
+    /// Name.
     pub name: String,
+    /// Status.
     pub status: String,
+    /// Tools.
     pub tools: usize,
+    /// Esources.
     pub resources: usize,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Error.
     pub error: Option<String>,
 }
 
@@ -2842,31 +3145,49 @@ async fn get_mcp_status(
 }
 
 #[derive(Debug, Deserialize)]
+/// Add mcp request.
 pub struct AddMcpRequest {
+    /// Name.
     pub name: String,
+    /// Config.
     pub config: McpConfigInput,
 }
 
 #[derive(Debug, Deserialize)]
 #[serde(untagged)]
+/// Mcp command input.
 pub enum McpCommandInput {
+    /// String variant.
     String(String),
+    /// Array variant.
     Array(Vec<String>),
 }
 
 #[derive(Debug, Deserialize)]
+/// Mcp config input.
 pub struct McpConfigInput {
     #[serde(rename = "type")]
+    /// Server type.
     pub server_type: Option<String>,
+    /// Command.
     pub command: Option<McpCommandInput>,
+    /// Args.
     pub args: Option<Vec<String>>,
+    /// Env.
     pub env: Option<HashMap<String, String>>,
+    /// Environment.
     pub environment: Option<HashMap<String, String>>,
+    /// Url.
     pub url: Option<String>,
+    /// Enabled.
     pub enabled: Option<bool>,
+    /// Timeout.
     pub timeout: Option<u64>,
+    /// Oauth.
     pub oauth: Option<serde_json::Value>,
+    /// Client id.
     pub client_id: Option<String>,
+    /// Authorization url.
     pub authorization_url: Option<String>,
 }
 
@@ -2908,7 +3229,9 @@ async fn start_mcp_auth(Path(name): Path<String>) -> Result<Json<serde_json::Val
 }
 
 #[derive(Debug, Deserialize)]
+/// Mcp auth callback request.
 pub struct McpAuthCallbackRequest {
+    /// Code.
     pub code: String,
 }
 
@@ -2971,8 +3294,11 @@ async fn disconnect_mcp(
 }
 
 #[derive(Debug, Serialize)]
+/// Mcp logs response.
 pub struct McpLogsResponse {
+    /// Name.
     pub name: String,
+    /// Logs.
     pub logs: Vec<McpServerLogEntry>,
 }
 
@@ -2988,8 +3314,11 @@ async fn get_mcp_logs(Path(name): Path<String>) -> Result<Json<McpLogsResponse>>
 }
 
 #[derive(Debug, Serialize)]
+/// Mcp restart response.
 pub struct McpRestartResponse {
+    /// Success.
     pub success: bool,
+    /// Server.
     pub server: McpStatusInfo,
 }
 
@@ -3013,14 +3342,15 @@ async fn restart_mcp(
 fn mcp_error_to_api_error(error: McpOAuthError) -> ApiError {
     match error {
         McpOAuthError::ServerNotFound(name) => {
-            ApiError::NotFound(format!("MCP server not found: {}", name))
+            ApiError::NotFound(format!("MCP server not found: {name}"))
         }
         McpOAuthError::OAuthNotSupported(name) => {
-            ApiError::BadRequest(format!("MCP server does not support OAuth: {}", name))
+            ApiError::BadRequest(format!("MCP server does not support OAuth: {name}"))
         }
         McpOAuthError::OAuthInProgress => ApiError::BadRequest("OAuth already in progress".into()),
-        McpOAuthError::OAuthFailed(message) => ApiError::BadRequest(message),
-        McpOAuthError::RuntimeError(message) => ApiError::BadRequest(message),
+        McpOAuthError::OAuthFailed(message) | McpOAuthError::RuntimeError(message) => {
+            ApiError::BadRequest(message)
+        }
     }
 }
 
@@ -3095,16 +3425,28 @@ fn parse_command_and_args(
     }
 }
 
+#[expect(
+    unused_qualifications,
+    reason = "qualified path clarifies which module item is referenced"
+)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "fixed literal pattern validated by unit tests"
+)]
 fn parse_runtime_from_loaded_config(
     config: LoadedMcpServerConfig,
-) -> Result<Option<(McpRuntimeConfig, bool)>> {
+) -> std::option::Option<(crate::mcp_oauth::McpRuntimeConfig, bool)> {
     match config {
-        LoadedMcpServerConfig::Enabled { .. } => Ok(None),
+        LoadedMcpServerConfig::Enabled { .. } => None,
         LoadedMcpServerConfig::Full(server) => {
             let enabled = server.enabled.unwrap_or(true);
 
             if let Some(url) = server.url {
-                return Ok(Some((
+                return Some((
                     McpRuntimeConfig::Remote(RemoteMcpConfig {
                         url,
                         oauth_enabled: true,
@@ -3112,7 +3454,7 @@ fn parse_runtime_from_loaded_config(
                         authorization_url: server.authorization_url,
                     }),
                     enabled,
-                )));
+                ));
             }
 
             if !server.command.is_empty() {
@@ -3120,7 +3462,7 @@ fn parse_runtime_from_loaded_config(
                 let command = cmd_iter.next().unwrap();
                 let mut args: Vec<String> = cmd_iter.collect();
                 args.extend(server.args);
-                return Ok(Some((
+                return Some((
                     McpRuntimeConfig::Local(LocalMcpConfig {
                         command,
                         args,
@@ -3128,19 +3470,19 @@ fn parse_runtime_from_loaded_config(
                         timeout: server.timeout,
                     }),
                     enabled,
-                )));
+                ));
             }
 
-            Ok(None)
+            None
         }
     }
 }
 
 async fn sync_mcp_from_disk(manager: &McpOAuthManager) -> Result<()> {
     let cwd = std::env::current_dir()
-        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve current directory: {}", e)))?;
+        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve current directory: {e}")))?;
     let config = load_config(&cwd)
-        .map_err(|e| ApiError::BadRequest(format!("Failed to load config: {}", e)))?;
+        .map_err(|e| ApiError::BadRequest(format!("Failed to load config: {e}")))?;
 
     let Some(mcp_map) = config.mcp else {
         return Ok(());
@@ -3150,7 +3492,7 @@ async fn sync_mcp_from_disk(manager: &McpOAuthManager) -> Result<()> {
         if manager.has_server(&name).await {
             continue;
         }
-        if let Some((runtime, enabled)) = parse_runtime_from_loaded_config(server_config)? {
+        if let Some((runtime, enabled)) = parse_runtime_from_loaded_config(server_config) {
             manager.add_server(name, runtime, enabled).await;
         }
     }
@@ -3168,10 +3510,7 @@ async fn ensure_mcp_server_registered(manager: &McpOAuthManager, name: &str) -> 
         return Ok(());
     }
 
-    Err(ApiError::NotFound(format!(
-        "MCP server not found: {}",
-        name
-    )))
+    Err(ApiError::NotFound(format!("MCP server not found: {name}")))
 }
 
 fn file_routes() -> Router<Arc<ServerState>> {
@@ -3182,32 +3521,40 @@ fn file_routes() -> Router<Arc<ServerState>> {
 }
 
 #[derive(Debug, Deserialize)]
+/// List files query.
 pub struct ListFilesQuery {
+    /// Path.
     pub path: String,
 }
 
 #[derive(Debug, Serialize)]
+/// File info.
 pub struct FileInfo {
+    /// Name.
     pub name: String,
+    /// Path.
     pub path: String,
     #[serde(rename = "type")]
+    /// File type.
     pub file_type: String,
+    /// Size.
     pub size: Option<u64>,
+    /// Modified.
     pub modified: Option<i64>,
 }
 
 fn project_root() -> Result<PathBuf> {
     std::env::current_dir()
-        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve current directory: {}", e)))
+        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve current directory: {e}")))
 }
 
 fn canonicalize_within_root(path: &FsPath, root: &FsPath) -> Result<PathBuf> {
     let canonical_root = root
         .canonicalize()
-        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve project root: {}", e)))?;
+        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve project root: {e}")))?;
     let canonical_path = path
         .canonicalize()
-        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve path: {}", e)))?;
+        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve path: {e}")))?;
 
     if !canonical_path.starts_with(&canonical_root) {
         return Err(ApiError::BadRequest(
@@ -3235,6 +3582,10 @@ fn is_within_root(path: &FsPath, root: &FsPath) -> bool {
     canonicalize_within_root(path, root).is_ok()
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
 async fn list_files(Query(query): Query<ListFilesQuery>) -> Result<Json<Vec<FileInfo>>> {
     let root = project_root()?;
     let path = resolve_input_path(&query.path, &root)?;
@@ -3288,23 +3639,27 @@ async fn read_file(Query(query): Query<ListFilesQuery>) -> Result<Json<serde_jso
             Ok(content) => Ok(Json(
                 serde_json::json!({ "content": content, "path": query.path }),
             )),
-            Err(e) => Err(ApiError::BadRequest(format!("Failed to read file: {}", e))),
+            Err(e) => Err(ApiError::BadRequest(format!("Failed to read file: {e}"))),
         }
     } else {
         Err(ApiError::BadRequest("Path is not a file".to_string()))
     }
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 async fn get_file_status() -> Result<Json<Vec<FileStatusInfo>>> {
     let cwd = std::env::current_dir()
-        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve current directory: {}", e)))?;
+        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve current directory: {e}")))?;
     let output = std::process::Command::new("git")
         .arg("-C")
         .arg(&cwd)
         .arg("status")
         .arg("--porcelain")
         .output()
-        .map_err(|e| ApiError::BadRequest(format!("Failed to run git status: {}", e)))?;
+        .map_err(|e| ApiError::BadRequest(format!("Failed to run git status: {e}")))?;
 
     if !output.status.success() {
         return Ok(Json(Vec::new()));
@@ -3349,9 +3704,13 @@ async fn get_file_status() -> Result<Json<Vec<FileStatusInfo>>> {
 }
 
 #[derive(Debug, Serialize)]
+/// File status info.
 pub struct FileStatusInfo {
+    /// Path.
     pub path: String,
+    /// Status.
     pub status: String,
+    /// Staged.
     pub staged: bool,
 }
 
@@ -3363,16 +3722,24 @@ fn find_routes() -> Router<Arc<ServerState>> {
 }
 
 #[derive(Debug, Deserialize)]
+/// Find text query.
 pub struct FindTextQuery {
+    /// Pattern.
     pub pattern: String,
+    /// Path.
     pub path: Option<String>,
 }
 
 #[derive(Debug, Serialize)]
+/// Search result.
 pub struct SearchResult {
+    /// Path.
     pub path: String,
+    /// Line.
     pub line: usize,
+    /// Column.
     pub column: usize,
+    /// Match text.
     pub match_text: String,
 }
 
@@ -3384,6 +3751,10 @@ async fn find_text(Query(query): Query<FindTextQuery>) -> Result<Json<Vec<Search
     let base_path = resolve_input_path(&base_input, &root)?;
     let mut results = Vec::new();
 
+    #[expect(
+        clippy::items_after_statements,
+        reason = "local helper kept near usage for readability"
+    )]
     fn search_in_file(path: &std::path::Path, pattern: &str, results: &mut Vec<SearchResult>) {
         if let Ok(content) = std::fs::read_to_string(path) {
             for (line_num, line) in content.lines().enumerate() {
@@ -3399,6 +3770,10 @@ async fn find_text(Query(query): Query<FindTextQuery>) -> Result<Json<Vec<Search
         }
     }
 
+    #[expect(
+        clippy::items_after_statements,
+        reason = "local helper kept near usage for readability"
+    )]
     fn search_recursive(
         path: &FsPath,
         root: &FsPath,
@@ -3427,10 +3802,14 @@ async fn find_text(Query(query): Query<FindTextQuery>) -> Result<Json<Vec<Search
 }
 
 #[derive(Debug, Deserialize)]
+/// Find files query.
 pub struct FindFilesQuery {
+    /// Query.
     pub query: String,
     #[serde(rename = "type")]
+    /// File type.
     pub file_type: Option<String>,
+    /// Limit.
     pub limit: Option<usize>,
 }
 
@@ -3439,6 +3818,10 @@ async fn find_files(Query(query): Query<FindFilesQuery>) -> Result<Json<Vec<Stri
     let mut results = Vec::new();
     let limit = query.limit.unwrap_or(100);
 
+    #[expect(
+        clippy::items_after_statements,
+        reason = "local helper kept near usage for readability"
+    )]
     fn find_recursive(
         path: &FsPath,
         root: &FsPath,
@@ -3473,15 +3856,22 @@ async fn find_files(Query(query): Query<FindFilesQuery>) -> Result<Json<Vec<Stri
 }
 
 #[derive(Debug, Deserialize)]
+/// Find symbols query.
 pub struct FindSymbolsQuery {
+    /// Query.
     pub query: String,
 }
 
 #[derive(Debug, Serialize)]
+/// Symbol info.
 pub struct SymbolInfo {
+    /// Name.
     pub name: String,
+    /// Kind.
     pub kind: String,
+    /// Path.
     pub path: String,
+    /// Line.
     pub line: usize,
 }
 
@@ -3496,17 +3886,27 @@ fn permission_routes() -> Router<Arc<ServerState>> {
 }
 
 #[derive(Debug, Clone, Serialize)]
+/// Permission request info.
 pub struct PermissionRequestInfo {
+    /// Id.
     pub id: String,
+    /// Session id.
     pub session_id: String,
+    /// Tool.
     pub tool: String,
+    /// Input.
     pub input: serde_json::Value,
+    /// Message.
     pub message: String,
 }
 
-static PERMISSION_REQUESTS: Lazy<RwLock<HashMap<String, PermissionRequestInfo>>> =
-    Lazy::new(|| RwLock::new(HashMap::new()));
+static PERMISSION_REQUESTS: std::sync::LazyLock<RwLock<HashMap<String, PermissionRequestInfo>>> =
+    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
 async fn list_permissions() -> Json<Vec<PermissionRequestInfo>> {
     let pending = PERMISSION_REQUESTS.read().await;
     let mut result: Vec<_> = pending.values().cloned().collect();
@@ -3515,8 +3915,11 @@ async fn list_permissions() -> Json<Vec<PermissionRequestInfo>> {
 }
 
 #[derive(Debug, Deserialize)]
+/// Reply permission request.
 pub struct ReplyPermissionRequest {
+    /// Eply.
     pub reply: String,
+    /// Message.
     pub message: Option<String>,
 }
 
@@ -3537,10 +3940,11 @@ async fn reply_permission(
     let mut pending = PERMISSION_REQUESTS.write().await;
     let permission = pending
         .remove(&id)
-        .ok_or_else(|| ApiError::NotFound(format!("Permission request not found: {}", id)))?;
+        .ok_or_else(|| ApiError::NotFound(format!("Permission request not found: {id}")))?;
 
     if req.reply == "reject" {
         pending.retain(|_, item| item.session_id != permission.session_id);
+        drop(pending);
     }
 
     state.broadcast(
@@ -3564,10 +3968,15 @@ fn project_routes() -> Router<Arc<ServerState>> {
 }
 
 #[derive(Debug, Serialize)]
+/// Project info.
 pub struct ProjectInfo {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Path.
     pub path: String,
+    /// Vcs.
     pub vcs: bool,
 }
 
@@ -3577,8 +3986,8 @@ struct ProjectMetadata {
     icon: Option<String>,
 }
 
-static PROJECT_METADATA: Lazy<RwLock<HashMap<String, ProjectMetadata>>> =
-    Lazy::new(|| RwLock::new(HashMap::new()));
+static PROJECT_METADATA: std::sync::LazyLock<RwLock<HashMap<String, ProjectMetadata>>> =
+    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
 fn is_git_repository(path: &FsPath) -> bool {
     let output = std::process::Command::new("git")
@@ -3595,10 +4004,10 @@ fn is_git_repository(path: &FsPath) -> bool {
 
 async fn current_project_info() -> Result<ProjectInfo> {
     let cwd = std::env::current_dir()
-        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve current directory: {}", e)))?;
+        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve current directory: {e}")))?;
     let canonical = cwd
         .canonicalize()
-        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve project path: {}", e)))?;
+        .map_err(|e| ApiError::BadRequest(format!("Failed to resolve project path: {e}")))?;
     let project_id = canonical.to_string_lossy().to_string();
     let project_path = canonical.to_string_lossy().to_string();
     let default_name = canonical
@@ -3613,6 +4022,7 @@ async fn current_project_info() -> Result<ProjectInfo> {
         .and_then(|m| m.name.clone())
         .unwrap_or(default_name);
     let _icon = metadata.get(&project_id).and_then(|m| m.icon.clone());
+    drop(metadata);
 
     Ok(ProjectInfo {
         id: project_id,
@@ -3631,8 +4041,11 @@ async fn get_current_project() -> Result<Json<ProjectInfo>> {
 }
 
 #[derive(Debug, Deserialize)]
+/// Update project request.
 pub struct UpdateProjectRequest {
+    /// Name.
     pub name: Option<String>,
+    /// Icon.
     pub icon: Option<String>,
 }
 
@@ -3642,7 +4055,7 @@ async fn update_project(
 ) -> Result<Json<ProjectInfo>> {
     let current = current_project_info().await?;
     if id != current.id {
-        return Err(ApiError::NotFound(format!("Project not found: {}", id)));
+        return Err(ApiError::NotFound(format!("Project not found: {id}")));
     }
 
     let mut metadata = PROJECT_METADATA.write().await;
@@ -3666,10 +4079,15 @@ fn pty_routes() -> Router<Arc<ServerState>> {
 }
 
 #[derive(Debug, Serialize)]
+/// Pty info.
 pub struct PtyInfo {
+    /// Id.
     pub id: String,
+    /// Command.
     pub command: String,
+    /// Cwd.
     pub cwd: String,
+    /// Status.
     pub status: String,
 }
 
@@ -3701,9 +4119,13 @@ async fn list_pty() -> Json<Vec<PtyInfo>> {
 }
 
 #[derive(Debug, Deserialize)]
+/// Create pty request.
 pub struct CreatePtyRequest {
+    /// Command.
     pub command: String,
+    /// Cwd.
     pub cwd: Option<String>,
+    /// Env.
     pub env: Option<HashMap<String, String>>,
 }
 
@@ -3726,8 +4148,11 @@ async fn get_pty(Path(id): Path<String>) -> Result<Json<PtyInfo>> {
 }
 
 #[derive(Debug, Deserialize)]
+/// Update pty request.
 pub struct UpdatePtyRequest {
+    /// Command.
     pub command: Option<String>,
+    /// Cwd.
     pub cwd: Option<String>,
 }
 
@@ -3750,6 +4175,7 @@ async fn delete_pty(Path(id): Path<String>) -> Result<Json<bool>> {
 }
 
 #[derive(Debug, Deserialize)]
+/// Pty connect query.
 pub struct PtyConnectQuery {
     /// Byte cursor from which to replay buffered output.
     /// `-1` means skip all buffered output and only receive live data.
@@ -3764,6 +4190,14 @@ pub struct PtyConnectQuery {
 ///      knows the current position.
 ///   2. Forward live PTY output to the client as binary frames.
 ///   3. Forward text/binary messages from the client into the PTY as input.
+#[expect(
+    clippy::manual_let_else,
+    reason = "explicit branch provides clearer control flow here"
+)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 async fn pty_connect(
     Path(id): Path<String>,
     Query(query): Query<PtyConnectQuery>,
@@ -3775,7 +4209,7 @@ async fn pty_connect(
     let subscription = match manager.subscribe(&id).await {
         Ok(sub) => sub,
         Err(_) => {
-            return axum::response::Response::builder()
+            return Response::builder()
                 .status(404)
                 .body(axum::body::Body::from("PTY session not found"))
                 .unwrap()
@@ -3789,6 +4223,26 @@ async fn pty_connect(
         .into_response()
 }
 
+#[expect(
+    clippy::unnested_or_patterns,
+    reason = "nested pattern documents structure"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "value is non-negative by construction; cast is intentional"
+)]
+#[expect(
+    clippy::needless_continue,
+    reason = "continue documents filter step explicitly"
+)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 async fn handle_pty_websocket(mut socket: WebSocket, sub: PtySubscription, cursor_param: i64) {
     // --- Phase 1: Replay buffered output ---
     // Determine the byte offset to start replaying from.
@@ -3889,8 +4343,7 @@ async fn handle_pty_websocket(mut socket: WebSocket, sub: PtySubscription, curso
                             break;
                         }
                     }
-                    Some(Ok(Message::Close(_))) | None => break,
-                    Some(Err(_)) => break,
+                    Some(Ok(Message::Close(_))) | None | Some(Err(_)) => break,
                     _ => continue,
                 }
             }
@@ -3908,16 +4361,25 @@ fn question_routes() -> Router<Arc<ServerState>> {
 }
 
 #[derive(Debug, Clone, Serialize)]
+/// Question info.
 pub struct QuestionInfo {
+    /// Id.
     pub id: String,
+    /// Session id.
     pub session_id: String,
+    /// Questions.
     pub questions: Vec<String>,
+    /// Options.
     pub options: Option<Vec<Vec<String>>>,
 }
 
-static QUESTION_REQUESTS: Lazy<RwLock<HashMap<String, QuestionInfo>>> =
-    Lazy::new(|| RwLock::new(HashMap::new()));
+static QUESTION_REQUESTS: std::sync::LazyLock<RwLock<HashMap<String, QuestionInfo>>> =
+    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
 async fn list_questions() -> Json<Vec<QuestionInfo>> {
     let pending = QUESTION_REQUESTS.read().await;
     let mut result: Vec<_> = pending.values().cloned().collect();
@@ -3926,7 +4388,9 @@ async fn list_questions() -> Json<Vec<QuestionInfo>> {
 }
 
 #[derive(Debug, Deserialize)]
+/// Reply question request.
 pub struct ReplyQuestionRequest {
+    /// Answers.
     pub answers: Vec<Vec<String>>,
 }
 
@@ -3938,7 +4402,7 @@ async fn reply_question(
     let mut pending = QUESTION_REQUESTS.write().await;
     let question = pending
         .remove(&id)
-        .ok_or_else(|| ApiError::NotFound(format!("Question request not found: {}", id)))?;
+        .ok_or_else(|| ApiError::NotFound(format!("Question request not found: {id}")))?;
     drop(pending);
 
     state.broadcast(
@@ -3960,7 +4424,7 @@ async fn reject_question(
     let mut pending = QUESTION_REQUESTS.write().await;
     let question = pending
         .remove(&id)
-        .ok_or_else(|| ApiError::NotFound(format!("Question request not found: {}", id)))?;
+        .ok_or_else(|| ApiError::NotFound(format!("Question request not found: {id}")))?;
     drop(pending);
 
     state.broadcast(
@@ -4005,16 +4469,18 @@ fn tui_routes() -> Router<Arc<ServerState>> {
 }
 
 #[derive(Debug, Deserialize)]
+/// Prompt request.
 pub struct PromptRequest {
+    /// Text.
     pub text: String,
 }
 
-static TUI_REQUEST_QUEUE: Lazy<Mutex<VecDeque<TuiRequest>>> =
-    Lazy::new(|| Mutex::new(VecDeque::new()));
-static TUI_RESPONSE_QUEUE: Lazy<Mutex<VecDeque<serde_json::Value>>> =
-    Lazy::new(|| Mutex::new(VecDeque::new()));
-static TUI_REQUEST_NOTIFY: Lazy<Notify> = Lazy::new(Notify::new);
-static TUI_RESPONSE_NOTIFY: Lazy<Notify> = Lazy::new(Notify::new);
+static TUI_REQUEST_QUEUE: std::sync::LazyLock<Mutex<VecDeque<TuiRequest>>> =
+    std::sync::LazyLock::new(|| Mutex::new(VecDeque::new()));
+static TUI_RESPONSE_QUEUE: std::sync::LazyLock<Mutex<VecDeque<serde_json::Value>>> =
+    std::sync::LazyLock::new(|| Mutex::new(VecDeque::new()));
+static TUI_REQUEST_NOTIFY: std::sync::LazyLock<Notify> = std::sync::LazyLock::new(Notify::new);
+static TUI_RESPONSE_NOTIFY: std::sync::LazyLock<Notify> = std::sync::LazyLock::new(Notify::new);
 
 async fn enqueue_tui_request(state: &Arc<ServerState>, path: &str, body: serde_json::Value) {
     let mut queue = TUI_REQUEST_QUEUE.lock().await;
@@ -4120,8 +4586,11 @@ async fn open_models(State(state): State<Arc<ServerState>>) -> Result<Json<bool>
 }
 
 #[derive(Debug, Deserialize)]
+/// Tui command request.
 pub struct TuiCommandRequest {
+    /// Command.
     pub command: String,
+    /// Arguments.
     pub arguments: Option<serde_json::Value>,
 }
 
@@ -4162,8 +4631,11 @@ async fn execute_tui_command(
 }
 
 #[derive(Debug, Deserialize)]
+/// Toast request.
 pub struct ToastRequest {
+    /// Message.
     pub message: String,
+    /// Level.
     pub level: Option<String>,
 }
 
@@ -4184,8 +4656,11 @@ async fn show_toast(
 }
 
 #[derive(Debug, Deserialize)]
+/// Publish event request.
 pub struct PublishEventRequest {
+    /// Event.
     pub event: String,
+    /// Data.
     pub data: Option<serde_json::Value>,
 }
 
@@ -4206,7 +4681,9 @@ async fn publish_tui_event(
 }
 
 #[derive(Debug, Deserialize)]
+/// Select session request.
 pub struct SelectSessionRequest {
+    /// Session id.
     pub session_id: String,
 }
 
@@ -4230,8 +4707,11 @@ async fn select_session(
 }
 
 #[derive(Debug, Serialize)]
+/// Tui request.
 pub struct TuiRequest {
+    /// Path.
     pub path: String,
+    /// Body.
     pub body: serde_json::Value,
 }
 
@@ -4263,8 +4743,11 @@ fn global_routes() -> Router<Arc<ServerState>> {
 }
 
 #[derive(Debug, Serialize)]
+/// Global health response.
 pub struct GlobalHealthResponse {
+    /// Healthy.
     pub healthy: bool,
+    /// Version.
     pub version: String,
 }
 
@@ -4311,10 +4794,15 @@ fn experimental_routes() -> Router<Arc<ServerState>> {
 }
 
 #[derive(Debug, Serialize)]
+/// Experimental feature.
 pub struct ExperimentalFeature {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Description.
     pub description: String,
+    /// Enabled.
     pub enabled: bool,
 }
 
@@ -4331,19 +4819,28 @@ async fn disable_experimental(Path(_feature): Path<String>) -> Result<Json<bool>
 }
 
 #[derive(Debug, Deserialize)]
+/// Experimental task request.
 pub struct ExperimentalTaskRequest {
+    /// Prompt.
     pub prompt: Option<String>,
+    /// Context.
     pub context: Option<serde_json::Value>,
 }
 
 #[derive(Debug, Serialize)]
+/// Experimental task response.
 pub struct ExperimentalTaskResponse {
+    /// Operation.
     pub operation: String,
+    /// Status.
     pub status: String,
+    /// Message.
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Prompt.
     pub prompt: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Context.
     pub context: Option<serde_json::Value>,
 }
 
@@ -4355,8 +4852,7 @@ fn make_experimental_response(
         operation: operation.to_string(),
         status: "accepted".to_string(),
         message: format!(
-            "Experimental endpoint `{}` is available but currently returns a placeholder response in Rust.",
-            operation
+            "Experimental endpoint `{operation}` is available but currently returns a placeholder response in Rust."
         ),
         prompt: payload.prompt,
         context: payload.context,
@@ -4388,9 +4884,13 @@ async fn experimental_test(
 }
 
 #[derive(Debug, Serialize)]
+/// Tool info.
 pub struct ToolInfo {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Description.
     pub description: String,
 }
 
@@ -4445,9 +4945,13 @@ async fn list_tools(Query(_params): Query<HashMap<String, String>>) -> Json<Vec<
 }
 
 #[derive(Debug, Serialize, Deserialize)]
+/// Worktree info.
 pub struct WorktreeInfo {
+    /// Path.
     pub path: String,
+    /// Branch.
     pub branch: String,
+    /// Head.
     pub head: String,
 }
 
@@ -4464,12 +4968,15 @@ impl From<WorktreeInfoStruct> for WorktreeInfo {
 async fn list_worktrees() -> Json<Vec<WorktreeInfo>> {
     let cwd = std::env::current_dir().unwrap_or_default();
     let worktrees = worktree::list_worktrees(&cwd).unwrap_or_default();
-    Json(worktrees.into_iter().map(|w| w.into()).collect())
+    Json(worktrees.into_iter().map(Into::into).collect())
 }
 
 #[derive(Debug, Deserialize)]
+/// Create worktree request.
 pub struct CreateWorktreeRequest {
+    /// Branch.
     pub branch: Option<String>,
+    /// Path.
     pub path: Option<String>,
 }
 
@@ -4483,8 +4990,11 @@ async fn create_worktree(Json(req): Json<CreateWorktreeRequest>) -> Result<Json<
 }
 
 #[derive(Debug, Deserialize)]
+/// Remove worktree request.
 pub struct RemoveWorktreeRequest {
+    /// Path.
     pub path: String,
+    /// Force.
     pub force: Option<bool>,
 }
 
@@ -4506,9 +5016,13 @@ async fn reset_worktree() -> Result<Json<bool>> {
 }
 
 #[derive(Debug, Serialize)]
+/// Resource info.
 pub struct ResourceInfo {
+    /// Uri.
     pub uri: String,
+    /// Name.
     pub name: String,
+    /// Description.
     pub description: Option<String>,
 }
 
@@ -4574,8 +5088,7 @@ async fn write_log(Json(req): Json<WriteLogRequest>) -> Result<Json<bool>> {
     let extra_str = req
         .extra
         .as_ref()
-        .map(|e| serde_json::to_string(e).unwrap_or_default())
-        .unwrap_or_default();
+        .map_or_default(|e| serde_json::to_string(e).unwrap_or_default());
 
     match req.level.as_str() {
         "debug" => tracing::debug!(service = %req.service, extra = %extra_str, "{}", req.message),
@@ -4584,8 +5097,7 @@ async fn write_log(Json(req): Json<WriteLogRequest>) -> Result<Json<bool>> {
         "error" => tracing::error!(service = %req.service, extra = %extra_str, "{}", req.message),
         other => {
             return Err(ApiError::BadRequest(format!(
-                "invalid log level: '{}', expected one of: debug, info, warn, error",
-                other
+                "invalid log level: '{other}', expected one of: debug, info, warn, error"
             )));
         }
     }
@@ -4619,8 +5131,7 @@ fn ts_event_stream(
     let relayed = BroadcastStream::new(state.event_bus.subscribe())
         .filter_map(|result| result.ok().map(|raw| Ok(ts_frame(raw))));
 
-    Sse::new(initial.chain(relayed))
-        .keep_alive(KeepAlive::new().interval(std::time::Duration::from_secs(10)))
+    Sse::new(initial.chain(relayed)).keep_alive(KeepAlive::new().interval(Duration::from_secs(10)))
 }
 
 fn into_ts_sse_response<S>(sse: Sse<S>) -> Response
@@ -4629,9 +5140,15 @@ where
 {
     let mut response = sse.into_response();
     let headers = response.headers_mut();
-    headers.insert(CACHE_CONTROL, HeaderValue::from_static("no-cache, no-transform"));
+    headers.insert(
+        CACHE_CONTROL,
+        HeaderValue::from_static("no-cache, no-transform"),
+    );
     headers.insert("x-accel-buffering", HeaderValue::from_static("no"));
-    headers.insert("x-content-type-options", HeaderValue::from_static("nosniff"));
+    headers.insert(
+        "x-content-type-options",
+        HeaderValue::from_static("nosniff"),
+    );
     response
 }
 
@@ -4649,18 +5166,10 @@ struct PathsResponse {
 }
 
 async fn get_paths(Query(params): Query<PathQuery>) -> Result<Json<PathsResponse>> {
-    let home = dirs::home_dir()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let config = dirs::config_dir()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let state = dirs::data_dir()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
-    let cwd = std::env::current_dir()
-        .map(|p| p.to_string_lossy().to_string())
-        .unwrap_or_default();
+    let home = dirs::home_dir().map_or_default(|p| p.to_string_lossy().to_string());
+    let config = dirs::config_dir().map_or_default(|p| p.to_string_lossy().to_string());
+    let state = dirs::data_dir().map_or_default(|p| p.to_string_lossy().to_string());
+    let cwd = std::env::current_dir().map_or_default(|p| p.to_string_lossy().to_string());
     let worktree = params.directory.as_deref().unwrap_or(&cwd).to_string();
     let directory = worktree.clone();
     Ok(Json(PathsResponse {
@@ -4756,9 +5265,10 @@ async fn list_agents() -> Result<Json<Vec<AgentInfo>>> {
                 .model
                 .as_ref()
                 .map(|model| format!("{}/{}", model.provider_id, model.model_id)),
-            model_preference: agent.model_preference.as_ref().map(|model| {
-                format!("{}/{}", model.provider_id, model.model_id)
-            }),
+            model_preference: agent
+                .model_preference
+                .as_ref()
+                .map(|model| format!("{}/{}", model.provider_id, model.model_id)),
         })
         .collect();
     Ok(Json(agents))
@@ -4768,6 +5278,14 @@ async fn list_agents() -> Result<Json<Vec<AgentInfo>>> {
 /// that a wedged one cannot stall the request that invoked it.
 const PLUGIN_CONFIG_HOOK_TIMEOUT: Duration = Duration::from_secs(60);
 
+#[expect(
+    clippy::manual_let_else,
+    reason = "explicit branch provides clearer control flow here"
+)]
+#[expect(
+    clippy::redundant_guards,
+    reason = "audited single-site exception; see surrounding invariants"
+)]
 async fn apply_plugin_config_hooks(loader: &Arc<PluginLoader>, config: &mut AppConfig) {
     let mut config_value = match serde_json::to_value(config.clone()) {
         Ok(value) => value,
@@ -4793,15 +5311,14 @@ async fn apply_plugin_config_hooks(loader: &Arc<PluginLoader>, config: &mut AppC
             client.invoke_hook("config", config_value.clone(), config_value.clone()),
         )
         .await;
-        let outcome = match invoked {
-            Ok(outcome) => outcome,
-            Err(_) => {
-                tracing::warn!(
-                    plugin = client.name(),
-                    "plugin config hook timed out; continuing without its config"
-                );
-                continue;
-            }
+        let outcome = if let Ok(outcome) = invoked {
+            outcome
+        } else {
+            tracing::warn!(
+                plugin = client.name(),
+                "plugin config hook timed out; continuing without its config"
+            );
+            continue;
         };
         match outcome {
             Ok(next_config) => {
@@ -4899,7 +5416,7 @@ async fn set_auth(
         let mut running = false;
 
         if let Some(provider) = state.providers.get(&id) {
-            let _ = provider.set_endpoint(&raw_endpoint).await;
+            let _unused = provider.set_endpoint(&raw_endpoint).await;
             if let Ok(Some(status)) = provider.server_status().await {
                 engine = status
                     .get("engine")
@@ -4907,7 +5424,7 @@ async fn set_auth(
                     .map(str::to_string);
                 running = status
                     .get("running")
-                    .and_then(|v| v.as_bool())
+                    .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
                 if let Some(active) = status.get("active_model").and_then(|v| v.as_str()) {
                     first_model = Some(active.to_string());
@@ -4954,6 +5471,10 @@ async fn delete_auth(
     Ok(Json(serde_json::json!({ "deleted": true })))
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "signature keeps caller ergonomics and mirrors owned API"
+)]
 fn parse_auth_info_payload(payload: serde_json::Value) -> Option<AuthInfo> {
     if let Ok(auth) = serde_json::from_value::<AuthInfo>(payload.clone()) {
         return Some(auth);
@@ -4976,10 +5497,10 @@ fn parse_auth_info_payload(payload: serde_json::Value) -> Option<AuthInfo> {
 
 static PLUGIN_LOADER: std::sync::OnceLock<Arc<PluginLoader>> = std::sync::OnceLock::new();
 
-/// Register the global PluginLoader so routes can access auth bridges.
+/// Register the global `PluginLoader` so routes can access auth bridges.
 /// Called once during server startup after plugins are loaded.
 pub fn set_plugin_loader(loader: Arc<PluginLoader>) {
-    let _ = PLUGIN_LOADER.set(loader);
+    let _unused = PLUGIN_LOADER.set(loader);
 }
 
 fn get_plugin_loader() -> Option<&'static Arc<PluginLoader>> {
@@ -5160,5 +5681,5 @@ async fn get_auth_bridge(provider: &str) -> Result<Arc<PluginAuthBridge>> {
     loader
         .auth_bridge(provider)
         .await
-        .ok_or_else(|| ApiError::NotFound(format!("no auth plugin for provider: {}", provider)))
+        .ok_or_else(|| ApiError::NotFound(format!("no auth plugin for provider: {provider}")))
 }

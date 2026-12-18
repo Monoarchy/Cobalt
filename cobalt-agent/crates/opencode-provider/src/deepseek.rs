@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 
 use crate::{
     ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, StreamEvent, StreamResult,
@@ -9,16 +8,16 @@ use crate::{
 const DEEPSEEK_API_URL: &str = "https://api.deepseek.com/chat/completions";
 
 #[derive(Debug)]
+/// Deep seek provider.
 pub struct DeepSeekProvider {
-    client: Client,
     api_key: String,
     models: Vec<ModelInfo>,
 }
 
 impl DeepSeekProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
             api_key: api_key.into(),
             models: vec![
                 ModelInfo {
@@ -50,10 +49,10 @@ impl DeepSeekProvider {
 
 #[async_trait]
 impl Provider for DeepSeekProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "deepseek"
     }
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "DeepSeek"
     }
     fn models(&self) -> Vec<ModelInfo> {
@@ -78,7 +77,7 @@ impl Provider for DeepSeekProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         response
@@ -106,7 +105,7 @@ impl Provider for DeepSeekProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let stream = response
@@ -115,8 +114,7 @@ impl Provider for DeepSeekProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if let Some(event) = crate::stream::parse_openai_sse(data) {
                                 return Ok(event);
                             }

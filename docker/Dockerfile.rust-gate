@@ -1,0 +1,35 @@
+FROM debian:bookworm-slim
+
+ENV DEBIAN_FRONTEND=noninteractive \
+    RUSTUP_HOME=/usr/local/rustup \
+    CARGO_HOME=/usr/local/cargo \
+    PATH=/usr/local/cargo/bin:/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+
+RUN apt-get update && apt-get install -y --no-install-recommends \
+    ca-certificates \
+    curl \
+    gcc \
+    g++ \
+    libc6-dev \
+    pkg-config \
+    git \
+    time \
+    valgrind \
+    && rm -rf /var/lib/apt/lists/*
+
+# Install stable + nightly (nightly is required for -Zsanitizer=address / LSan)
+RUN curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal \
+    && rustup component add rustfmt clippy \
+    && rustup toolchain install nightly --profile minimal \
+    && rustup component add --toolchain nightly rust-src
+
+# Install gate tools
+RUN cargo install --locked cargo-deny cargo-audit cargo-nextest \
+    && rm -rf /usr/local/cargo/registry /usr/local/cargo/git
+
+ARG UID=1000
+ARG GID=1000
+RUN groupadd -g "${GID}" builder && useradd -m -u "${UID}" -g "${GID}" builder
+
+WORKDIR /workspace
+USER builder

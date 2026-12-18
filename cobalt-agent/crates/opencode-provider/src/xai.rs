@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 
 use crate::{
     ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, StreamEvent, StreamResult,
@@ -9,23 +8,23 @@ use crate::{
 const XAI_API_URL: &str = "https://api.x.ai/v1/chat/completions";
 
 #[derive(Debug)]
+/// Xai provider.
 pub struct XaiProvider {
-    client: Client,
     api_key: String,
     models: Vec<ModelInfo>,
 }
 
 impl XaiProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
             api_key: api_key.into(),
             models: vec![
                 ModelInfo {
                     id: "grok-2-latest".to_string(),
                     name: "Grok 2".to_string(),
                     provider: "xai".to_string(),
-                    context_window: 131072,
+                    context_window: 131_072,
                     max_output_tokens: 8192,
                     supports_vision: true,
                     supports_tools: true,
@@ -36,7 +35,7 @@ impl XaiProvider {
                     id: "grok-2-1212".to_string(),
                     name: "Grok 2 (1212)".to_string(),
                     provider: "xai".to_string(),
-                    context_window: 131072,
+                    context_window: 131_072,
                     max_output_tokens: 8192,
                     supports_vision: true,
                     supports_tools: true,
@@ -47,7 +46,7 @@ impl XaiProvider {
                     id: "grok-beta".to_string(),
                     name: "Grok Beta".to_string(),
                     provider: "xai".to_string(),
-                    context_window: 131072,
+                    context_window: 131_072,
                     max_output_tokens: 8192,
                     supports_vision: true,
                     supports_tools: true,
@@ -72,10 +71,10 @@ impl XaiProvider {
 
 #[async_trait]
 impl Provider for XaiProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "xai"
     }
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "X.AI (Grok)"
     }
     fn models(&self) -> Vec<ModelInfo> {
@@ -100,7 +99,7 @@ impl Provider for XaiProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         response
@@ -128,7 +127,7 @@ impl Provider for XaiProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let stream = response
@@ -137,8 +136,7 @@ impl Provider for XaiProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if let Some(event) = crate::stream::parse_openai_sse(data) {
                                 return Ok(event);
                             }

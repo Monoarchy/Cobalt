@@ -6,7 +6,7 @@ use std::time::{SystemTime, UNIX_EPOCH};
 use crate::config::{state_dir, KvCacheType};
 
 #[derive(Debug, Clone)]
-pub struct ModelMemoryProfile {
+pub(crate) struct ModelMemoryProfile {
     pub model_id: String,
     /// Fixed VRAM footprint (model weights + recurrent/SWA states + CUDA context) at ctx=0.
     pub base_vram_mib: f64,
@@ -14,14 +14,22 @@ pub struct ModelMemoryProfile {
     pub kv_mib_per_1k: f64,
     /// Exact compute/graph buffer VRAM scaling per 1,024 tokens (MiB / 1K tokens).
     pub compute_mib_per_1k: f64,
-    /// Base host RAM footprint (e.g. CUDA_Host resident buffers).
+    /// Base host RAM footprint (e.g. `CUDA_Host` resident buffers).
+    #[expect(
+        dead_code,
+        reason = "retained for diagnostic Debug output and DB schema parity"
+    )]
     pub host_ram_base_mib: f64,
     /// Source label: "measured" (recorded on this machine) or "estimated".
+    #[expect(
+        dead_code,
+        reason = "retained for diagnostic Debug output and DB schema parity"
+    )]
     pub source: String,
 }
 
 #[derive(Debug, Clone)]
-pub struct MemorySample {
+pub(crate) struct MemorySample {
     pub model_id: String,
     pub ctx_size: u32,
     pub model_vram_mib: f64,
@@ -31,15 +39,27 @@ pub struct MemorySample {
     pub host_ram_mib: f64,
 }
 
-pub fn db_path() -> PathBuf {
+pub(crate) fn db_path() -> PathBuf {
     state_dir().join("memory_profiles.db")
 }
 
 fn now_unix() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0)
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX))
+}
+
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "MiB estimates are checked finite and non-negative before converting to u64"
+)]
+const fn f64_mib_to_u64(val: f64) -> u64 {
+    if val.is_finite() && val > 0.0 {
+        val as u64
+    } else {
+        0
+    }
 }
 
 fn open_db() -> Result<Connection> {
@@ -129,12 +149,12 @@ fn seed_measured_defaults(conn: &Connection) -> Result<()> {
 }
 
 /// Ensure the SQLite database exists and is seeded.
-pub fn init_db() {
-    let _ = open_db();
+pub(crate) fn init_db() {
+    let _unused = open_db();
 }
 
 /// Look up a learned/measured memory profile for `model_id`.
-pub fn get_profile(model_id: &str) -> Option<ModelMemoryProfile> {
+pub(crate) fn get_profile(model_id: &str) -> Option<ModelMemoryProfile> {
     let conn = open_db().ok()?;
     let mut stmt = conn
         .prepare(
@@ -181,7 +201,7 @@ pub fn get_profile(model_id: &str) -> Option<ModelMemoryProfile> {
 
 /// Record a live memory sample measured from `pxa-server` / `llama-server` startup logs
 /// + `nvidia-smi`, then recompute the model's exact linear memory profile in SQLite.
-pub fn record_sample(sample: &MemorySample) -> Result<()> {
+pub(crate) fn record_sample(sample: &MemorySample) -> Result<()> {
     if sample.ctx_size == 0 || sample.total_vram_mib <= 0.0 {
         return Ok(());
     }
@@ -200,7 +220,7 @@ pub fn record_sample(sample: &MemorySample) -> Result<()> {
            recorded_at = excluded.recorded_at",
         params![
             sample.model_id,
-            sample.ctx_size as i64,
+            i64::from(sample.ctx_size),
             sample.model_vram_mib,
             sample.kv_vram_mib,
             sample.compute_vram_mib,
@@ -220,7 +240,7 @@ pub fn record_sample(sample: &MemorySample) -> Result<()> {
     let rows: Vec<(f64, f64, f64, f64, f64, f64)> = stmt
         .query_map(params![sample.model_id], |r| {
             Ok((
-                r.get::<_, i64>(0)? as f64,
+                f64::from(u32::try_from(r.get::<_, i64>(0)?).unwrap_or(0)),
                 r.get::<_, f64>(1)?,
                 r.get::<_, f64>(2)?,
                 r.get::<_, f64>(3)?,
@@ -235,33 +255,32 @@ pub fn record_sample(sample: &MemorySample) -> Result<()> {
         return Ok(());
     }
 
-    let (base_vram_mib, kv_mib_per_1k, compute_mib_per_1k, host_ram_base_mib) = if rows.len() >= 2 {
-        // Use lowest and highest ctx_size samples for an exact empirical slope.
-        let low = rows.first().unwrap();
-        let high = rows.last().unwrap();
-        let delta_k = (high.0 - low.0) / 1024.0;
-        if delta_k >= 1.0 {
-            let kv_slope = ((high.2 - low.2) / delta_k).max(0.5);
-            let comp_slope = ((high.3 - low.3) / delta_k).max(0.0);
-            let high_k = high.0 / 1024.0;
-            let base = (high.4 - high_k * (kv_slope + comp_slope)).max(high.1);
-            (base, kv_slope, comp_slope, high.5)
+    let (base_vram_mib, kv_mib_per_1k, compute_mib_per_1k, host_ram_base_mib) =
+        if let [low, .., high] = rows.as_slice() {
+            // Use lowest and highest ctx_size samples for an exact empirical slope.
+            let delta_k = (high.0 - low.0) / 1024.0;
+            if delta_k >= 1.0 {
+                let kv_slope = ((high.2 - low.2) / delta_k).max(0.5);
+                let comp_slope = ((high.3 - low.3) / delta_k).max(0.0);
+                let high_k = high.0 / 1024.0;
+                let base = f64::mul_add(high_k, -(kv_slope + comp_slope), high.4).max(high.1);
+                (base, kv_slope, comp_slope, high.5)
+            } else {
+                let s = high;
+                let k = (s.0 / 1024.0).max(1.0);
+                let kv_slope = (s.2 / k).max(0.5);
+                let comp_slope = ((s.3 * 0.25) / k).max(0.0);
+                let base = f64::mul_add(k, -(kv_slope + comp_slope), s.4).max(s.1);
+                (base, kv_slope, comp_slope, s.5)
+            }
         } else {
-            let s = high;
+            let s = rows[0];
             let k = (s.0 / 1024.0).max(1.0);
             let kv_slope = (s.2 / k).max(0.5);
             let comp_slope = ((s.3 * 0.25) / k).max(0.0);
-            let base = (s.4 - k * (kv_slope + comp_slope)).max(s.1);
+            let base = k.mul_add(-(kv_slope + comp_slope), s.4).max(s.1);
             (base, kv_slope, comp_slope, s.5)
-        }
-    } else {
-        let s = rows[0];
-        let k = (s.0 / 1024.0).max(1.0);
-        let kv_slope = (s.2 / k).max(0.5);
-        let comp_slope = ((s.3 * 0.25) / k).max(0.0);
-        let base = (s.4 - k * (kv_slope + comp_slope)).max(s.1);
-        (base, kv_slope, comp_slope, s.5)
-    };
+        };
 
     conn.execute(
         "INSERT INTO model_memory_profiles
@@ -288,28 +307,27 @@ pub fn record_sample(sample: &MemorySample) -> Result<()> {
 }
 
 /// Parse a `... = <number> MiB` value from a llama.cpp / PXA log line.
-pub fn parse_mib_from_line(line: &str) -> Option<f64> {
+pub(crate) fn parse_mib_from_line(line: &str) -> Option<f64> {
     let (_, rhs) = line.split_once('=')?;
     let mib_part = rhs.split("MiB").next()?.trim();
     mib_part.parse::<f64>().ok()
 }
 
-pub const CTX_STOPS: &[u32] = &[
-    2048, 4096, 8192, 16384, 24576, 32768, 49152, 65536, 98304, 131072, 196608, 262144, 524288,
-    1048576,
+pub(crate) const CTX_STOPS: &[u32] = &[
+    2048, 4096, 8192, 16384, 24576, 32768, 49152, 65536, 98304, 131_072, 196_608, 262_144, 524_288,
+    1_048_576,
 ];
 
-pub fn ctx_stop_index(ctx_size: u32) -> usize {
+pub(crate) fn ctx_stop_index(ctx_size: u32) -> usize {
     CTX_STOPS
         .iter()
         .enumerate()
-        .min_by_key(|(_, &v)| (v as i64 - ctx_size as i64).abs())
-        .map(|(i, _)| i)
-        .unwrap_or(2)
+        .min_by_key(|(_, &v)| (i64::from(v) - i64::from(ctx_size)).abs())
+        .map_or(2, |(i, _)| i)
 }
 
 #[derive(Debug, Clone)]
-pub struct ContextMemEstimate {
+pub(crate) struct ContextMemEstimate {
     pub kv_mib: u64,
     pub model_vram_mib: u64,
     pub total_vram_mib: u64,
@@ -321,7 +339,7 @@ pub struct ContextMemEstimate {
     pub is_measured: bool,
 }
 
-pub fn estimate_context_memory(
+pub(crate) fn estimate_context_memory(
     ctx_size: u32,
     model_id: Option<&str>,
     model_size_bytes: Option<u64>,
@@ -331,7 +349,49 @@ pub fn estimate_context_memory(
     estimate_context_memory_with_kv(ctx_size, model_id, model_size_bytes, default_kv, metrics)
 }
 
-pub fn estimate_context_memory_with_kv(
+fn estimate_measured_context_memory(
+    ctx_size: u32,
+    profile: &ModelMemoryProfile,
+    kv_cache_type: KvCacheType,
+    total_vram_mib: u64,
+    gpu_count: u64,
+    system_ram_total_mib: u64,
+) -> ContextMemEstimate {
+    let usable_vram_mib = total_vram_mib.saturating_sub(gpu_count.saturating_mul(512));
+    let k = f64::from(ctx_size) / 1024.0;
+    let baseline_kv = KvCacheType::default_for_model(&profile.model_id);
+    let kv_scale = kv_cache_type.bytes_ratio() / baseline_kv.bytes_ratio();
+    let scaled_kv_per_1k = profile.kv_mib_per_1k * kv_scale;
+    let kv_mib = f64_mib_to_u64((k * (scaled_kv_per_1k + profile.compute_mib_per_1k)).round());
+    let model_vram_mib = f64_mib_to_u64(profile.base_vram_mib.round());
+    let needed_total_mib = model_vram_mib.saturating_add(kv_mib);
+    let ram_offload_enabled = total_vram_mib == 0 || needed_total_mib > usable_vram_mib;
+    let ram_offload_mib = if ram_offload_enabled {
+        let spill = needed_total_mib.saturating_sub(usable_vram_mib);
+        spill.max(f64_mib_to_u64((k * scaled_kv_per_1k).round()))
+    } else {
+        0
+    };
+    let vram_total_est_mib = if ram_offload_enabled {
+        model_vram_mib.min(usable_vram_mib)
+    } else {
+        needed_total_mib
+    };
+
+    ContextMemEstimate {
+        kv_mib,
+        model_vram_mib,
+        total_vram_mib,
+        usable_vram_mib,
+        vram_total_est_mib,
+        ram_offload_enabled,
+        ram_offload_mib,
+        system_ram_total_mib,
+        is_measured: true,
+    }
+}
+
+pub(crate) fn estimate_context_memory_with_kv(
     ctx_size: u32,
     model_id: Option<&str>,
     model_size_bytes: Option<u64>,
@@ -342,46 +402,20 @@ pub fn estimate_context_memory_with_kv(
     let gpu_count = metrics.gpus.len() as u64;
 
     if let Some(profile) = model_id.and_then(get_profile) {
-        let usable_vram_mib = total_vram_mib.saturating_sub(gpu_count.saturating_mul(512));
-        let k = (ctx_size as f64) / 1024.0;
-        let baseline_kv = KvCacheType::default_for_model(&profile.model_id);
-        let kv_scale = kv_cache_type.bytes_ratio() / baseline_kv.bytes_ratio();
-        let scaled_kv_per_1k = profile.kv_mib_per_1k * kv_scale;
-        let kv_mib = (k * (scaled_kv_per_1k + profile.compute_mib_per_1k)).round() as u64;
-        let model_vram_mib = profile.base_vram_mib.round() as u64;
-        let needed_total_mib = model_vram_mib.saturating_add(kv_mib);
-        let ram_offload_enabled = total_vram_mib == 0 || needed_total_mib > usable_vram_mib;
-        let ram_offload_mib = if ram_offload_enabled {
-            let spill = needed_total_mib.saturating_sub(usable_vram_mib);
-            spill.max((k * scaled_kv_per_1k).round() as u64)
-        } else {
-            0
-        };
-        let vram_total_est_mib = if ram_offload_enabled {
-            model_vram_mib.min(usable_vram_mib)
-        } else {
-            needed_total_mib
-        };
-
-        return ContextMemEstimate {
-            kv_mib,
-            model_vram_mib,
+        return estimate_measured_context_memory(
+            ctx_size,
+            &profile,
+            kv_cache_type,
             total_vram_mib,
-            usable_vram_mib,
-            vram_total_est_mib,
-            ram_offload_enabled,
-            ram_offload_mib,
-            system_ram_total_mib: metrics.ram_total_mib,
-            is_measured: true,
-        };
+            gpu_count,
+            metrics.ram_total_mib,
+        );
     }
 
     let overhead_mib = gpu_count.saturating_mul(1024);
     let usable_vram_mib = total_vram_mib.saturating_sub(overhead_mib);
 
-    let model_total_mib = model_size_bytes
-        .map(|b| b / (1024 * 1024))
-        .unwrap_or(18_000);
+    let model_total_mib = model_size_bytes.map_or(18_000, |b| b / (1024 * 1024));
     let mid = model_id.unwrap_or("");
     let is_qwen4 = crate::config::is_qwen4_model(mid);
     let is_lfm3 = crate::config::is_lfm3_model(mid);
@@ -396,7 +430,9 @@ pub fn estimate_context_memory_with_kv(
         } else {
             10_987
         };
-        model_total_mib.saturating_sub(est_ngram_mib).max(model_total_mib / 2)
+        model_total_mib
+            .saturating_sub(est_ngram_mib)
+            .max(model_total_mib / 2)
     } else if model_total_mib > 24_000 {
         (model_total_mib * 70) / 100
     } else {
@@ -418,10 +454,10 @@ pub fn estimate_context_memory_with_kv(
     } else {
         (128.0, 6.0)
     };
-    let k = (ctx_size as f64) / 1024.0;
-    let kv_only_mib = (k * kv_fp16_per_1k * kv_cache_type.bytes_ratio()).ceil() as u64;
-    let kv_mib = (k * (kv_fp16_per_1k * kv_cache_type.bytes_ratio() + comp_per_1k)).ceil() as u64;
-    let _ = kv_only_mib;
+    let k = f64::from(ctx_size) / 1024.0;
+    let kv_mib = f64_mib_to_u64(
+        (k * f64::mul_add(kv_fp16_per_1k, kv_cache_type.bytes_ratio(), comp_per_1k)).ceil(),
+    );
 
     let needed_total_mib = model_vram_mib.saturating_add(kv_mib);
     let ram_offload_enabled = total_vram_mib == 0 || needed_total_mib > usable_vram_mib;
@@ -453,7 +489,7 @@ pub fn estimate_context_memory_with_kv(
 /// Given a target VRAM + RAM budget chosen for a previous model, pick the largest `CTX_STOPS`
 /// context size for `model_id` that stays within that same VRAM + RAM budget, along with whether
 /// RAM offloading should be enabled.
-pub fn recalibrate_ctx_for_budget(
+pub(crate) fn recalibrate_ctx_for_budget(
     model_id: &str,
     model_size_bytes: Option<u64>,
     target_vram_mib: u64,
@@ -466,13 +502,11 @@ pub fn recalibrate_ctx_for_budget(
     for &stop in CTX_STOPS {
         let est = estimate_context_memory(stop, Some(model_id), model_size_bytes, metrics);
         let used_total = est.vram_total_est_mib.saturating_add(est.ram_offload_mib);
-        let within_vram = est.vram_total_est_mib <= target_vram_mib.max(est.model_vram_mib);
-        let within_ram = est.ram_offload_mib <= target_ram_offload_mib;
-        let within_total = used_total <= total_budget_mib;
+        let fits_vram = est.vram_total_est_mib <= target_vram_mib.max(est.model_vram_mib);
+        let fits_host_ram = est.ram_offload_mib <= target_ram_offload_mib;
+        let fits_total = used_total <= total_budget_mib;
 
-        if within_total && within_vram && within_ram {
-            best = (stop, est.ram_offload_enabled);
-        } else if stop == CTX_STOPS[0] {
+        if (fits_total && fits_vram && fits_host_ram) || stop == CTX_STOPS[0] {
             best = (stop, est.ram_offload_enabled);
         } else {
             break;

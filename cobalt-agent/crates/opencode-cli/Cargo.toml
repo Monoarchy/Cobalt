@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+publish = false
 [[bin]]
 name = "opencode"
 path = "src/main.rs"
@@ -49,3 +50,6 @@ which = { workspace = true }
 [dev-dependencies]
 async-trait = { workspace = true }
 tempfile = "3"
+
+[lints]
+workspace = true

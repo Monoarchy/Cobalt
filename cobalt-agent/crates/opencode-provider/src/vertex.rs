@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,21 +10,27 @@ use crate::{
 const VERTEX_API_BASE: &str = "https://aiplatform.googleapis.com/v1";
 
 #[derive(Debug, Clone)]
+/// Vertex config.
 pub struct VertexConfig {
+    /// Access token.
     pub access_token: String,
+    /// Project id.
     pub project_id: String,
+    /// Location.
     pub location: String,
+    /// Base url.
     pub base_url: Option<String>,
 }
 
 #[derive(Debug)]
+/// Google vertex provider.
 pub struct GoogleVertexProvider {
-    client: Client,
     config: VertexConfig,
     models: Vec<ModelInfo>,
 }
 
 impl GoogleVertexProvider {
+    /// New.
     pub fn new(
         access_token: impl Into<String>,
         project_id: impl Into<String>,
@@ -39,6 +44,8 @@ impl GoogleVertexProvider {
         })
     }
 
+    #[must_use]
+    /// With config.
     pub fn with_config(config: VertexConfig) -> Self {
         let models = vec![
             ModelInfo {
@@ -98,11 +105,7 @@ impl GoogleVertexProvider {
             },
         ];
 
-        Self {
-            client: Client::new(),
-            config,
-            models,
-        }
+        Self { config, models }
     }
 
     fn build_url(&self, model: &str, method: &str) -> String {
@@ -113,7 +116,7 @@ impl GoogleVertexProvider {
         )
     }
 
-    fn convert_request(&self, request: ChatRequest) -> VertexRequest {
+    fn convert_request(request: ChatRequest) -> VertexRequest {
         let mut contents = Vec::new();
         let mut system_instruction = None;
 
@@ -128,14 +131,14 @@ impl GoogleVertexProvider {
                     }
                 }
                 Role::User => {
-                    let parts = self.content_to_parts(&msg.content);
+                    let parts = Self::content_to_parts(&msg.content);
                     contents.push(VertexContent {
                         parts,
                         role: "user".to_string(),
                     });
                 }
                 Role::Assistant => {
-                    let parts = self.content_to_parts(&msg.content);
+                    let parts = Self::content_to_parts(&msg.content);
                     contents.push(VertexContent {
                         parts,
                         role: "model".to_string(),
@@ -177,22 +180,20 @@ impl GoogleVertexProvider {
         }
     }
 
-    fn content_to_parts(&self, content: &Content) -> Vec<VertexPart> {
+    fn content_to_parts(content: &Content) -> Vec<VertexPart> {
         match content {
             Content::Text(text) => vec![VertexPart::text(text)],
             Content::Parts(parts) => parts
                 .iter()
                 .filter_map(|p| {
-                    if let Some(text) = &p.text {
-                        Some(VertexPart::text(text))
-                    } else if let Some(tool_use) = &p.tool_use {
-                        Some(VertexPart::function_call(
-                            &tool_use.name,
-                            tool_use.input.clone(),
-                        ))
-                    } else {
-                        None
-                    }
+                    p.text.as_ref().map_or_else(
+                        || {
+                            p.tool_use.as_ref().map(|tool_use| {
+                                VertexPart::function_call(&tool_use.name, tool_use.input.clone())
+                            })
+                        },
+                        |text| Some(VertexPart::text(text)),
+                    )
                 })
                 .collect(),
         }
@@ -201,11 +202,11 @@ impl GoogleVertexProvider {
 
 #[async_trait]
 impl Provider for GoogleVertexProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "google-vertex"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Google Vertex AI"
     }
 
@@ -221,7 +222,7 @@ impl Provider for GoogleVertexProvider {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
         let url = self.build_url(&request.model, "generateContent");
-        let vertex_request = self.convert_request(request);
+        let vertex_request = Self::convert_request(request);
 
         let response = client
             .post(&url)
@@ -239,7 +240,7 @@ impl Provider for GoogleVertexProvider {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             return Err(ProviderError::api_error_with_status(
-                format!("{}: {}", status, body),
+                format!("{status}: {body}"),
                 status.as_u16(),
             ));
         }
@@ -256,7 +257,7 @@ impl Provider for GoogleVertexProvider {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
         let url = self.build_url(&request.model, "streamGenerateContent");
-        let vertex_request = self.convert_request(request);
+        let vertex_request = Self::convert_request(request);
 
         let response = client
             .post(&url)
@@ -275,7 +276,7 @@ impl Provider for GoogleVertexProvider {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             return Err(ProviderError::api_error_with_status(
-                format!("{}: {}", status, body),
+                format!("{status}: {body}"),
                 status.as_u16(),
             ));
         }
@@ -285,8 +286,7 @@ impl Provider for GoogleVertexProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if let Some(event) = parse_vertex_sse(data) {
                                 return Ok(event);
                             }
@@ -417,6 +417,10 @@ struct VertexCandidate {
 }
 
 #[derive(Debug, Deserialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names mirror the Vertex API wire format"
+)]
 struct VertexUsage {
     prompt_token_count: u64,
     candidates_token_count: u64,
@@ -424,10 +428,37 @@ struct VertexUsage {
 }
 
 #[derive(Debug, Deserialize)]
-#[allow(dead_code)]
+#[expect(
+    dead_code,
+    reason = "deserialized for parity with the Vertex API payload; not surfaced yet"
+)]
 struct VertexSafetyRating {
     category: String,
     probability: String,
+}
+
+fn vertex_part_to_content(part: &VertexPart) -> Content {
+    if let Some(text) = &part.text {
+        return Content::Text(text.clone());
+    }
+    let Some(fc) = &part.function_call else {
+        return Content::Text(String::new());
+    };
+    Content::Parts(vec![crate::ContentPart {
+        content_type: "tool_use".to_string(),
+        text: None,
+        image_url: None,
+        tool_use: Some(crate::ToolUse {
+            id: uuid::Uuid::new_v4().to_string(),
+            name: fc.name.clone(),
+            input: fc.args.clone(),
+        }),
+        tool_result: None,
+        cache_control: None,
+        filename: None,
+        media_type: None,
+        provider_options: None,
+    }])
 }
 
 fn convert_vertex_response(response: VertexResponse) -> ChatResponse {
@@ -435,30 +466,7 @@ fn convert_vertex_response(response: VertexResponse) -> ChatResponse {
 
     let content = candidate
         .and_then(|c| c.content.parts.first())
-        .map(|p| {
-            if let Some(text) = &p.text {
-                Content::Text(text.clone())
-            } else if let Some(fc) = &p.function_call {
-                Content::Parts(vec![crate::ContentPart {
-                    content_type: "tool_use".to_string(),
-                    text: None,
-                    image_url: None,
-                    tool_use: Some(crate::ToolUse {
-                        id: uuid::Uuid::new_v4().to_string(),
-                        name: fc.name.clone(),
-                        input: fc.args.clone(),
-                    }),
-                    tool_result: None,
-                    cache_control: None,
-                    filename: None,
-                    media_type: None,
-                    provider_options: None,
-                }])
-            } else {
-                Content::Text(String::new())
-            }
-        })
-        .unwrap_or(Content::Text(String::new()));
+        .map_or_else(|| Content::Text(String::new()), vertex_part_to_content);
 
     let usage = response.usage_metadata.map(|u| Usage {
         prompt_tokens: u.prompt_token_count,

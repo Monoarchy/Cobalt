@@ -3,10 +3,14 @@ use serde::{Deserialize, Serialize};
 
 use crate::{Metadata, PermissionRequest, Tool, ToolContext, ToolError, ToolResult};
 
+/// Task tool.
+#[derive(Debug)]
 pub struct TaskTool;
 
 impl TaskTool {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self
     }
 }
@@ -29,11 +33,11 @@ struct TaskInput {
 
 #[async_trait]
 impl Tool for TaskTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "task"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Launch a specialized subagent to handle a complex task. Use this to delegate tasks that require specialized expertise or multi-step reasoning."
     }
 
@@ -82,7 +86,7 @@ impl Tool for TaskTool {
         let bypass_check = ctx
             .extra
             .get("bypassAgentCheck")
-            .and_then(|v| v.as_bool())
+            .and_then(serde_json::Value::as_bool)
             .unwrap_or(false);
 
         if !bypass_check {
@@ -127,9 +131,7 @@ impl Tool for TaskTool {
         let model = parse_model_ref(preferred_model.as_deref());
 
         let output = format!(
-            "task_id: {} (for resuming to continue this task if needed)\n\n<task_result>\n{}\n</task_result>",
-            session_id,
-            result_text
+            "task_id: {session_id} (for resuming to continue this task if needed)\n\n<task_result>\n{result_text}\n</task_result>"
         );
 
         let mut metadata = Metadata::new();
@@ -213,7 +215,7 @@ fn get_disabled_tools(
 ) -> Vec<String> {
     let mut disabled = vec!["todowrite".to_string(), "todoread".to_string()];
 
-    let has_task_permission = agent.map(|a| a.can_use_task).unwrap_or(false);
+    let has_task_permission = agent.is_some_and(|a| a.can_use_task);
     if !has_task_permission {
         disabled.push("task".to_string());
     }
@@ -365,7 +367,7 @@ mod tests {
 
         let result = TaskTool::new().execute(args, ctx).await.unwrap();
 
-        assert_eq!(*created.lock().await, false);
+        assert!(!(*created.lock().await));
         let prompted = prompted.lock().await.clone();
         assert_eq!(prompted.len(), 1);
         assert_eq!(prompted[0].0, "task_existing_42");

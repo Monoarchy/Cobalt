@@ -4,21 +4,30 @@ use std::process::Command;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, thiserror::Error)]
+/// Worktree error.
 pub enum WorktreeError {
     #[error("Not a git repository")]
+    /// Not git repo variant.
     NotGitRepo,
     #[error("Git command failed: {0}")]
+    /// Git error variant.
     GitError(String),
     #[error("Worktree not found: {0}")]
+    /// Not found variant.
     NotFound(String),
     #[error("IO error: {0}")]
+    /// Io error variant.
     IoError(#[from] std::io::Error),
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Worktree info.
 pub struct WorktreeInfo {
+    /// Path.
     pub path: String,
+    /// Branch.
     pub branch: String,
+    /// Head.
     pub head: String,
 }
 
@@ -41,6 +50,19 @@ fn is_git_repo(path: &Path) -> bool {
     path.join(".git").exists() || run_git(&["rev-parse", "--git-dir"], path).is_ok()
 }
 
+/// List worktrees.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
+#[expect(
+    clippy::manual_strip,
+    reason = "explicit prefix handling clearer for this parser"
+)]
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub fn list_worktrees(repo_path: &Path) -> Result<Vec<WorktreeInfo>, WorktreeError> {
     if !is_git_repo(repo_path) {
         return Err(WorktreeError::NotGitRepo);
@@ -69,8 +91,7 @@ pub fn list_worktrees(repo_path: &Path) -> Result<Vec<WorktreeInfo>, WorktreeErr
             current_head = None;
         } else if line.starts_with("HEAD ") {
             current_head = Some(line["HEAD ".len()..].to_string());
-        } else if line.starts_with("branch ") {
-            let branch_full = &line["branch ".len()..];
+        } else if let Some(branch_full) = line.strip_prefix("branch ") {
             let branch = branch_full
                 .strip_prefix("refs/heads/")
                 .unwrap_or(branch_full);
@@ -96,6 +117,11 @@ pub fn list_worktrees(repo_path: &Path) -> Result<Vec<WorktreeInfo>, WorktreeErr
     Ok(worktrees)
 }
 
+/// Create worktree.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub fn create_worktree(
     repo_path: &Path,
     branch: Option<&str>,
@@ -110,28 +136,26 @@ pub fn create_worktree(
 
     let repo_name = repo_path
         .file_name()
-        .map(|n| n.to_string_lossy().to_string())
-        .unwrap_or_else(|| "repo".to_string());
-    let default_worktree_path = format!("{}-{}", repo_name, branch_name);
+        .map_or_else(|| "repo".to_string(), |n| n.to_string_lossy().to_string());
+    let default_worktree_path = format!("{repo_name}-{branch_name}");
 
-    let worktree_path = target_path
-        .map(|s| s.to_string())
-        .unwrap_or(default_worktree_path);
+    let worktree_path = target_path.map_or(default_worktree_path, ToString::to_string);
 
     let full_path = if Path::new(&worktree_path).is_absolute() {
-        worktree_path.clone()
+        worktree_path
     } else {
         repo_path
             .parent()
-            .map(|p| p.join(&worktree_path))
-            .unwrap_or_else(|| repo_path.join(&worktree_path))
+            .map_or_else(
+                || repo_path.join(&worktree_path),
+                |p| p.join(&worktree_path),
+            )
             .to_string_lossy()
             .to_string()
     };
 
-    let branch_exists = run_git(&["branch", "--list", branch_name], repo_path)
-        .map(|s| !s.is_empty())
-        .unwrap_or(false);
+    let branch_exists =
+        run_git(&["branch", "--list", branch_name], repo_path).is_ok_and(|s| !s.is_empty());
 
     if branch_exists {
         run_git(
@@ -171,6 +195,11 @@ pub fn create_worktree(
     })
 }
 
+/// Emove worktree.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub fn remove_worktree(
     repo_path: &Path,
     worktree_path: &str,
@@ -189,6 +218,11 @@ pub fn remove_worktree(
     Ok(())
 }
 
+/// Prune worktrees.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub fn prune_worktrees(repo_path: &Path) -> Result<(), WorktreeError> {
     if !is_git_repo(repo_path) {
         return Err(WorktreeError::NotGitRepo);

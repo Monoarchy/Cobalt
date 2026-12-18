@@ -1,5 +1,7 @@
 use ratatui::layout::{Constraint, Direction, Layout, Rect};
 
+#[must_use]
+/// Horizontal split.
 pub fn horizontal_split(area: Rect, constraints: Vec<Constraint>) -> Vec<Rect> {
     Layout::default()
         .direction(Direction::Horizontal)
@@ -8,6 +10,8 @@ pub fn horizontal_split(area: Rect, constraints: Vec<Constraint>) -> Vec<Rect> {
         .to_vec()
 }
 
+#[must_use]
+/// Vertical split.
 pub fn vertical_split(area: Rect, constraints: Vec<Constraint>) -> Vec<Rect> {
     Layout::default()
         .direction(Direction::Vertical)
@@ -16,26 +20,30 @@ pub fn vertical_split(area: Rect, constraints: Vec<Constraint>) -> Vec<Rect> {
         .to_vec()
 }
 
+#[must_use]
+/// Centered.
 pub fn centered(area: Rect, width: u16, height: u16) -> Rect {
     let popup_layout = Layout::default()
         .direction(Direction::Vertical)
         .constraints([
-            Constraint::Percentage((100 - height as u16) / 2),
+            Constraint::Percentage((100 - height) / 2),
             Constraint::Length(height),
-            Constraint::Percentage((100 - height as u16) / 2),
+            Constraint::Percentage((100 - height) / 2),
         ])
         .split(area);
 
     Layout::default()
         .direction(Direction::Horizontal)
         .constraints([
-            Constraint::Percentage((100 - width as u16) / 2),
+            Constraint::Percentage((100 - width) / 2),
             Constraint::Length(width),
-            Constraint::Percentage((100 - width as u16) / 2),
+            Constraint::Percentage((100 - width) / 2),
         ])
         .split(popup_layout[1])[1]
 }
 
+#[must_use]
+/// Footer.
 pub fn footer(area: Rect, height: u16) -> Rect {
     let layout = Layout::default()
         .direction(Direction::Vertical)
@@ -44,6 +52,8 @@ pub fn footer(area: Rect, height: u16) -> Rect {
     layout[1]
 }
 
+#[must_use]
+/// Header.
 pub fn header(area: Rect, height: u16) -> Rect {
     let layout = Layout::default()
         .direction(Direction::Vertical)
@@ -52,6 +62,8 @@ pub fn header(area: Rect, height: u16) -> Rect {
     layout[0]
 }
 
+#[must_use]
+/// Sidebar left.
 pub fn sidebar_left(area: Rect, width: u16) -> (Rect, Rect) {
     let layout = Layout::default()
         .direction(Direction::Horizontal)
@@ -60,6 +72,8 @@ pub fn sidebar_left(area: Rect, width: u16) -> (Rect, Rect) {
     (layout[0], layout[1])
 }
 
+#[must_use]
+/// Sidebar right.
 pub fn sidebar_right(area: Rect, width: u16) -> (Rect, Rect) {
     let layout = Layout::default()
         .direction(Direction::Horizontal)

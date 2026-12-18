@@ -1,3 +1,7 @@
+#[expect(
+    clippy::module_inception,
+    reason = "app submodule implements the App type"
+)]
 mod app;
 mod state;
 mod terminal;

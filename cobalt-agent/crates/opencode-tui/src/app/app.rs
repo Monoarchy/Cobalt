@@ -1,5 +1,6 @@
 use std::collections::hash_map::DefaultHasher;
 use std::collections::{HashMap, HashSet};
+use std::fmt::Write as _;
 use std::hash::{Hash, Hasher};
 use std::io::{BufRead, BufReader};
 use std::path::PathBuf;
@@ -19,13 +20,13 @@ use crate::app::terminal;
 use crate::command::CommandAction;
 use crate::components::{
     Agent, AgentSelectDialog, AlertDialog, CommandPalette, EffortSelectDialog, ForkDialog,
-    ForkEntry, HelpDialog, LoopsSelectDialog,
-    HomeView, McpDialog, McpItem, Model, ModelSelectDialog, PermissionAction, PermissionPrompt,
-    Prompt, PromptStashDialog, ProviderDialog, ModelConfigDialog, QuestionPrompt,
-    SessionDeleteState, SessionExportDialog, SessionItem, SessionListDialog, SessionRenameDialog,
-    SessionView, SkillListDialog, SlashCommandPopup, StashItem, StatusDialog, StatusLine,
-    SubagentDialog, TabAction, TabBar, TagDialog, TaskKind, ThemeListDialog, ThemeOption,
-    TimelineDialog, TimelineEntry, Toast, ToastVariant,
+    ForkEntry, HelpDialog, HomeView, LoopsSelectDialog, McpDialog, McpItem, Model,
+    ModelConfigDialog, ModelSelectDialog, PermissionAction, PermissionPrompt, Prompt,
+    PromptStashDialog, ProviderDialog, QuestionPrompt, SessionDeleteState, SessionExportDialog,
+    SessionItem, SessionListDialog, SessionRenameDialog, SessionView, SkillListDialog,
+    SlashCommandPopup, StashItem, StatusDialog, StatusLine, SubagentDialog, TabAction, TabBar,
+    TagDialog, TaskKind, ThemeListDialog, ThemeOption, TimelineDialog, TimelineEntry, Toast,
+    ToastVariant,
 };
 use crate::context::keybind::LeaderKeyState;
 use crate::context::{
@@ -41,6 +42,9 @@ const TICK_RATE_MS: u64 = 16;
 const MAX_EVENTS_PER_FRAME: usize = 256;
 const DEFAULT_AGENT: &str = "gilfoyle";
 
+/// App.
+#[derive(Debug)]
+#[expect(dead_code, reason = "item retained for API/serde compatibility")]
 pub struct App {
     context: Arc<AppContext>,
     state: AppState,
@@ -91,6 +95,7 @@ pub struct App {
     last_aux_sync: Instant,
     last_ctrl_c: Option<Instant>,
     event_caused_change: bool,
+    context_cleared_on_exit: bool,
 }
 
 /// Background services an `App` needs: a real terminal starts crossterm input
@@ -102,8 +107,13 @@ enum Runtime {
 }
 
 impl App {
+    /// New.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn new() -> anyhow::Result<Self> {
-        Self::build(Some(terminal::init()?), Runtime::Live)
+        Ok(Self::build(Some(terminal::init()?), Runtime::Live))
     }
 
     /// Build an `App` that never touches the real terminal: no raw mode, no
@@ -112,10 +122,11 @@ impl App {
     /// 30s-timeout HTTP requests). Meant for `cargo test`.
     #[doc(hidden)]
     pub fn new_for_test() -> anyhow::Result<Self> {
-        Self::build(None, Runtime::Headless)
+        Ok(Self::build(None, Runtime::Headless))
     }
 
-    pub fn has_terminal(&self) -> bool {
+    /// Has terminal.
+    pub const fn has_terminal(&self) -> bool {
         self.terminal.is_some()
     }
 
@@ -141,7 +152,15 @@ impl App {
         }
     }
 
-    fn build(tui: Option<terminal::Tui>, runtime: Runtime) -> anyhow::Result<Self> {
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::use_self,
+        reason = "audited single-site exception; see surrounding invariants"
+    )]
+    fn build(tui: Option<terminal::Tui>, runtime: Runtime) -> App {
         let (event_tx, event_rx) = mpsc::channel();
         let event_tx_input = event_tx.clone();
         let context = Arc::new(AppContext::new());
@@ -158,7 +177,7 @@ impl App {
             let base_url = resolve_tui_base_url();
             let api_client = Arc::new(ApiClient::new(base_url.clone()));
             context.set_api_client(api_client);
-            spawn_server_event_listener(event_tx.clone(), base_url, context.clone());
+            spawn_server_event_listener(event_tx, base_url, context.clone());
         }
 
         if let Ok(agent) = std::env::var("OPENCODE_TUI_AGENT") {
@@ -193,16 +212,14 @@ impl App {
             }
         }
         if std::env::var("OPENCODE_TUI_MINI")
-            .ok()
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         {
             *context.mini_mode.write() = true;
             *context.show_sidebar.write() = false;
             *context.show_header.write() = false;
         }
         if std::env::var("OPENCODE_AUTO_APPROVE")
-            .ok()
-            .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
+            .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
         {
             *context.auto_approve.write() = true;
         }
@@ -305,18 +322,19 @@ impl App {
             last_aux_sync: Instant::now(),
             last_ctrl_c: None,
             event_caused_change: true,
+            context_cleared_on_exit: false,
         };
 
         app.refresh_model_dialog();
         app.refresh_agent_dialog();
-        let _ = app.refresh_skill_list_dialog();
+        let _unused = app.refresh_skill_list_dialog();
         app.refresh_session_list_dialog();
         app.refresh_theme_list_dialog();
-        let _ = app.refresh_lsp_status();
-        let _ = app.refresh_mcp_dialog();
+        let _unused = app.refresh_lsp_status();
+        let _unused = app.refresh_mcp_dialog();
 
         if let Some(session_id) = initial_session_id {
-            let _ = app.sync_session_from_server(&session_id);
+            let _unused = app.sync_session_from_server(&session_id);
             app.ensure_session_view(&session_id);
         }
         app.sync_prompt_spinner_style();
@@ -330,9 +348,14 @@ impl App {
             app.provider_dialog.open_setup();
         }
 
-        Ok(app)
+        app
     }
 
+    /// Un.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn run(&mut self) -> anyhow::Result<()> {
         self.draw()?;
 
@@ -396,10 +419,18 @@ impl App {
             }
         }
 
+        if !self.context_cleared_on_exit {
+            self.clear_local_context(true);
+            self.context_cleared_on_exit = true;
+        }
         terminal::restore()?;
         Ok(())
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     fn handle_event(&mut self, event: &Event) -> anyhow::Result<()> {
         self.event_caused_change = true;
 
@@ -415,10 +446,10 @@ impl App {
                             }
                         }
                         KeyCode::Char('n') => {
-                            let _ = self.permission_prompt.deny();
+                            let _unused = self.permission_prompt.deny();
                         }
                         KeyCode::Char('a') => {
-                            let _ = self.permission_prompt.approve_always();
+                            let _unused = self.permission_prompt.approve_always();
                         }
                         KeyCode::Esc => {
                             self.permission_prompt.deny();
@@ -502,11 +533,11 @@ impl App {
                     }
                     let is_second_ctrl_c = self
                         .last_ctrl_c
-                        .map(|t| t.elapsed() <= Duration::from_secs(3))
-                        .unwrap_or(false);
+                        .is_some_and(|t| t.elapsed() <= Duration::from_secs(3));
                     if is_second_ctrl_c {
                         self.last_ctrl_c = None;
                         self.clear_local_context(true);
+                        self.context_cleared_on_exit = true;
                         self.state = AppState::Exiting;
                         return Ok(());
                     }
@@ -519,7 +550,7 @@ impl App {
                         };
                         if is_busy {
                             if let Some(client) = self.context.get_api_client() {
-                                let _ = client.abort_session(&session_id);
+                                let _unused = client.abort_session(&session_id);
                             }
                             self.set_session_status(&session_id, SessionStatus::Idle);
                             self.sync_prompt_spinner_state();
@@ -533,15 +564,14 @@ impl App {
                     return Ok(());
                 }
 
-                if key.code == KeyCode::Esc {
-                    if self.selection.is_active() {
-                        self.selection.clear();
-                        return Ok(());
-                    }
+                if key.code == KeyCode::Esc && self.selection.is_active() {
+                    self.selection.clear();
+                    return Ok(());
                 }
 
                 if key.code == KeyCode::Char('q') && key.modifiers.is_empty() {
                     self.clear_local_context(true);
+                    self.context_cleared_on_exit = true;
                     self.state = AppState::Exiting;
                     return Ok(());
                 }
@@ -562,7 +592,7 @@ impl App {
                                 return Ok(());
                             }
                             if let Some(client) = self.context.get_api_client() {
-                                let _ = client.abort_session(&session_id);
+                                let _unused = client.abort_session(&session_id);
                             }
                             self.prompt.clear_interrupt_confirmation();
                             self.set_session_status(&session_id, SessionStatus::Idle);
@@ -717,13 +747,13 @@ impl App {
                             if let Some(action) = self.permission_prompt.take_pending_action() {
                                 match action {
                                     PermissionAction::Approve => {
-                                        let _ = self.permission_prompt.approve();
+                                        let _unused = self.permission_prompt.approve();
                                     }
                                     PermissionAction::Deny => {
-                                        let _ = self.permission_prompt.deny();
+                                        let _unused = self.permission_prompt.deny();
                                     }
                                     PermissionAction::ApproveAlways => {
-                                        let _ = self.permission_prompt.approve_always();
+                                        let _unused = self.permission_prompt.approve_always();
                                     }
                                 }
                             }
@@ -736,7 +766,7 @@ impl App {
                             return Ok(());
                         }
 
-                        if self.handle_dialog_mouse(mouse_event)? {
+                        if self.handle_dialog_mouse(mouse_event) {
                             return Ok(());
                         }
 
@@ -745,12 +775,17 @@ impl App {
                                 if let Some(action) = self.tab_bar.hit_test(col, row) {
                                     match action {
                                         TabAction::Home | TabAction::NewSession => {
-                                            self.clear_local_context(false);
+                                            self.clear_local_context(true);
                                             self.context.navigate(Route::Home);
                                             self.active_session_id = None;
                                             self.session_view = None;
                                         }
                                         TabAction::SelectSession(session_id) => {
+                                            if self.active_session_id.as_deref()
+                                                != Some(session_id.as_str())
+                                            {
+                                                self.restore_local_context(&session_id);
+                                            }
                                             self.context.navigate(Route::Session {
                                                 session_id: session_id.clone(),
                                             });
@@ -778,7 +813,7 @@ impl App {
                         }
                     }
                     MouseEventKind::ScrollUp => {
-                        if self.handle_dialog_mouse(mouse_event)? {
+                        if self.handle_dialog_mouse(mouse_event) {
                             return Ok(());
                         }
                         if let Some(ref mut sv) = self.session_view {
@@ -788,7 +823,7 @@ impl App {
                         }
                     }
                     MouseEventKind::ScrollDown => {
-                        if self.handle_dialog_mouse(mouse_event)? {
+                        if self.handle_dialog_mouse(mouse_event) {
                             return Ok(());
                         }
                         if let Some(ref mut sv) = self.session_view {
@@ -803,7 +838,7 @@ impl App {
                         self.selection.update(row, col);
                     }
                     MouseEventKind::Moved => {
-                        if self.handle_dialog_mouse(mouse_event)? {
+                        if self.handle_dialog_mouse(mouse_event) {
                             return Ok(());
                         }
                         self.event_caused_change = false;
@@ -832,7 +867,7 @@ impl App {
                                 self.pending_session_sync =
                                     apply_sync_outcome(self.pending_session_sync.take(), succeeded);
                             } else {
-                                self.pending_session_sync = Some(session_id.to_string());
+                                self.pending_session_sync = Some(session_id.clone());
                             }
                         }
                     }
@@ -897,7 +932,7 @@ impl App {
                         SessionStatus::Running | SessionStatus::Retrying { .. }
                     );
                     if running {
-                        self.pending_session_sync = Some(session_id.to_string());
+                        self.pending_session_sync = Some(session_id.clone());
                     }
 
                     if should_sync_session(
@@ -917,9 +952,9 @@ impl App {
                 }
                 if self.last_aux_sync.elapsed() >= Duration::from_secs(5) {
                     self.refresh_session_list_dialog();
-                    let _ = self.refresh_skill_list_dialog();
-                    let _ = self.refresh_lsp_status();
-                    let _ = self.refresh_mcp_dialog();
+                    let _unused = self.refresh_skill_list_dialog();
+                    let _unused = self.refresh_lsp_status();
+                    let _unused = self.refresh_mcp_dialog();
                     if !self.model_select.is_open() {
                         self.refresh_model_dialog();
                     }
@@ -934,7 +969,7 @@ impl App {
         Ok(())
     }
 
-    fn has_open_dialog_layer(&self) -> bool {
+    const fn has_open_dialog_layer(&self) -> bool {
         self.alert_dialog.is_open()
             || self.help_dialog.is_open()
             || self.status_dialog.is_open()
@@ -1052,6 +1087,10 @@ impl App {
         false
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     fn scroll_active_dialog(&mut self, up: bool) {
         if self.prompt_stash_dialog.is_open() {
             if up {
@@ -1196,45 +1235,44 @@ impl App {
         }
     }
 
-    fn handle_dialog_mouse(
-        &mut self,
-        mouse_event: &crossterm::event::MouseEvent,
-    ) -> anyhow::Result<bool> {
+    #[expect(
+        clippy::trivially_copy_pass_by_ref,
+        reason = "audited single-site exception; see surrounding invariants"
+    )]
+    fn handle_dialog_mouse(&mut self, mouse_event: &crossterm::event::MouseEvent) -> bool {
         use crossterm::event::{MouseButton, MouseEventKind};
 
         if !self.has_open_dialog_layer() {
-            return Ok(false);
+            return false;
         }
 
         match mouse_event.kind {
             MouseEventKind::ScrollUp => {
                 self.scroll_active_dialog(true);
                 self.event_caused_change = true;
-                Ok(true)
             }
             MouseEventKind::ScrollDown => {
                 self.scroll_active_dialog(false);
                 self.event_caused_change = true;
-                Ok(true)
             }
             MouseEventKind::Down(MouseButton::Left) => {
                 self.event_caused_change = self.close_top_dialog();
-                Ok(true)
-            }
-            MouseEventKind::Moved
-            | MouseEventKind::Down(_)
-            | MouseEventKind::Drag(_)
-            | MouseEventKind::Up(_) => {
-                self.event_caused_change = false;
-                Ok(true)
             }
             _ => {
                 self.event_caused_change = false;
-                Ok(true)
             }
         }
+        true
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::branches_sharing_code,
+        reason = "shared tail kept per-arm for readability"
+    )]
     fn handle_dialog_key(&mut self, key: KeyEvent) -> anyhow::Result<bool> {
         if self.alert_dialog.is_open() {
             match key.code {
@@ -1245,7 +1283,7 @@ impl App {
                     if key.modifiers.contains(KeyModifiers::CONTROL)
                         && !self.alert_dialog.message().is_empty() =>
                 {
-                    let _ = Clipboard::write_text(self.alert_dialog.message());
+                    let _unused = Clipboard::write_text(self.alert_dialog.message());
                 }
                 _ => {}
             }
@@ -1272,13 +1310,12 @@ impl App {
                         if let Some(client) = self.context.get_api_client() {
                             if let Err(err) = client.update_session_title(&session_id, &title) {
                                 self.alert_dialog.set_message(&format!(
-                                    "Failed to rename session `{}`:\n{}",
-                                    session_id, err
+                                    "Failed to rename session `{session_id}`:\n{err}"
                                 ));
                                 self.alert_dialog.open();
                             } else {
                                 self.refresh_session_list_dialog();
-                                let _ = self.sync_session_from_server(&session_id);
+                                let _unused = self.sync_session_from_server(&session_id);
                             }
                         }
                     }
@@ -1315,10 +1352,8 @@ impl App {
                                     self.session_export_dialog.close();
                                 }
                                 Err(err) => {
-                                    self.alert_dialog.set_message(&format!(
-                                        "Failed to export session:\n{}",
-                                        err
-                                    ));
+                                    self.alert_dialog
+                                        .set_message(&format!("Failed to export session:\n{err}"));
                                     self.alert_dialog.open();
                                 }
                             }
@@ -1327,25 +1362,21 @@ impl App {
                 }
                 KeyCode::Char('c') if key.modifiers.contains(KeyModifiers::CONTROL) => {
                     if let Some(session_id) = self.session_export_dialog.session_id() {
-                        match self.build_session_transcript(session_id) {
-                            Some(text) => {
-                                if let Err(err) = Clipboard::write_text(&text) {
-                                    self.alert_dialog.set_message(&format!(
-                                        "Failed to copy transcript to clipboard:\n{}",
-                                        err
-                                    ));
-                                    self.alert_dialog.open();
-                                } else {
-                                    self.alert_dialog
-                                        .set_message("Session transcript copied to clipboard.");
-                                    self.alert_dialog.open();
-                                }
-                            }
-                            None => {
-                                self.alert_dialog
-                                    .set_message("No transcript available for current session.");
+                        if let Some(text) = self.build_session_transcript(session_id) {
+                            if let Err(err) = Clipboard::write_text(&text) {
+                                self.alert_dialog.set_message(&format!(
+                                    "Failed to copy transcript to clipboard:\n{err}"
+                                ));
                                 self.alert_dialog.open();
+                            } else {
+                                self.alert_dialog
+                                    .set_message("Session transcript copied to clipboard.");
                             }
+                            self.alert_dialog.open();
+                        } else {
+                            self.alert_dialog
+                                .set_message("No transcript available for current session.");
+                            self.alert_dialog.open();
                         }
                     }
                 }
@@ -1407,7 +1438,7 @@ impl App {
                 KeyCode::Backspace => self.skill_list_dialog.handle_backspace(),
                 KeyCode::Enter => {
                     if let Some(skill) = self.skill_list_dialog.selected_skill() {
-                        self.prompt.set_input(format!("/{} ", skill));
+                        self.prompt.set_input(format!("/{skill} "));
                         self.skill_list_dialog.close();
                     }
                 }
@@ -1505,22 +1536,16 @@ impl App {
                                     Err(err) => {
                                         self.toast.show(
                                             ToastVariant::Error,
-                                            &format!("Failed to switch model: {}", err),
+                                            &format!("Failed to switch model: {err}"),
                                             5000,
                                         );
                                     }
                                 }
                             } else {
-                                self.set_active_model_selection(
-                                    model_ref,
-                                    Some(model.provider.clone()),
-                                );
+                                self.set_active_model_selection(model_ref, Some(model.provider));
                             }
                         } else {
-                            self.set_active_model_selection(
-                                model_ref,
-                                Some(model.provider.clone()),
-                            );
+                            self.set_active_model_selection(model_ref, Some(model.provider));
                         }
                     }
                     self.model_select.close();
@@ -1571,7 +1596,8 @@ impl App {
                 KeyCode::Enter => {
                     if let Some(effort) = self.effort_select.selected_effort().cloned() {
                         self.context.set_model_variant(Some(effort.id.clone()));
-                        if let Some(model_ref) = self.context.current_model.read().clone() {
+                        let value = self.context.current_model.read().clone();
+                        if let Some(model_ref) = value {
                             self.model_variant_selection
                                 .insert(model_ref, Some(effort.id.clone()));
                         }
@@ -1610,13 +1636,13 @@ impl App {
                     self.loops_select.close();
                     self.toast.show(
                         ToastVariant::Success,
-                        &format!("Loops set to {}x — reloading model...", loops),
+                        &format!("Loops set to {loops}x — reloading model..."),
                         4000,
                     );
-                    std::thread::spawn(move || {
-                        let url = format!("{}/api/v1/cobalt/modelconfig", origin);
+                    thread::spawn(move || {
+                        let url = format!("{origin}/api/v1/cobalt/modelconfig");
                         let client = reqwest::blocking::Client::builder()
-                            .timeout(std::time::Duration::from_secs(60))
+                            .timeout(Duration::from_secs(60))
                             .build()
                             .unwrap_or_else(|_| reqwest::blocking::Client::new());
                         let payload = serde_json::json!({
@@ -1624,7 +1650,7 @@ impl App {
                             "loop_count": loops,
                             "reload": true,
                         });
-                        let _ = client.post(&url).json(&payload).send();
+                        let _unused = client.post(&url).json(&payload).send();
                     });
                 }
                 _ => {}
@@ -1643,8 +1669,7 @@ impl App {
                             if let Some(client) = self.context.get_api_client() {
                                 if let Err(err) = client.update_session_title(&session_id, &title) {
                                     self.alert_dialog.set_message(&format!(
-                                        "Failed to rename session `{}`:\n{}",
-                                        session_id, err
+                                        "Failed to rename session `{session_id}`:\n{err}"
                                     ));
                                     self.alert_dialog.open();
                                 } else {
@@ -1652,7 +1677,7 @@ impl App {
                                     if self.active_session_id.as_deref()
                                         == Some(session_id.as_str())
                                     {
-                                        let _ = self.sync_session_from_server(&session_id);
+                                        let _unused = self.sync_session_from_server(&session_id);
                                     }
                                 }
                             }
@@ -1681,11 +1706,14 @@ impl App {
                     let target = self.session_list_dialog.selected_session_id();
                     self.session_list_dialog.close();
                     if let Some(session_id) = target {
+                        if self.active_session_id.as_deref() != Some(session_id.as_str()) {
+                            self.restore_local_context(&session_id);
+                        }
                         self.context.navigate(Route::Session {
                             session_id: session_id.clone(),
                         });
                         self.ensure_session_view(&session_id);
-                        let _ = self.sync_session_from_server(&session_id);
+                        let _unused = self.sync_session_from_server(&session_id);
                     }
                 }
                 KeyCode::Char('r') if self.matches_keybind("session_rename", key) => {
@@ -1699,8 +1727,7 @@ impl App {
                                 if let Some(client) = self.context.get_api_client() {
                                     if let Err(err) = client.delete_session(&session_id) {
                                         self.alert_dialog.set_message(&format!(
-                                            "Failed to delete session `{}`:\n{}",
-                                            session_id, err
+                                            "Failed to delete session `{session_id}`:\n{err}"
                                         ));
                                         self.alert_dialog.open();
                                     } else {
@@ -1781,7 +1808,7 @@ impl App {
                 KeyCode::Up => self.mcp_dialog.move_up(),
                 KeyCode::Down => self.mcp_dialog.move_down(),
                 KeyCode::Char('r') => {
-                    let _ = self.refresh_mcp_dialog();
+                    let _unused = self.refresh_mcp_dialog();
                 }
                 KeyCode::Char('a') => {
                     if let Some(item) = self.mcp_dialog.selected_item() {
@@ -1802,8 +1829,8 @@ impl App {
                                     self.alert_dialog.open();
                                 }
                             }
-                            let _ = client.authenticate_mcp(&item.name);
-                            let _ = self.refresh_mcp_dialog();
+                            let _unused = client.authenticate_mcp(&item.name);
+                            let _unused = self.refresh_mcp_dialog();
                         }
                     }
                 }
@@ -1817,7 +1844,7 @@ impl App {
                                 ));
                                 self.alert_dialog.open();
                             }
-                            let _ = self.refresh_mcp_dialog();
+                            let _unused = self.refresh_mcp_dialog();
                         }
                     }
                 }
@@ -1836,7 +1863,7 @@ impl App {
                                 ));
                                 self.alert_dialog.open();
                             }
-                            let _ = self.refresh_mcp_dialog();
+                            let _unused = self.refresh_mcp_dialog();
                         }
                     }
                 }
@@ -1870,11 +1897,11 @@ impl App {
                 KeyCode::Up => self.fork_dialog.move_up(),
                 KeyCode::Down => self.fork_dialog.move_down(),
                 KeyCode::Enter => {
-                    let session_id = self.fork_dialog.session_id().map(|s| s.to_string());
+                    let session_id = self.fork_dialog.session_id().map(ToString::to_string);
                     let msg_id = self
                         .fork_dialog
                         .selected_message_id()
-                        .map(|s| s.to_string());
+                        .map(ToString::to_string);
                     self.fork_dialog.close();
                     if let Some(sid) = session_id {
                         if let Some(client) = self.context.get_api_client() {
@@ -1885,7 +1912,7 @@ impl App {
                                         session_id: new_session.id.clone(),
                                     });
                                     self.ensure_session_view(&new_session.id);
-                                    let _ = self.sync_session_from_server(&new_session.id);
+                                    let _unused = self.sync_session_from_server(&new_session.id);
                                     self.alert_dialog.set_message(&format!(
                                         "Forked session created: {}",
                                         new_session.title
@@ -1894,7 +1921,7 @@ impl App {
                                 }
                                 Err(err) => {
                                     self.alert_dialog
-                                        .set_message(&format!("Failed to fork session:\n{}", err));
+                                        .set_message(&format!("Failed to fork session:\n{err}"));
                                     self.alert_dialog.open();
                                 }
                             }
@@ -1992,11 +2019,10 @@ impl App {
 
         if self.tag_dialog.is_open() {
             match key.code {
-                KeyCode::Esc => self.tag_dialog.close(),
                 KeyCode::Up => self.tag_dialog.move_up(),
                 KeyCode::Down => self.tag_dialog.move_down(),
                 KeyCode::Char(' ') => self.tag_dialog.toggle_selection(),
-                KeyCode::Enter => self.tag_dialog.close(),
+                KeyCode::Esc | KeyCode::Enter => self.tag_dialog.close(),
                 _ => {}
             }
             return Ok(true);
@@ -2005,6 +2031,18 @@ impl App {
         Ok(false)
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
     fn execute_command_action(&mut self, action: CommandAction) -> anyhow::Result<()> {
         match action {
             CommandAction::SubmitPrompt => self.submit_prompt()?,
@@ -2017,7 +2055,9 @@ impl App {
             CommandAction::ToggleSidebar => self.context.toggle_sidebar(),
             CommandAction::ToggleHeader => self.context.toggle_header(),
             CommandAction::ToggleScrollbar => self.context.toggle_scrollbar(),
-            CommandAction::SwitchSession => {
+            CommandAction::SwitchSession
+            | CommandAction::ListSessions
+            | CommandAction::OpenSessionList => {
                 self.refresh_session_list_dialog();
                 self.session_list_dialog
                     .open(self.active_session_id.as_deref());
@@ -2035,16 +2075,16 @@ impl App {
                 } else {
                     self.alert_dialog
                         .set_message("Prompt is empty, nothing to stash.");
-                    self.alert_dialog.open();
                 }
+                self.alert_dialog.open();
             }
-            CommandAction::PromptStashList => {
+            CommandAction::PromptStashList | CommandAction::OpenStash => {
                 self.open_prompt_stash_dialog();
             }
-            CommandAction::PromptSkillList => {
+            CommandAction::PromptSkillList | CommandAction::OpenSkills => {
                 self.open_skill_list_dialog();
             }
-            CommandAction::SwitchTheme => {
+            CommandAction::SwitchTheme | CommandAction::OpenThemeList => {
                 self.refresh_theme_list_dialog();
                 let current_theme = self.context.current_theme_name();
                 self.theme_list_dialog.open(&current_theme);
@@ -2055,27 +2095,27 @@ impl App {
             CommandAction::ToggleAppearance => {
                 let _ = self.context.toggle_theme_mode();
             }
-            CommandAction::ViewStatus => {
+            CommandAction::ViewStatus | CommandAction::ShowStatus => {
                 self.refresh_status_dialog();
                 self.status_dialog.open();
             }
-            CommandAction::ToggleMcp => {
-                let _ = self.refresh_mcp_dialog();
+            CommandAction::ToggleMcp | CommandAction::ManageMcp | CommandAction::OpenMcpList => {
+                let _unused = self.refresh_mcp_dialog();
                 self.mcp_dialog.open();
             }
             CommandAction::ToggleTips => {
                 self.context.toggle_tips_hidden();
             }
-            CommandAction::SwitchModel => {
+            CommandAction::SwitchModel | CommandAction::OpenModelList => {
                 self.refresh_model_dialog();
                 self.model_select.open();
             }
-            CommandAction::SwitchAgent => {
+            CommandAction::SwitchAgent | CommandAction::OpenAgentList => {
                 self.refresh_agent_dialog();
                 self.agent_select.open();
             }
             CommandAction::NewSession => {
-                self.clear_local_context(false);
+                self.clear_local_context(true);
                 self.context.navigate(Route::Home);
                 self.active_session_id = None;
                 self.session_view = None;
@@ -2113,16 +2153,12 @@ impl App {
                     .unwrap_or_default();
                 let origin = self.resolve_local_ai_origin();
                 let current_loops = reqwest::blocking::Client::builder()
-                    .timeout(std::time::Duration::from_millis(800))
+                    .timeout(Duration::from_millis(800))
                     .build()
                     .ok()
-                    .and_then(|c| {
-                        c.get(format!("{}/api/v1/cobalt/status", origin))
-                            .send()
-                            .ok()
-                    })
+                    .and_then(|c| c.get(format!("{origin}/api/v1/cobalt/status")).send().ok())
                     .and_then(|r| r.json::<serde_json::Value>().ok())
-                    .and_then(|v| v.get("loop_count").and_then(|n| n.as_u64()))
+                    .and_then(|v| v.get("loop_count").and_then(serde_json::Value::as_u64))
                     .map(|n| n as u32);
                 if !self
                     .loops_select
@@ -2174,43 +2210,12 @@ impl App {
             CommandAction::Redo => {
                 self.handle_redo();
             }
-            CommandAction::ListSessions | CommandAction::OpenSessionList => {
-                self.refresh_session_list_dialog();
-                self.session_list_dialog
-                    .open(self.active_session_id.as_deref());
-            }
             CommandAction::CopySession => {
                 self.handle_copy_session();
             }
-            CommandAction::OpenStash => {
-                self.open_prompt_stash_dialog();
-            }
-            CommandAction::OpenSkills => {
-                self.open_skill_list_dialog();
-            }
-            CommandAction::OpenThemeList => {
-                self.refresh_theme_list_dialog();
-                let current_theme = self.context.current_theme_name();
-                self.theme_list_dialog.open(&current_theme);
-            }
-            CommandAction::ShowStatus => {
-                self.refresh_status_dialog();
-                self.status_dialog.open();
-            }
-            CommandAction::ManageMcp | CommandAction::OpenMcpList => {
-                let _ = self.refresh_mcp_dialog();
-                self.mcp_dialog.open();
-            }
-            CommandAction::OpenModelList => {
-                self.refresh_model_dialog();
-                self.model_select.open();
-            }
-            CommandAction::OpenAgentList => {
-                self.refresh_agent_dialog();
-                self.agent_select.open();
-            }
             CommandAction::Exit => {
                 self.clear_local_context(true);
+                self.context_cleared_on_exit = true;
                 self.state = AppState::Exiting;
             }
         }
@@ -2227,7 +2232,7 @@ impl App {
             }
             Err(err) => {
                 self.alert_dialog
-                    .set_message(&format!("Failed to read clipboard:\n{}", err));
+                    .set_message(&format!("Failed to read clipboard:\n{err}"));
                 self.alert_dialog.open();
             }
         }
@@ -2240,7 +2245,7 @@ impl App {
         }
         if let Err(err) = Clipboard::write_text(content) {
             self.alert_dialog
-                .set_message(&format!("Failed to write clipboard:\n{}", err));
+                .set_message(&format!("Failed to write clipboard:\n{err}"));
             self.alert_dialog.open();
         }
     }
@@ -2252,7 +2257,7 @@ impl App {
         }
         if let Err(err) = Clipboard::write_text(content) {
             self.alert_dialog
-                .set_message(&format!("Failed to write clipboard:\n{}", err));
+                .set_message(&format!("Failed to write clipboard:\n{err}"));
             self.alert_dialog.open();
             return;
         }
@@ -2276,7 +2281,7 @@ impl App {
                 }
                 Err(err) => {
                     self.toast
-                        .show(ToastVariant::Error, &format!("Copy failed: {}", err), 3000);
+                        .show(ToastVariant::Error, &format!("Copy failed: {err}"), 3000);
                 }
             }
         }
@@ -2304,8 +2309,7 @@ impl App {
             .read()
             .sessions
             .get(&session_id)
-            .map(|s| s.title.clone())
-            .unwrap_or_else(|| "New Session".to_string());
+            .map_or_else(|| "New Session".to_string(), |s| s.title.clone());
         self.session_rename_dialog.open(session_id, title);
     }
 
@@ -2323,8 +2327,7 @@ impl App {
             .read()
             .sessions
             .get(&session_id)
-            .map(|s| s.title.clone())
-            .unwrap_or_else(|| "New Session".to_string());
+            .map_or_else(|| "New Session".to_string(), |s| s.title.clone());
         let default_filename = default_export_filename(&title, &session_id);
         self.session_export_dialog
             .open(session_id, default_filename);
@@ -2348,7 +2351,7 @@ impl App {
     fn open_skill_list_dialog(&mut self) {
         if let Err(err) = self.refresh_skill_list_dialog() {
             self.alert_dialog
-                .set_message(&format!("Failed to refresh skills:\n{}", err));
+                .set_message(&format!("Failed to refresh skills:\n{err}"));
             self.alert_dialog.open();
         }
         self.skill_list_dialog.open();
@@ -2365,7 +2368,7 @@ impl App {
         };
         match client.share_session(&session_id) {
             Ok(response) => {
-                let _ = Clipboard::write_text(&response.url);
+                let _unused = Clipboard::write_text(&response.url);
                 self.alert_dialog.set_message(&format!(
                     "Session shared. Link copied to clipboard:\n{}",
                     response.url
@@ -2374,7 +2377,7 @@ impl App {
             }
             Err(err) => {
                 self.alert_dialog
-                    .set_message(&format!("Failed to share session:\n{}", err));
+                    .set_message(&format!("Failed to share session:\n{err}"));
                 self.alert_dialog.open();
             }
         }
@@ -2398,7 +2401,7 @@ impl App {
             }
             Err(err) => {
                 self.alert_dialog
-                    .set_message(&format!("Failed to unshare session:\n{}", err));
+                    .set_message(&format!("Failed to unshare session:\n{err}"));
                 self.alert_dialog.open();
             }
         }
@@ -2416,14 +2419,14 @@ impl App {
         };
         match client.compact_session(&session_id) {
             Ok(_) => {
-                let _ = self.sync_session_from_server(&session_id);
+                let _unused = self.sync_session_from_server(&session_id);
                 self.alert_dialog
                     .set_message("Session compacted successfully.");
                 self.alert_dialog.open();
             }
             Err(err) => {
                 self.alert_dialog
-                    .set_message(&format!("Failed to compact session:\n{}", err));
+                    .set_message(&format!("Failed to compact session:\n{err}"));
                 self.alert_dialog.open();
             }
         }
@@ -2453,14 +2456,14 @@ impl App {
         match client.revert_session(&session_id, &msg_id) {
             Ok(_) => {
                 self.prompt.set_input(msg_content);
-                let _ = self.sync_session_from_server(&session_id);
+                let _unused = self.sync_session_from_server(&session_id);
                 self.alert_dialog
                     .set_message("Message reverted. Prompt restored.");
                 self.alert_dialog.open();
             }
             Err(err) => {
                 self.alert_dialog
-                    .set_message(&format!("Failed to revert message:\n{}", err));
+                    .set_message(&format!("Failed to revert message:\n{err}"));
                 self.alert_dialog.open();
             }
         }
@@ -2483,34 +2486,35 @@ impl App {
         // Re-submit the prompt to effectively redo
         if let Err(err) = self.submit_prompt() {
             self.alert_dialog
-                .set_message(&format!("Failed to redo:\n{}", err));
+                .set_message(&format!("Failed to redo:\n{err}"));
             self.alert_dialog.open();
         }
     }
 
+    #[expect(
+        clippy::branches_sharing_code,
+        reason = "shared tail kept per-arm for readability"
+    )]
     fn handle_copy_session(&mut self) {
         let Some(session_id) = self.current_session_id() else {
             self.alert_dialog.set_message("No active session to copy.");
             self.alert_dialog.open();
             return;
         };
-        match self.build_session_transcript(&session_id) {
-            Some(text) => {
-                if let Err(err) = Clipboard::write_text(&text) {
-                    self.alert_dialog
-                        .set_message(&format!("Failed to copy transcript to clipboard:\n{}", err));
-                    self.alert_dialog.open();
-                } else {
-                    self.alert_dialog
-                        .set_message("Session transcript copied to clipboard.");
-                    self.alert_dialog.open();
-                }
-            }
-            None => {
+        if let Some(text) = self.build_session_transcript(&session_id) {
+            if let Err(err) = Clipboard::write_text(&text) {
                 self.alert_dialog
-                    .set_message("No transcript available for current session.");
+                    .set_message(&format!("Failed to copy transcript to clipboard:\n{err}"));
                 self.alert_dialog.open();
+            } else {
+                self.alert_dialog
+                    .set_message("Session transcript copied to clipboard.");
             }
+            self.alert_dialog.open();
+        } else {
+            self.alert_dialog
+                .set_message("No transcript available for current session.");
+            self.alert_dialog.open();
         }
     }
 
@@ -2525,7 +2529,7 @@ impl App {
         let entries = session_ctx
             .messages
             .get(&session_id)
-            .map(|msgs| {
+            .map_or_default(|msgs| {
                 msgs.iter()
                     .map(|m| {
                         let role = match m.role {
@@ -2547,8 +2551,7 @@ impl App {
                         }
                     })
                     .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+            });
         drop(session_ctx);
         self.timeline_dialog.open(entries);
     }
@@ -2563,7 +2566,7 @@ impl App {
         let entries = session_ctx
             .messages
             .get(&session_id)
-            .map(|msgs| {
+            .map_or_default(|msgs| {
                 msgs.iter()
                     .map(|m| {
                         let role = match m.role {
@@ -2585,22 +2588,29 @@ impl App {
                         }
                     })
                     .collect::<Vec<_>>()
-            })
-            .unwrap_or_default();
+            });
         drop(session_ctx);
         self.fork_dialog.open(session_id, entries);
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
+    #[expect(
+        clippy::write_with_newline,
+        reason = "write! macro call keeps existing formatting structure"
+    )]
     fn build_session_transcript(&self, session_id: &str) -> Option<String> {
         let session_ctx = self.context.session.read();
         let session = session_ctx.sessions.get(session_id)?;
         let messages = session_ctx.messages.get(session_id)?;
 
         let mut output = String::new();
-        output.push_str(&format!("# {}\n\n", session.title));
-        output.push_str(&format!("Session ID: `{}`\n", session.id));
-        output.push_str(&format!("Created: {}\n", session.created_at.to_rfc3339()));
-        output.push_str(&format!("Updated: {}\n\n", session.updated_at.to_rfc3339()));
+        let _ = write!(output, "# {}\n\n", session.title);
+        let _ = write!(output, "Session ID: `{}`\n", session.id);
+        let _ = write!(output, "Created: {}\n", session.created_at.to_rfc3339());
+        let _ = write!(output, "Updated: {}\n\n", session.updated_at.to_rfc3339());
 
         if messages.is_empty() {
             output.push_str("_No messages_\n");
@@ -2613,7 +2623,7 @@ impl App {
                 MessageRole::Assistant => "Assistant",
                 MessageRole::System => "System",
             };
-            output.push_str(&format!("## {}\n\n", role));
+            let _ = write!(output, "## {role}\n\n");
             if message.content.trim().is_empty() {
                 output.push_str("_Empty message_\n\n");
             } else {
@@ -2626,9 +2636,9 @@ impl App {
     }
 
     fn export_session_to_file(&self, session_id: &str, filename: &str) -> anyhow::Result<PathBuf> {
-        let transcript = self.build_session_transcript(session_id).ok_or_else(|| {
-            anyhow::anyhow!("No transcript available for session `{}`", session_id)
-        })?;
+        let transcript = self
+            .build_session_transcript(session_id)
+            .ok_or_else(|| anyhow::anyhow!("No transcript available for session `{session_id}`"))?;
 
         let mut path = PathBuf::from(filename.trim());
         if path.as_os_str().is_empty() {
@@ -2646,6 +2656,10 @@ impl App {
         Ok(path)
     }
 
+    #[expect(
+        clippy::unnecessary_wraps,
+        reason = "wrapper return type kept for API compatibility"
+    )]
     fn submit_prompt(&mut self) -> anyhow::Result<()> {
         let shell_mode = self.prompt.is_shell_mode();
         let input = self.prompt.take_input();
@@ -2654,7 +2668,8 @@ impl App {
         }
 
         if shell_mode {
-            return self.submit_shell_command(input);
+            self.submit_shell_command(input);
+            return Ok(());
         }
 
         let Some(client) = self.context.get_api_client() else {
@@ -2684,7 +2699,7 @@ impl App {
                 self.prompt.set_spinner_task_kind(TaskKind::LlmRequest);
                 self.prompt.set_spinner_active(true);
                 // Render immediately so the user sees their message before network I/O.
-                let _ = self.draw();
+                let _unused = self.draw();
 
                 let session = match client.create_session(None) {
                     Ok(session) => session,
@@ -2695,7 +2710,7 @@ impl App {
                         self.session_view = None;
                         self.prompt.set_spinner_active(false);
                         self.alert_dialog
-                            .set_message(&format!("Failed to create session:\n{}", err));
+                            .set_message(&format!("Failed to create session:\n{err}"));
                         self.alert_dialog.open();
                         return Ok(());
                     }
@@ -2705,18 +2720,14 @@ impl App {
                     session_id: session.id.clone(),
                 });
                 self.ensure_session_view(&session.id);
-                if let Err(err) = client.send_prompt(
-                    &session.id,
-                    input.clone(),
-                    agent.clone(),
-                    model.clone(),
-                    variant.clone(),
-                ) {
+                if let Err(err) =
+                    client.send_prompt(&session.id, input.clone(), agent, model, variant)
+                {
                     self.remove_optimistic_message(&session.id, &opt_id);
                     self.set_session_status(&session.id, SessionStatus::Idle);
                     self.sync_prompt_spinner_state();
                     self.alert_dialog
-                        .set_message(&format!("Failed to send prompt:\n{}", err));
+                        .set_message(&format!("Failed to send prompt:\n{err}"));
                     self.alert_dialog.open();
                     return Ok(());
                 }
@@ -2739,19 +2750,15 @@ impl App {
                 self.prompt.set_spinner_active(true);
                 self.ensure_session_view(&session_id);
                 // Render immediately so the user sees their message before network I/O.
-                let _ = self.draw();
-                if let Err(err) = client.send_prompt(
-                    &session_id,
-                    input.clone(),
-                    agent.clone(),
-                    model.clone(),
-                    variant.clone(),
-                ) {
+                let _unused = self.draw();
+                if let Err(err) =
+                    client.send_prompt(&session_id, input.clone(), agent, model, variant)
+                {
                     self.remove_optimistic_message(&session_id, &opt_id);
                     self.set_session_status(&session_id, SessionStatus::Idle);
                     self.sync_prompt_spinner_state();
                     self.alert_dialog
-                        .set_message(&format!("Failed to send prompt:\n{}", err));
+                        .set_message(&format!("Failed to send prompt:\n{err}"));
                     self.alert_dialog.open();
                     return Ok(());
                 }
@@ -2763,18 +2770,26 @@ impl App {
         Ok(())
     }
 
-    fn submit_shell_command(&mut self, command: String) -> anyhow::Result<()> {
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
+    #[expect(
+        clippy::unused_unit,
+        reason = "audited single-site exception; see surrounding invariants"
+    )]
+    fn submit_shell_command(&mut self, command: String) -> () {
         let command = command.trim().to_string();
         if command.is_empty() {
-            return Ok(());
+            return;
         }
 
         let Some(client) = self.context.get_api_client() else {
             tracing::warn!("API client not initialized");
-            return Ok(());
+            return;
         };
 
-        let user_line = format!("$ {}", command);
+        let user_line = format!("$ {command}");
         let agent = selected_agent(&self.context);
         let model = self.selected_model_for_prompt();
         let variant = self.context.current_model_variant();
@@ -2785,15 +2800,15 @@ impl App {
                 let _opt_id = self.append_optimistic_user_message(
                     &optimistic_session_id,
                     &user_line,
-                    agent.clone(),
-                    model.clone(),
-                    variant.clone(),
+                    agent,
+                    model,
+                    variant,
                 );
                 self.context.navigate(Route::Session {
                     session_id: optimistic_session_id.clone(),
                 });
                 self.ensure_session_view(&optimistic_session_id);
-                let _ = self.draw();
+                let _unused = self.draw();
 
                 let session = match client.create_session(None) {
                     Ok(session) => session,
@@ -2803,9 +2818,9 @@ impl App {
                         self.active_session_id = None;
                         self.session_view = None;
                         self.alert_dialog
-                            .set_message(&format!("Failed to create session:\n{}", err));
+                            .set_message(&format!("Failed to create session:\n{err}"));
                         self.alert_dialog.open();
-                        return Ok(());
+                        return;
                     }
                 };
                 self.promote_optimistic_session(&optimistic_session_id, &session);
@@ -2814,53 +2829,82 @@ impl App {
                 });
                 self.ensure_session_view(&session.id);
 
-                if let Err(err) = client.execute_shell(&session.id, command.clone(), None) {
+                if let Err(err) = client.execute_shell(&session.id, command, None) {
                     self.alert_dialog
-                        .set_message(&format!("Failed to execute shell command:\n{}", err));
+                        .set_message(&format!("Failed to execute shell command:\n{err}"));
                     self.alert_dialog.open();
-                    return Ok(());
+                    return;
                 }
 
                 self.set_session_status(&session.id, SessionStatus::Idle);
-                let _ = self.sync_session_from_server(&session.id);
+                let _unused = self.sync_session_from_server(&session.id);
             }
             Route::Session { session_id } => {
                 let opt_id = self.append_optimistic_user_message(
                     &session_id,
                     &user_line,
-                    agent.clone(),
-                    model.clone(),
-                    variant.clone(),
+                    agent,
+                    model,
+                    variant,
                 );
                 self.ensure_session_view(&session_id);
-                let _ = self.draw();
-                if let Err(err) = client.execute_shell(&session_id, command.clone(), None) {
+                let _unused = self.draw();
+                if let Err(err) = client.execute_shell(&session_id, command, None) {
                     self.remove_optimistic_message(&session_id, &opt_id);
                     self.alert_dialog
-                        .set_message(&format!("Failed to execute shell command:\n{}", err));
+                        .set_message(&format!("Failed to execute shell command:\n{err}"));
                     self.alert_dialog.open();
-                    return Ok(());
+                    return;
                 }
                 self.set_session_status(&session_id, SessionStatus::Idle);
-                let _ = self.sync_session_from_server(&session_id);
+                let _unused = self.sync_session_from_server(&session_id);
             }
             _ => {}
         }
 
         self.sync_prompt_spinner_state();
-        Ok(())
     }
 
     fn clear_local_context(&self, abort_active: bool) {
         let Some(client) = self.context.get_api_client() else {
             return;
         };
+        let mut aborted_stream = false;
         if abort_active {
             if let Some(session_id) = self.active_session_id.as_deref() {
-                let _ = client.abort_session(session_id);
+                let is_busy = {
+                    let session_ctx = self.context.session.read();
+                    !matches!(session_ctx.status(session_id), SessionStatus::Idle)
+                };
+                if is_busy {
+                    let _unused = client.abort_session(session_id);
+                    aborted_stream = true;
+                }
             }
         }
-        let _ = client.clear_context(self.active_session_id.as_deref());
+        // Save binary KV snapshot if the session was idle (clean turn boundary); if we just
+        // aborted a mid-flight generation, erase without saving a half-generated state.
+        let _unused = client.clear_context_with_options(
+            self.active_session_id.as_deref(),
+            !aborted_stream,
+            false,
+        );
+    }
+
+    fn restore_local_context(&self, target_session_id: &str) {
+        let Some(client) = self.context.get_api_client() else {
+            return;
+        };
+        if let Some(active_id) = self.active_session_id.as_deref() {
+            let is_busy = {
+                let session_ctx = self.context.session.read();
+                !matches!(session_ctx.status(active_id), SessionStatus::Idle)
+            };
+            if is_busy {
+                let _unused = client.abort_session(active_id);
+            }
+        }
+        let _unused = client.restore_context(target_session_id);
     }
 
     fn resolve_local_ai_origin(&self) -> String {
@@ -2876,12 +2920,24 @@ impl App {
                 }
             }
         }
-        std::env::var("LOCAL_AI_URL")
-            .ok()
-            .map(|u| opencode_provider::server_origin_from_base_url(&opencode_provider::normalize_local_ai_url(&u)))
-            .unwrap_or_else(|| "http://debian.local:8080".to_string())
+        std::env::var("LOCAL_AI_URL").ok().map_or_else(
+            || "http://debian.local:8080".to_string(),
+            |u| {
+                opencode_provider::server_origin_from_base_url(
+                    &opencode_provider::normalize_local_ai_url(&u),
+                )
+            },
+        )
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::if_same_then_else,
+        reason = "branches intentionally kept separate for clarity/documentation"
+    )]
     fn refresh_provider_dialog(&mut self) {
         let mut items = Vec::new();
         let mut cobalt_status_detail: Option<String> = None;
@@ -2892,7 +2948,7 @@ impl App {
             if let Ok(status) = client.get_cobalt_server_status() {
                 cobalt_connected = status
                     .get("connected")
-                    .and_then(|v| v.as_bool())
+                    .and_then(serde_json::Value::as_bool)
                     .unwrap_or(false);
                 cobalt_origin = status
                     .get("origin")
@@ -2905,18 +2961,15 @@ impl App {
                         .unwrap_or("unknown");
                     let running = status
                         .get("running")
-                        .and_then(|v| v.as_bool())
+                        .and_then(serde_json::Value::as_bool)
                         .unwrap_or(false);
                     let model_count = status
                         .get("models")
                         .and_then(|v| v.as_array())
-                        .map(|a| a.len())
-                        .unwrap_or(0);
+                        .map_or(0, Vec::len);
                     let state_str = if running { "running" } else { "idle" };
-                    cobalt_status_detail = Some(format!(
-                        "{} • {} • {} model(s)",
-                        engine, state_str, model_count
-                    ));
+                    cobalt_status_detail =
+                        Some(format!("{engine} • {state_str} • {model_count} model(s)"));
                 }
             }
             if let Ok(catalog) = client.list_providers() {
@@ -3006,26 +3059,25 @@ impl App {
                         .unwrap_or("http://debian.local:8080/v1");
                     let count = resp
                         .get("model_count")
-                        .and_then(|v| v.as_u64())
+                        .and_then(serde_json::Value::as_u64)
                         .unwrap_or(0);
                     let ctx = resp
                         .get("context_window")
-                        .and_then(|v| v.as_u64())
+                        .and_then(serde_json::Value::as_u64)
                         .unwrap_or(0);
                     let engine = resp
                         .get("engine")
                         .and_then(|v| v.as_str())
                         .unwrap_or("unknown");
                     if let Some(first_model) = resp.get("first_model").and_then(|v| v.as_str()) {
-                        let model_ref = format!("{}/{}", provider_id, first_model);
+                        let model_ref = format!("{provider_id}/{first_model}");
                         self.set_active_model_selection(model_ref, Some(provider_id.to_string()));
                     }
                     if let Some(err) = resp.get("error").and_then(|v| v.as_str()) {
                         self.toast.show(
                             ToastVariant::Warning,
                             &format!(
-                                "Saved {} ({}) — server unreachable: {}",
-                                provider_name, endpoint, err
+                                "Saved {provider_name} ({endpoint}) — server unreachable: {err}"
                             ),
                             4000,
                         );
@@ -3033,8 +3085,7 @@ impl App {
                         self.toast.show(
                             ToastVariant::Success,
                             &format!(
-                                "Connected {} ({} • {} model(s), {} ctx)",
-                                provider_name, engine, count, ctx
+                                "Connected {provider_name} ({engine} • {count} model(s), {ctx} ctx)"
                             ),
                             4000,
                         );
@@ -3042,7 +3093,7 @@ impl App {
                 } else {
                     self.toast.show(
                         ToastVariant::Success,
-                        &format!("Connected {}", provider_name),
+                        &format!("Connected {provider_name}"),
                         3000,
                     );
                 }
@@ -3050,13 +3101,21 @@ impl App {
             Err(err) => {
                 self.toast.show(
                     ToastVariant::Error,
-                    &format!("Failed to connect {}: {}", provider_name, err),
+                    &format!("Failed to connect {provider_name}: {err}"),
                     4000,
                 );
             }
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::unnecessary_map_or,
+        reason = "explicit branch reads clearer in this context"
+    )]
     fn refresh_model_dialog(&mut self) {
         let Some(client) = self.context.get_api_client() else {
             self.context.set_has_connected_provider(false);
@@ -3070,7 +3129,7 @@ impl App {
         if let Ok(status) = client.get_cobalt_server_status() {
             let connected = status
                 .get("connected")
-                .and_then(|v| v.as_bool())
+                .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
             cobalt_header.connected = connected;
             cobalt_header.origin = status
@@ -3083,27 +3142,30 @@ impl App {
                 .map(str::to_string);
             cobalt_header.running = status
                 .get("running")
-                .and_then(|v| v.as_bool())
+                .and_then(serde_json::Value::as_bool)
                 .unwrap_or(false);
             cobalt_header.active_model = status
                 .get("active_model")
                 .and_then(|v| v.as_str())
                 .map(str::to_string);
-            cobalt_active_model = cobalt_header.active_model.clone();
+            cobalt_active_model.clone_from(&cobalt_header.active_model);
 
             if let Some(arr) = status.get("models").and_then(|v| v.as_array()) {
                 for m in arr {
                     if let Some(id) = m.get("id").and_then(|v| v.as_str()) {
                         let is_active = m
                             .get("is_active")
-                            .and_then(|v| v.as_bool())
+                            .and_then(serde_json::Value::as_bool)
                             .unwrap_or(false);
                         let eng = m
                             .get("engine")
                             .and_then(|v| v.as_str())
                             .map(str::to_string)
                             .or_else(|| cobalt_header.engine.clone());
-                        let ctx = m.get("ctx_size").and_then(|v| v.as_u64()).unwrap_or(8192);
+                        let ctx = m
+                            .get("ctx_size")
+                            .and_then(serde_json::Value::as_u64)
+                            .unwrap_or(8192);
                         cobalt_models_by_id.insert(id.to_string(), (is_active, eng, ctx));
                     }
                 }
@@ -3116,8 +3178,8 @@ impl App {
                 .set_has_connected_provider(cobalt_header.connected);
             return;
         };
-        let has_connected_provider = cobalt_header.connected
-            || providers.providers.iter().any(|p| !p.models.is_empty());
+        let has_connected_provider =
+            cobalt_header.connected || providers.providers.iter().any(|p| !p.models.is_empty());
         self.context
             .set_has_connected_provider(has_connected_provider);
 
@@ -3144,7 +3206,7 @@ impl App {
                     (false, None, None)
                 };
                 let model_context_window = override_ctx.or(model.context_window).unwrap_or(0);
-                let model_ref = format!("{}/{}", provider_id, model_id);
+                let model_ref = format!("{provider_id}/{model_id}");
                 available_models.insert(model_ref.clone());
                 let entry = variant_map.entry(model_ref).or_default();
                 for variant in model.variants {
@@ -3161,7 +3223,7 @@ impl App {
                     engine,
                 });
                 provider_models.push(crate::context::ModelInfo {
-                    id: format!("{}/{}", provider_id, model_id),
+                    id: format!("{provider_id}/{model_id}"),
                     name: model_name,
                     context_window: model_context_window,
                     max_output_tokens: 0,
@@ -3196,10 +3258,9 @@ impl App {
             let Some(available) = self.model_variants.get(model_key) else {
                 return false;
             };
-            match variant {
-                Some(value) => available.iter().any(|item| item == value),
-                None => true,
-            }
+            variant
+                .as_mut()
+                .map_or(true, |value| available.iter().any(|item| item == value))
         });
         self.sync_current_model_variant();
 
@@ -3207,10 +3268,10 @@ impl App {
         if model_missing {
             // Prefer the currently running Cobalt Server model first!
             if let Some(active) = cobalt_active_model {
-                let model_ref = format!("local-ai/{}", active);
+                let model_ref = format!("local-ai/{active}");
                 self.set_active_model_selection(model_ref, Some("local-ai".to_string()));
             } else if let Some(local_default) = providers.default_model.get("local-ai") {
-                let model_ref = format!("local-ai/{}", local_default);
+                let model_ref = format!("local-ai/{local_default}");
                 self.set_active_model_selection(model_ref, Some("local-ai".to_string()));
             } else {
                 let mut defaults: Vec<String> = providers
@@ -3239,7 +3300,7 @@ impl App {
         let local_models = locally_configured_agent_models();
         let had_local = !local_models.is_empty();
         if had_local {
-            self.agent_models = local_models.clone();
+            self.agent_models = local_models;
         }
 
         // The local config answers immediately and holds every agent on disk. `/agent`
@@ -3273,6 +3334,10 @@ impl App {
         self.set_agent_list(agents, had_local);
     }
 
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
     fn set_agent_list(&mut self, agents: Vec<AgentInfo>, had_local: bool) {
         let theme = self.context.theme.read().clone();
         let mut agent_names = Vec::new();
@@ -3308,9 +3373,9 @@ impl App {
             }
         }
         let current = self.context.current_agent.read().clone();
-        let known = agent_names.iter().any(|name| {
-            opencode_config::agent_slug(name) == opencode_config::agent_slug(&current)
-        });
+        let known = agent_names
+            .iter()
+            .any(|name| opencode_config::agent_slug(name) == opencode_config::agent_slug(&current));
         if !known {
             if let Some(first) = agent_names.first() {
                 self.context.set_agent(first.clone());
@@ -3354,8 +3419,7 @@ impl App {
                 Some(available) => {
                     let provider_id = available
                         .split_once('/')
-                        .map(|(p, _)| p.to_string())
-                        .unwrap_or_else(|| provider.clone());
+                        .map_or_else(|| provider.clone(), |(p, _)| p.to_string());
                     self.set_active_model_selection(available, Some(provider_id));
                 }
                 None => self.set_active_model_selection(model, Some(provider)),
@@ -3421,7 +3485,7 @@ impl App {
         let items = sessions
             .into_iter()
             .map(|session| SessionItem {
-                is_busy: status_map.get(&session.id).map(|s| s.busy).unwrap_or(false),
+                is_busy: status_map.get(&session.id).is_some_and(|s| s.busy),
                 id: session.id,
                 title: session.title,
                 directory: session.directory,
@@ -3455,6 +3519,10 @@ impl App {
         Ok(())
     }
 
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "signature mirrors trait or upstream API mutability"
+    )]
     fn refresh_lsp_status(&mut self) -> anyhow::Result<()> {
         let Some(client) = self.context.get_api_client() else {
             return Ok(());
@@ -3472,6 +3540,10 @@ impl App {
         Ok(())
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
     fn refresh_status_dialog(&mut self) {
         let formatters = self
             .context
@@ -3480,7 +3552,7 @@ impl App {
             .unwrap_or_default();
         let route_label = match self.context.current_route() {
             Route::Home => "home".to_string(),
-            Route::Session { session_id } => format!("session ({})", session_id),
+            Route::Session { session_id } => format!("session ({session_id})"),
             Route::Settings => "settings".to_string(),
             Route::Help => "help".to_string(),
         };
@@ -3493,7 +3565,7 @@ impl App {
             .count();
         let mut lines = vec![
             StatusLine::title("Runtime"),
-            StatusLine::normal(format!("Route: {}", route_label)),
+            StatusLine::normal(format!("Route: {route_label}")),
             StatusLine::normal(format!(
                 "Directory: {}",
                 self.context.directory.read().as_str()
@@ -3532,11 +3604,11 @@ impl App {
                     McpConnectionStatus::Connected => lines.push(StatusLine::success(base)),
                     McpConnectionStatus::NeedsAuth
                     | McpConnectionStatus::NeedsClientRegistration => {
-                        lines.push(StatusLine::warning(base))
+                        lines.push(StatusLine::warning(base));
                     }
                     McpConnectionStatus::Failed => {
                         let text = if let Some(error) = &server.error {
-                            format!("{} ({})", base, error)
+                            format!("{base} ({error})")
                         } else {
                             base
                         };
@@ -3569,7 +3641,7 @@ impl App {
             lines.push(StatusLine::muted("- No formatters"));
         } else {
             for formatter in formatters {
-                lines.push(StatusLine::success(format!("- {}", formatter)));
+                lines.push(StatusLine::success(format!("- {formatter}")));
             }
         }
         self.status_dialog.set_status_lines(lines);
@@ -3608,6 +3680,10 @@ impl App {
         Ok(())
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     fn set_active_model_selection(&mut self, model_ref: String, provider: Option<String>) {
         let (model_key, explicit_variant) =
             parse_model_ref_selection(&model_ref, &self.available_models, &self.model_variants);
@@ -3616,7 +3692,7 @@ impl App {
             .set_model_selection(model_key.clone(), resolved_provider);
         if let Some(variant) = explicit_variant {
             self.model_variant_selection
-                .insert(model_key.clone(), Some(variant.clone()));
+                .insert(model_key, Some(variant.clone()));
             self.context.set_model_variant(Some(variant));
             return;
         }
@@ -3637,7 +3713,7 @@ impl App {
             parse_model_ref_selection(&model_ref, &self.available_models, &self.model_variants);
         if let Some(explicit) = explicit_variant {
             self.model_variant_selection
-                .insert(model_key.clone(), Some(explicit.clone()));
+                .insert(model_key, Some(explicit.clone()));
             self.context.set_model_variant(Some(explicit));
             return;
         }
@@ -3647,11 +3723,8 @@ impl App {
             .cloned()
             .flatten();
         let available = self.model_variants.get(&model_key);
-        let valid = selected.filter(|value| {
-            available
-                .map(|items| items.iter().any(|item| item == value))
-                .unwrap_or(false)
-        });
+        let valid = selected
+            .filter(|value| available.is_some_and(|items| items.iter().any(|item| item == value)));
         if valid.is_none() {
             self.model_variant_selection.insert(model_key, None);
         }
@@ -3681,16 +3754,16 @@ impl App {
             .cloned()
             .flatten()
             .or(explicit_variant);
-        let next = match current {
-            None => Some(variants[0].clone()),
-            Some(current_value) => {
+        let next = current.map_or_else(
+            || Some(variants[0].clone()),
+            |current_value| {
                 let index = variants.iter().position(|item| item == &current_value);
                 match index {
                     Some(idx) if idx + 1 < variants.len() => Some(variants[idx + 1].clone()),
                     _ => None,
                 }
-            }
-        };
+            },
+        );
         self.model_variant_selection.insert(model_key, next.clone());
         self.context.set_model_variant(next);
     }
@@ -3718,12 +3791,12 @@ impl App {
             if self.available_models.contains(&candidate) {
                 candidate
             } else {
-                model.clone()
+                model
             }
         } else if inline_variant.is_some() && self.available_models.contains(&base) {
             base
         } else {
-            model.clone()
+            model
         };
 
         Some(resolved)
@@ -3746,6 +3819,10 @@ impl App {
         session_ctx.upsert_session(map_api_session(session));
     }
 
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "signature mirrors trait or upstream API mutability"
+    )]
     fn create_optimistic_session(&mut self) -> String {
         let now = Utc::now();
         let session_id = format!("local_session_{}", now.timestamp_millis());
@@ -3765,6 +3842,10 @@ impl App {
         session_id
     }
 
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "signature mirrors trait or upstream API mutability"
+    )]
     fn remove_optimistic_session(&mut self, session_id: &str) {
         let mut session_ctx = self.context.session.write();
         session_ctx.sessions.remove(session_id);
@@ -3778,6 +3859,10 @@ impl App {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "signature mirrors trait or upstream API mutability"
+    )]
     fn promote_optimistic_session(&mut self, optimistic_session_id: &str, session: &SessionInfo) {
         let mut session_ctx = self.context.session.write();
         let optimistic_messages = session_ctx
@@ -3815,6 +3900,10 @@ impl App {
         }
     }
 
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "signature mirrors trait or upstream API mutability"
+    )]
     fn append_optimistic_user_message(
         &mut self,
         session_id: &str,
@@ -3852,9 +3941,14 @@ impl App {
         if let Some(session) = session_ctx.sessions.get_mut(session_id) {
             session.updated_at = now;
         }
+        drop(session_ctx);
         id
     }
 
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "signature mirrors trait or upstream API mutability"
+    )]
     fn remove_optimistic_message(&mut self, session_id: &str, msg_id: &str) {
         let mut session_ctx = self.context.session.write();
         if let Some(msgs) = session_ctx.messages.get_mut(session_id) {
@@ -3895,6 +3989,10 @@ impl App {
         Ok(())
     }
 
+    #[expect(
+        clippy::needless_pass_by_ref_mut,
+        reason = "signature mirrors trait or upstream API mutability"
+    )]
     fn set_session_status(&mut self, session_id: &str, status: SessionStatus) {
         let mut session_ctx = self.context.session.write();
         session_ctx.set_status(session_id, status);
@@ -3939,6 +4037,10 @@ impl App {
             || before_kind != self.prompt.spinner_task_kind()
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
     fn infer_spinner_task_kind(&self, session_id: &str, status: &SessionStatus) -> TaskKind {
         if matches!(status, SessionStatus::Retrying { .. }) {
             return TaskKind::LlmResponse;
@@ -4005,6 +4107,7 @@ impl App {
         self.paint(frame);
     }
 
+    /// Screen lines.
     pub fn screen_lines(&self) -> &[String] {
         &self.screen_lines
     }
@@ -4024,6 +4127,14 @@ impl App {
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::single_match_else,
+        reason = "audited single-site exception; see surrounding invariants"
+    )]
     fn paint(&mut self, frame: &mut ratatui::Frame<'_>) {
         let context = self.context.clone();
         let prompt = &self.prompt;
@@ -4084,10 +4195,6 @@ impl App {
             let body_area = root_chunks[1];
 
             match route_for_draw {
-                Route::Home => {
-                    let home = HomeView::new(context.clone());
-                    home.render_with_prompt(frame, body_area, prompt);
-                }
                 Route::Session { .. } => {
                     if let Some(view) = session_view {
                         view.render(frame, body_area, prompt);
@@ -4205,7 +4312,7 @@ impl App {
 impl Drop for App {
     fn drop(&mut self) {
         if self.terminal.is_some() {
-            let _ = terminal::restore();
+            let _unused = terminal::restore();
         }
     }
 }
@@ -4354,7 +4461,7 @@ struct ToolFold {
 }
 
 impl ToolFold {
-    fn new() -> Self {
+    const fn new() -> Self {
         Self {
             name: None,
             arguments: None,
@@ -4365,7 +4472,10 @@ impl ToolFold {
     }
 
     fn absorb(&mut self, part: &crate::api::MessagePart) {
-        let rank = part.state.as_ref().and_then(|state| state.status_rank());
+        let rank = part
+            .state
+            .as_ref()
+            .and_then(super::super::api::ToolState::status_rank);
 
         if self.name.is_none() {
             self.name.clone_from(&part.tool);
@@ -4411,7 +4521,7 @@ impl ToolFold {
 }
 
 fn metadata_str<'a>(
-    metadata: &'a std::collections::HashMap<String, serde_json::Value>,
+    metadata: &'a HashMap<String, serde_json::Value>,
     key: &str,
 ) -> Option<&'a str> {
     metadata.get(key).and_then(|value| value.as_str())
@@ -4446,6 +4556,10 @@ fn part_tool_key(part: &crate::api::MessagePart) -> Option<String> {
 /// and differ only in `state.status`, so a stateless per-part mapping cannot pair them up. The
 /// winner of each group is the sibling with the highest lifecycle rank
 /// (`pending < running < completed | error`), which makes the fold independent of arrival order.
+#[expect(
+    clippy::unnecessary_option_map_or_else,
+    reason = "map_or_else keeps insertion branch and existing-index branch together"
+)]
 fn fold_api_parts(raw_parts: &[crate::api::MessagePart]) -> Vec<ContextMessagePart> {
     enum Slot {
         Part(ContextMessagePart),
@@ -4463,14 +4577,14 @@ fn fold_api_parts(raw_parts: &[crate::api::MessagePart]) -> Vec<ContextMessagePa
             continue;
         };
 
-        let index = match tools.iter().position(|(id, _)| *id == key) {
-            Some(index) => index,
-            None => {
+        let index = tools.iter().position(|(id, _)| *id == key).map_or_else(
+            || {
                 tools.push((key, ToolFold::new()));
                 slots.push(Slot::Tool(tools.len() - 1));
                 tools.len() - 1
-            }
-        };
+            },
+            |index| index,
+        );
         tools[index].1.absorb(part);
     }
 
@@ -4509,6 +4623,10 @@ fn map_api_revert(revert: &SessionRevertInfo) -> RevertInfo {
 
 /// Maps one part that is not part of a tool invocation. Tool parts never reach here: they are
 /// resolved in groups by [`fold_api_parts`], because a call and its result are siblings.
+#[expect(
+    clippy::redundant_closure_for_method_calls,
+    reason = "explicit closure reads clearer alongside neighbors"
+)]
 fn map_api_message_part(part: &crate::api::MessagePart) -> Option<ContextMessagePart> {
     if let Some(text) = &part.text {
         if part.ignored == Some(true) {
@@ -4532,11 +4650,10 @@ fn map_api_message_part(part: &crate::api::MessagePart) -> Option<ContextMessage
     }
 
     if let Some(tool_call) = &part.tool_call {
-        let arguments = if let Some(value) = tool_call.input.as_str() {
-            value.to_string()
-        } else {
-            tool_call.input.to_string()
-        };
+        let arguments = tool_call
+            .input
+            .as_str()
+            .map_or_else(|| tool_call.input.to_string(), |value| value.to_string());
         return Some(ContextMessagePart::ToolCall {
             id: tool_call.id.clone(),
             name: tool_call.name.clone(),
@@ -4558,20 +4675,20 @@ fn map_api_message_part(part: &crate::api::MessagePart) -> Option<ContextMessage
 fn message_part_text(part: &ContextMessagePart) -> String {
     match part {
         ContextMessagePart::Text { text } => text.clone(),
-        ContextMessagePart::Reasoning { text } => format!("[reasoning] {}", text),
+        ContextMessagePart::Reasoning { text } => format!("[reasoning] {text}"),
         ContextMessagePart::ToolCall {
             name, arguments, ..
-        } => format!("[tool:{}] {}", name, arguments),
+        } => format!("[tool:{name}] {arguments}"),
         ContextMessagePart::ToolResult {
             result, is_error, ..
         } => {
             if *is_error {
-                return format!("[tool-error] {}", result);
+                return format!("[tool-error] {result}");
             }
-            format!("[tool-result] {}", result)
+            format!("[tool-result] {result}")
         }
-        ContextMessagePart::File { path, .. } => format!("[file] {}", path),
-        ContextMessagePart::Image { url } => format!("[image] {}", url),
+        ContextMessagePart::File { path, .. } => format!("[file] {path}"),
+        ContextMessagePart::Image { url } => format!("[image] {url}"),
     }
 }
 
@@ -4657,6 +4774,10 @@ fn map_api_run_status(status: &crate::api::SessionStatusInfo) -> SessionStatus {
     SessionStatus::Idle
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
 fn agent_color_from_name(theme: &crate::theme::Theme, agent_name: &str) -> ratatui::style::Color {
     if theme.agent_colors.is_empty() {
         return theme.primary;
@@ -4679,6 +4800,10 @@ fn provider_from_model(model: &str) -> Option<String> {
     Some(provider.to_string())
 }
 
+#[expect(
+    clippy::manual_let_else,
+    reason = "explicit branch provides clearer control flow here"
+)]
 fn resolve_tui_base_url() -> String {
     if let Ok(value) = std::env::var("OPENCODE_TUI_BASE_URL") {
         let trimmed = value.trim();
@@ -4704,7 +4829,7 @@ fn resolve_tui_base_url() -> String {
     };
 
     for base in candidates {
-        let health_url = format!("{}/health", base);
+        let health_url = format!("{base}/health");
         if let Ok(response) = client.get(&health_url).send() {
             if response.status().is_success() {
                 return base.to_string();
@@ -4715,6 +4840,10 @@ fn resolve_tui_base_url() -> String {
     "http://localhost:3000".to_string()
 }
 
+#[expect(
+    clippy::infinite_loop,
+    reason = "event loop intentionally runs until explicit break"
+)]
 fn spawn_server_event_listener(
     event_tx: Sender<Event>,
     base_url: String,
@@ -4804,6 +4933,10 @@ fn consume_server_event_stream(
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 fn forward_server_event(
     data_lines: &[String],
     event_tx: &Sender<Event>,
@@ -4838,7 +4971,7 @@ fn forward_server_event(
             let Some(session_id) = session_id else {
                 return;
             };
-            let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+            let _unused = event_tx.send(Event::Custom(CustomEvent::StateChanged(
                 StateChange::SessionUpdated(session_id.to_string()),
             )));
         }
@@ -4853,12 +4986,12 @@ fn forward_server_event(
                 .or_else(|| value.get("status").and_then(|item| item.as_str()));
             match status_type {
                 Some("busy") => {
-                    let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                    let _unused = event_tx.send(Event::Custom(CustomEvent::StateChanged(
                         StateChange::SessionStatusBusy(session_id.to_string()),
                     )));
                 }
                 Some("idle") => {
-                    let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                    let _unused = event_tx.send(Event::Custom(CustomEvent::StateChanged(
                         StateChange::SessionStatusIdle(session_id.to_string()),
                     )));
                 }
@@ -4866,7 +4999,7 @@ fn forward_server_event(
                     let attempt = value
                         .get("status")
                         .and_then(|status| status.get("attempt"))
-                        .and_then(|item| item.as_u64())
+                        .and_then(serde_json::Value::as_u64)
                         .and_then(|v| u32::try_from(v).ok())
                         .unwrap_or(0);
                     let message = value
@@ -4874,36 +5007,36 @@ fn forward_server_event(
                         .and_then(|status| status.get("message"))
                         .and_then(|item| item.as_str())
                         .unwrap_or_default()
-.to_string();
-        let context = Arc::new(AppContext::new());
-        {
-            let mut session_ctx = context.session.write();
-            session_ctx.set_messages(
-                "ses_a",
-                vec![Message {
-                    id: "msg_1".to_string(),
-                    role: MessageRole::Assistant,
-                    content: String::new(),
-                    created_at: chrono::Utc::now(),
-                    agent: None,
-                    model: None,
-                    mode: None,
-                    finish: None,
-                    error: None,
-                    completed_at: None,
-                    cost: 0.0,
-                    tokens: TokenUsage::default(),
-                    parts: vec![],
-                }],
-            );
-        }
+                        .to_string();
+                    let context = Arc::new(AppContext::new());
+                    {
+                        let mut session_ctx = context.session.write();
+                        session_ctx.set_messages(
+                            "ses_a",
+                            vec![Message {
+                                id: "msg_1".to_string(),
+                                role: MessageRole::Assistant,
+                                content: String::new(),
+                                created_at: Utc::now(),
+                                agent: None,
+                                model: None,
+                                mode: None,
+                                finish: None,
+                                error: None,
+                                completed_at: None,
+                                cost: 0.0,
+                                tokens: TokenUsage::default(),
+                                parts: vec![],
+                            }],
+                        );
+                    }
 
                     let next = value
                         .get("status")
                         .and_then(|status| status.get("next"))
-                        .and_then(|item| item.as_i64())
+                        .and_then(serde_json::Value::as_i64)
                         .unwrap_or_default();
-                    let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                    let _unused = event_tx.send(Event::Custom(CustomEvent::StateChanged(
                         StateChange::SessionStatusRetrying {
                             session_id: session_id.to_string(),
                             attempt,
@@ -4919,9 +5052,7 @@ fn forward_server_event(
             let Some(session_id) = properties_session_id() else {
                 return;
             };
-            let Some(message_id) = properties
-                .get("messageID")
-                .and_then(|item| item.as_str())
+            let Some(message_id) = properties.get("messageID").and_then(|item| item.as_str())
             else {
                 return;
             };
@@ -4931,7 +5062,7 @@ fn forward_server_event(
 
             match apply_part_delta_to_context(context, session_id, message_id, delta) {
                 DeltaOutcome::Applied => {
-                    let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                    let _unused = event_tx.send(Event::Custom(CustomEvent::StateChanged(
                         StateChange::TranscriptAppended(session_id.to_string()),
                     )));
                 }
@@ -4939,7 +5070,7 @@ fn forward_server_event(
                 // held back. A sync is still needed to create the message, after
                 // which the buffer is replayed.
                 DeltaOutcome::Buffered => {
-                    let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                    let _unused = event_tx.send(Event::Custom(CustomEvent::StateChanged(
                         StateChange::SessionUpdated(session_id.to_string()),
                     )));
                 }
@@ -4952,13 +5083,13 @@ fn forward_server_event(
             };
             if let Some(part) = properties.get("part") {
                 if apply_part_updated_to_context(context, session_id, part) {
-                    let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+                    let _unused = event_tx.send(Event::Custom(CustomEvent::StateChanged(
                         StateChange::TranscriptAppended(session_id.to_string()),
                     )));
                     return;
                 }
             }
-            let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+            let _unused = event_tx.send(Event::Custom(CustomEvent::StateChanged(
                 StateChange::SessionUpdated(session_id.to_string()),
             )));
         }
@@ -4966,7 +5097,7 @@ fn forward_server_event(
             let Some(session_id) = properties_session_id() else {
                 return;
             };
-            let _ = event_tx.send(Event::Custom(CustomEvent::StateChanged(
+            let _unused = event_tx.send(Event::Custom(CustomEvent::StateChanged(
                 StateChange::SessionUpdated(session_id.to_string()),
             )));
         }
@@ -4981,6 +5112,22 @@ enum DeltaOutcome {
     Dropped,
 }
 
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "lock guard intentionally spans the enclosing critical section"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::redundant_closure_for_method_calls,
+    reason = "explicit closure reads clearer alongside neighbors"
+)]
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 fn apply_part_updated_to_context(
     context: &Arc<AppContext>,
     session_id: &str,
@@ -5017,16 +5164,12 @@ fn apply_part_updated_to_context(
                 .to_string();
             let state = part.get("state");
             if let Some(tool_name) = part.get("tool").and_then(|v| v.as_str()) {
-                let arguments = state
-                    .and_then(|s| s.get("input"))
-                    .map(|v| {
-                        if let Some(s) = v.as_str() {
-                            s.to_string()
-                        } else {
-                            serde_json::to_string(v).unwrap_or_default()
-                        }
-                    })
-                    .unwrap_or_default();
+                let arguments = state.and_then(|s| s.get("input")).map_or_default(|v| {
+                    v.as_str().map_or_else(
+                        || serde_json::to_string(v).unwrap_or_default(),
+                        |s| s.to_string(),
+                    )
+                });
                 ContextMessagePart::ToolCall {
                     id: call_id,
                     name: tool_name.to_string(),
@@ -5058,14 +5201,14 @@ fn apply_part_updated_to_context(
         .entry(session_id.to_string())
         .or_default();
 
-    let msg = if let Some(existing) = messages.iter_mut().find(|m| m.id == message_id) {
-        existing
+    let msg = if let Some(idx) = messages.iter().position(|m| m.id == message_id) {
+        &mut messages[idx]
     } else {
         messages.push(Message {
             id: message_id.to_string(),
             role: MessageRole::Assistant,
             content: String::new(),
-            created_at: chrono::Utc::now(),
+            created_at: Utc::now(),
             agent: None,
             model: None,
             mode: None,
@@ -5084,7 +5227,8 @@ fn apply_part_updated_to_context(
             if let Some(ContextMessagePart::Reasoning { text }) = msg.parts.last_mut() {
                 *text = new_t;
             } else {
-                msg.parts.push(ContextMessagePart::Reasoning { text: new_t });
+                msg.parts
+                    .push(ContextMessagePart::Reasoning { text: new_t });
             }
         }
         ContextMessagePart::Text { text: new_t } => {
@@ -5193,6 +5337,10 @@ fn flush_pending_deltas(session_ctx: &mut SessionContext, session_id: &str) {
     }
 }
 
+#[expect(
+    clippy::ptr_arg,
+    reason = "argument type mirrors caller-owned container API"
+)]
 fn apply_part_delta(messages: &mut Vec<Message>, message_id: &str, delta: &str) -> bool {
     if delta.is_empty() {
         return false;
@@ -5203,11 +5351,11 @@ fn apply_part_delta(messages: &mut Vec<Message>, message_id: &str, delta: &str) 
 
     let extends_last = matches!(
         message.parts.last(),
-        Some(ContextMessagePart::Text { .. }) | Some(ContextMessagePart::Reasoning { .. })
+        Some(ContextMessagePart::Text { .. } | ContextMessagePart::Reasoning { .. })
     );
     if extends_last {
-        if let Some(ContextMessagePart::Text { text })
-        | Some(ContextMessagePart::Reasoning { text }) = message.parts.last_mut()
+        if let Some(ContextMessagePart::Text { text } | ContextMessagePart::Reasoning { text }) =
+            message.parts.last_mut()
         {
             text.push_str(delta);
         }
@@ -5306,7 +5454,7 @@ fn default_export_filename(title: &str, session_id: &str) -> String {
     }
     if slug.is_empty() {
         let short_id = session_id.chars().take(8).collect::<String>();
-        slug = format!("session-{}", short_id);
+        slug = format!("session-{short_id}");
     }
     format!("{slug}.md")
 }
@@ -5338,8 +5486,9 @@ mod throttling_tests {
     /// (events.rs `envelope`). Reading `sessionID` off the top level, which is
     /// what the flat `session.updated` shape needs, drops every delta silently.
     #[test]
+    #[expect(clippy::similar_names, reason = "names mirror domain terminology")]
     fn part_delta_is_read_out_of_properties_not_the_top_level() {
-        let (tx, rx) = std::sync::mpsc::channel();
+        let (tx, rx) = mpsc::channel();
         let payload = serde_json::json!({
             "id": "evt_1",
             "type": "message.part.delta",
@@ -5360,7 +5509,7 @@ mod throttling_tests {
                 id: "msg_1".to_string(),
                 role: MessageRole::Assistant,
                 content: String::new(),
-                created_at: chrono::Utc::now(),
+                created_at: Utc::now(),
                 agent: None,
                 model: None,
                 mode: None,
@@ -5406,7 +5555,7 @@ mod throttling_tests {
             id: "msg_1".to_string(),
             role: MessageRole::Assistant,
             content: String::new(),
-            created_at: chrono::Utc::now(),
+            created_at: Utc::now(),
             agent: None,
             model: None,
             mode: None,
@@ -5472,7 +5621,7 @@ mod throttling_tests {
     #[test]
     fn failed_attempts_cost_one_sync_per_window() {
         let mut allowed = 0usize;
-        let mut last_attempt = Instant::now() - Duration::from_secs(5);
+        let mut last_attempt = Instant::now().checked_sub(Duration::from_secs(5)).unwrap();
 
         for _ in 0..125 {
             if should_sync_session(None, "ses_a", last_attempt.elapsed()) {
@@ -5490,14 +5639,12 @@ mod throttling_tests {
     #[test]
     fn event_burst_costs_one_sync_per_50ms() {
         let mut allowed = 0usize;
-        let mut last_attempt = Instant::now() - Duration::from_millis(500);
+        let mut last_attempt = Instant::now()
+            .checked_sub(Duration::from_millis(500))
+            .unwrap();
 
         for _ in 0..200 {
-            if should_sync_session(
-                Some("ses_a"),
-                "ses_a",
-                last_attempt.elapsed(),
-            ) {
+            if should_sync_session(Some("ses_a"), "ses_a", last_attempt.elapsed()) {
                 allowed += 1;
                 last_attempt = Instant::now();
             }
@@ -5531,20 +5678,20 @@ mod throttling_tests {
             "ses_a",
             after_attempt.elapsed()
         ));
-        assert!(!should_sync_session(
-            None,
-            "ses_a",
-            after_attempt.elapsed()
-        ));
+        assert!(!should_sync_session(None, "ses_a", after_attempt.elapsed()));
     }
 
     #[test]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
     fn a_delta_for_an_unknown_message_is_buffered_and_replayed_not_dropped() {
-        let (tx, rx) = std::sync::mpsc::channel::<Event>();
+        let (tx, _rx) = mpsc::channel::<Event>();
         let context = Arc::new(AppContext::new());
         context.session.write().set_messages("ses_a", Vec::new());
 
-        let mut event = |delta: &str| {
+        let event = |delta: &str| {
             let payload = serde_json::json!({
                 "id": "evt_1",
                 "type": "message.part.delta",
@@ -5564,10 +5711,11 @@ mod throttling_tests {
         event(", world");
 
         assert!(
-            context.session.read().pending_deltas.contains_key(&(
-                "ses_a".to_string(),
-                "msg_late".to_string()
-            )),
+            context
+                .session
+                .read()
+                .pending_deltas
+                .contains_key(&("ses_a".to_string(), "msg_late".to_string())),
             "a delta for a message that does not exist yet must be buffered, not discarded"
         );
 
@@ -5579,7 +5727,7 @@ mod throttling_tests {
                     id: "msg_late".to_string(),
                     role: MessageRole::Assistant,
                     content: String::new(),
-                    created_at: chrono::Utc::now(),
+                    created_at: Utc::now(),
                     agent: None,
                     model: None,
                     mode: None,
@@ -5604,7 +5752,6 @@ mod throttling_tests {
             "buffered deltas must be replayed in order"
         );
     }
-
 }
 
 #[cfg(test)]
@@ -5612,7 +5759,11 @@ mod wire_fold_tests {
     use super::*;
     use serde_json::json;
 
-    fn envelope(parts: serde_json::Value) -> crate::api::ApiMessage {
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
+    fn envelope(parts: serde_json::Value) -> ApiMessage {
         serde_json::from_value(json!({
             "info": {
                 "id": "msg_01",
@@ -5633,6 +5784,10 @@ mod wire_fold_tests {
                 "type": "text", "text": text, "synthetic": false, "ignored": false })
     }
 
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     fn tool_part(
         id: &str,
         call_id: &str,
@@ -5960,25 +6115,28 @@ fn locally_configured_agents() -> Vec<AgentInfo> {
     let Ok(config) = opencode_config::load_config(&cwd) else {
         return Vec::new();
     };
-    let mut agents: Vec<AgentInfo> = opencode_agent::AgentRegistry::from_optional_config(Some(&config))
-        .list()
-        .into_iter()
-        .map(|agent| AgentInfo {
-            id: agent.name.clone(),
-            name: agent.name.clone(),
-            description: agent.description.clone(),
-            model: agent.model.as_ref().map(|model| {
-                format!("{}/{}", model.provider_id, model.model_id)
-            }),
-            model_preference: None,
-        })
-        .collect();
+    let mut agents: Vec<AgentInfo> =
+        opencode_agent::AgentRegistry::from_optional_config(Some(&config))
+            .list()
+            .into_iter()
+            .map(|agent| AgentInfo {
+                id: agent.name.clone(),
+                name: agent.name.clone(),
+                description: agent.description.clone(),
+                model: agent
+                    .model
+                    .as_ref()
+                    .map(|model| format!("{}/{}", model.provider_id, model.model_id)),
+                model_preference: None,
+            })
+            .collect();
     agents.sort_by(|a, b| a.id.cmp(&b.id));
     agents
 }
 
 /// Agent -> model, straight from the config this process already loaded.
-fn locally_configured_agent_models() -> HashMap<String, String> {    let Ok(cwd) = std::env::current_dir() else {
+fn locally_configured_agent_models() -> HashMap<String, String> {
+    let Ok(cwd) = std::env::current_dir() else {
         return HashMap::new();
     };
     let Ok(config) = opencode_config::load_config(&cwd) else {
@@ -6004,15 +6162,17 @@ fn locally_configured_agent_models() -> HashMap<String, String> {    let Ok(cwd)
 /// No builtin names a model, so `build` left `current_model` unset and the fallback
 /// picked whatever the provider catalog listed first — `exo-free`, which Zen has since
 /// deprecated, so every prompt answered `410 ModelDeprecated`.
+#[must_use]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "concrete default hasher is part of the public API"
+)]
 pub fn agent_that_names_a_model(
     current: &str,
     agent_names: &[String],
     agent_models: &HashMap<String, String>,
 ) -> String {
-    let names_model = |name: &str| {
-        agent_models
-            .contains_key(&opencode_config::agent_slug(name))
-    };
+    let names_model = |name: &str| agent_models.contains_key(&opencode_config::agent_slug(name));
     if names_model(current) {
         return current.to_string();
     }

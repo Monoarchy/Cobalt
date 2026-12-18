@@ -8,6 +8,8 @@ use ratatui::{
 
 use crate::theme::Theme;
 
+/// Skill list dialog.
+#[derive(Debug)]
 pub struct SkillListDialog {
     skills: Vec<String>,
     filtered: Vec<usize>,
@@ -17,6 +19,8 @@ pub struct SkillListDialog {
 }
 
 impl SkillListDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         let mut state = ListState::default();
         state.select(Some(0));
@@ -29,37 +33,45 @@ impl SkillListDialog {
         }
     }
 
+    /// Set skills.
     pub fn set_skills(&mut self, mut skills: Vec<String>) {
-        skills.sort_by(|a, b| a.to_ascii_lowercase().cmp(&b.to_ascii_lowercase()));
+        skills.sort_by_key(|a| a.to_ascii_lowercase());
         skills.dedup_by(|a, b| a.eq_ignore_ascii_case(b));
         self.skills = skills;
         self.filter();
     }
 
+    /// Open.
     pub fn open(&mut self) {
         self.open = true;
         self.query.clear();
         self.filter();
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Handle input.
     pub fn handle_input(&mut self, c: char) {
         self.query.push(c);
         self.filter();
     }
 
+    /// Handle backspace.
     pub fn handle_backspace(&mut self) {
         self.query.pop();
         self.filter();
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected > 0 {
@@ -68,6 +80,7 @@ impl SkillListDialog {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected < self.filtered.len().saturating_sub(1) {
@@ -76,6 +89,7 @@ impl SkillListDialog {
         }
     }
 
+    /// Selected skill.
     pub fn selected_skill(&self) -> Option<&str> {
         let idx = self.state.selected().and_then(|s| self.filtered.get(s))?;
         self.skills.get(*idx).map(String::as_str)
@@ -97,7 +111,8 @@ impl SkillListDialog {
         });
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -145,7 +160,7 @@ impl SkillListDialog {
             self.filtered
                 .iter()
                 .filter_map(|idx| self.skills.get(*idx))
-                .map(|skill| ListItem::new(Line::from(format!("/{}", skill))))
+                .map(|skill| ListItem::new(Line::from(format!("/{skill}"))))
                 .collect::<Vec<_>>()
         };
 
@@ -176,4 +191,3 @@ impl Default for SkillListDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 
 use crate::{
     ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, StreamEvent, StreamResult,
@@ -9,23 +8,23 @@ use crate::{
 const COHERE_API_URL: &str = "https://api.cohere.ai/v2/chat";
 
 #[derive(Debug)]
+/// Cohere provider.
 pub struct CohereProvider {
-    client: Client,
     api_key: String,
     models: Vec<ModelInfo>,
 }
 
 impl CohereProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
             api_key: api_key.into(),
             models: vec![
                 ModelInfo {
                     id: "command-r-plus-08-2024".to_string(),
                     name: "Command R+".to_string(),
                     provider: "cohere".to_string(),
-                    context_window: 128000,
+                    context_window: 128_000,
                     max_output_tokens: 4096,
                     supports_vision: false,
                     supports_tools: true,
@@ -36,7 +35,7 @@ impl CohereProvider {
                     id: "command-r-08-2024".to_string(),
                     name: "Command R".to_string(),
                     provider: "cohere".to_string(),
-                    context_window: 128000,
+                    context_window: 128_000,
                     max_output_tokens: 4096,
                     supports_vision: false,
                     supports_tools: true,
@@ -72,10 +71,10 @@ impl CohereProvider {
 
 #[async_trait]
 impl Provider for CohereProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "cohere"
     }
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Cohere"
     }
     fn models(&self) -> Vec<ModelInfo> {
@@ -100,7 +99,7 @@ impl Provider for CohereProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         response
@@ -128,7 +127,7 @@ impl Provider for CohereProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let stream = response
@@ -137,8 +136,7 @@ impl Provider for CohereProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if let Some(event) = crate::stream::parse_openai_sse(data) {
                                 return Ok(event);
                             }

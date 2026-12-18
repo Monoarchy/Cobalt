@@ -9,13 +9,20 @@ use ratatui::{
 use crate::theme::Theme;
 
 #[derive(Clone, Debug)]
+/// Timeline entry.
 pub struct TimelineEntry {
+    /// Message id.
     pub message_id: String,
+    /// Ole.
     pub role: String,
+    /// Preview.
     pub preview: String,
+    /// Timestamp.
     pub timestamp: String,
 }
 
+/// Timeline dialog.
+#[derive(Debug)]
 pub struct TimelineDialog {
     entries: Vec<TimelineEntry>,
     state: ListState,
@@ -23,6 +30,8 @@ pub struct TimelineDialog {
 }
 
 impl TimelineDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             entries: Vec::new(),
@@ -31,6 +40,7 @@ impl TimelineDialog {
         }
     }
 
+    /// Open.
     pub fn open(&mut self, entries: Vec<TimelineEntry>) {
         self.entries = entries;
         self.state.select(if self.entries.is_empty() {
@@ -41,14 +51,18 @@ impl TimelineDialog {
         self.open = true;
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         if let Some(i) = self.state.selected() {
             if i > 0 {
@@ -57,6 +71,7 @@ impl TimelineDialog {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         if let Some(i) = self.state.selected() {
             if i < self.entries.len().saturating_sub(1) {
@@ -65,15 +80,20 @@ impl TimelineDialog {
         }
     }
 
+    #[must_use]
+    /// Selected entry.
     pub fn selected_entry(&self) -> Option<&TimelineEntry> {
         self.state.selected().and_then(|i| self.entries.get(i))
     }
 
+    #[must_use]
+    /// Selected message id.
     pub fn selected_message_id(&self) -> Option<&str> {
         self.selected_entry().map(|e| e.message_id.as_str())
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -99,7 +119,7 @@ impl TimelineDialog {
             frame.render_widget(empty, inner);
             return;
         }
-        let items: Vec<ListItem> = self
+        let items: Vec<ListItem<'_>> = self
             .entries
             .iter()
             .map(|entry| {
@@ -109,10 +129,7 @@ impl TimelineDialog {
                     _ => "[S]",
                 };
                 ListItem::new(Line::from(vec![
-                    Span::styled(
-                        format!("{} ", role_icon),
-                        Style::default().fg(theme.primary),
-                    ),
+                    Span::styled(format!("{role_icon} "), Style::default().fg(theme.primary)),
                     Span::styled(&entry.preview, Style::default().fg(theme.text)),
                     Span::styled(
                         format!("  {}", entry.timestamp),
@@ -139,4 +156,3 @@ impl Default for TimelineDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

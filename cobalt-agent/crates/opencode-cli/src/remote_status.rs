@@ -11,20 +11,26 @@
 use std::time::{Duration, Instant};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Remote drain.
 pub enum RemoteDrain {
+    /// Idle variant.
     Idle,
+    /// Timed out variant.
     TimedOut,
+    /// Unreachable variant.
     Unreachable,
 }
 
 /// Pure predicate over a decoded `GET /session/status` body.
+#[must_use]
 pub fn is_busy(body: &serde_json::Value, session_id: &str) -> bool {
     body.get(session_id)
         .and_then(|entry| entry.get("busy"))
-        .and_then(|v| v.as_bool())
+        .and_then(serde_json::Value::as_bool)
         .unwrap_or(false)
 }
 
+/// Wait remote idle.
 pub async fn wait_remote_idle(
     client: &reqwest::Client,
     base_url: &str,

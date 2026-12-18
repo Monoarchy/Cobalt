@@ -1,4 +1,5 @@
 mod app_context;
+/// Keybind module.
 pub mod keybind;
 mod session_context;
 

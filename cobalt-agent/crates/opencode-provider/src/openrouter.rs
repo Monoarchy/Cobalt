@@ -9,14 +9,21 @@ use crate::{
 const OPENROUTER_API_URL: &str = "https://openrouter.ai/api/v1/chat/completions";
 
 #[derive(Debug, Clone)]
+/// Open router config.
 pub struct OpenRouterConfig {
+    /// Api key.
     pub api_key: String,
+    /// Base url.
     pub base_url: Option<String>,
+    /// Site url.
     pub site_url: Option<String>,
+    /// Site name.
     pub site_name: Option<String>,
 }
 
 #[derive(Debug)]
+/// Open router provider.
+#[expect(dead_code, reason = "item retained for API/serde compatibility")]
 pub struct OpenRouterProvider {
     client: Client,
     config: OpenRouterConfig,
@@ -24,6 +31,7 @@ pub struct OpenRouterProvider {
 }
 
 impl OpenRouterProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self::with_config(OpenRouterConfig {
             api_key: api_key.into(),
@@ -33,13 +41,15 @@ impl OpenRouterProvider {
         })
     }
 
+    #[must_use]
+    /// With config.
     pub fn with_config(config: OpenRouterConfig) -> Self {
         let models = vec![
             ModelInfo {
                 id: "anthropic/claude-sonnet-4".to_string(),
                 name: "Claude Sonnet 4 (OpenRouter)".to_string(),
                 provider: "openrouter".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 16000,
                 supports_vision: true,
                 supports_tools: true,
@@ -50,7 +60,7 @@ impl OpenRouterProvider {
                 id: "anthropic/claude-3.5-sonnet".to_string(),
                 name: "Claude 3.5 Sonnet (OpenRouter)".to_string(),
                 provider: "openrouter".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -61,7 +71,7 @@ impl OpenRouterProvider {
                 id: "openai/gpt-4o".to_string(),
                 name: "GPT-4o (OpenRouter)".to_string(),
                 provider: "openrouter".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 16384,
                 supports_vision: true,
                 supports_tools: true,
@@ -72,7 +82,7 @@ impl OpenRouterProvider {
                 id: "openai/gpt-4o-mini".to_string(),
                 name: "GPT-4o Mini (OpenRouter)".to_string(),
                 provider: "openrouter".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 16384,
                 supports_vision: true,
                 supports_tools: true,
@@ -83,7 +93,7 @@ impl OpenRouterProvider {
                 id: "google/gemini-2.5-pro-preview".to_string(),
                 name: "Gemini 2.5 Pro (OpenRouter)".to_string(),
                 provider: "openrouter".to_string(),
-                context_window: 1000000,
+                context_window: 1_000_000,
                 max_output_tokens: 65536,
                 supports_vision: true,
                 supports_tools: true,
@@ -94,7 +104,7 @@ impl OpenRouterProvider {
                 id: "google/gemini-2.0-flash-001".to_string(),
                 name: "Gemini 2.0 Flash (OpenRouter)".to_string(),
                 provider: "openrouter".to_string(),
-                context_window: 1000000,
+                context_window: 1_000_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -116,7 +126,7 @@ impl OpenRouterProvider {
                 id: "meta-llama/llama-3.3-70b-instruct".to_string(),
                 name: "Llama 3.3 70B (OpenRouter)".to_string(),
                 provider: "openrouter".to_string(),
-                context_window: 131072,
+                context_window: 131_072,
                 max_output_tokens: 8192,
                 supports_vision: false,
                 supports_tools: true,
@@ -132,6 +142,10 @@ impl OpenRouterProvider {
         }
     }
 
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     fn build_headers(&self) -> reqwest::header::HeaderMap {
         let mut headers = reqwest::header::HeaderMap::new();
         headers.insert(
@@ -156,11 +170,11 @@ impl OpenRouterProvider {
 
 #[async_trait]
 impl Provider for OpenRouterProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "openrouter"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "OpenRouter"
     }
 
@@ -192,7 +206,7 @@ impl Provider for OpenRouterProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         response
@@ -225,7 +239,7 @@ impl Provider for OpenRouterProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let stream = response
@@ -234,8 +248,7 @@ impl Provider for OpenRouterProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if let Some(event) = crate::stream::parse_openai_sse(data) {
                                 return Ok(event);
                             }

@@ -29,6 +29,14 @@ fn app() -> App {
     routes::router().with_state(Arc::new(ServerState::new()))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
+#[expect(
+    clippy::panic,
+    reason = "unreachable state guarded by prior validation"
+)]
 async fn post_json(app: &App, path: &str, body: Value) -> (StatusCode, Value) {
     let request = Request::builder()
         .method("POST")
@@ -57,6 +65,10 @@ async fn post_json(app: &App, path: &str, body: Value) -> (StatusCode, Value) {
     (status, parsed)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 async fn get_json(app: &App, path: &str) -> (StatusCode, Value) {
     let request = Request::builder()
         .method("GET")
@@ -77,9 +89,13 @@ async fn get_json(app: &App, path: &str) -> (StatusCode, Value) {
 }
 
 /// Create a session and return its id, asserting the create call itself succeeded.
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 async fn new_session(app: &App) -> String {
     let (status, body) = post_json(app, "/session", json!({ "title": "wire-contract" })).await;
-    assert_eq!(status, StatusCode::OK, "session create failed: {}", body);
+    assert_eq!(status, StatusCode::OK, "session create failed: {body}");
     body["id"]
         .as_str()
         .expect("created session must expose an id")
@@ -87,10 +103,14 @@ async fn new_session(app: &App) -> String {
 }
 
 /// The 400 body shape every malformed-payload test asserts on.
+#[expect(
+    clippy::panic,
+    reason = "unreachable state guarded by prior validation"
+)]
 fn error_message(body: &Value) -> String {
     body["error"]["message"]
         .as_str()
-        .unwrap_or_else(|| panic!("400 body must carry error.message, got {}", body))
+        .unwrap_or_else(|| panic!("400 body must carry error.message, got {body}"))
         .to_string()
 }
 
@@ -112,22 +132,20 @@ async fn create_session_accepts_agent() {
     )
     .await;
 
-    assert_eq!(status, StatusCode::OK, "create failed: {}", body);
+    assert_eq!(status, StatusCode::OK, "create failed: {body}");
     assert_eq!(
         body["agent"].as_str(),
         Some("gilfoyle"),
-        "the created session must reflect the requested agent, got {}",
-        body
+        "the created session must reflect the requested agent, got {body}"
     );
 
     let id = body["id"].as_str().expect("session id").to_string();
-    let (get_status, fetched) = get_json(&app, &format!("/session/{}", id)).await;
+    let (get_status, fetched) = get_json(&app, &format!("/session/{id}")).await;
     assert_eq!(get_status, StatusCode::OK);
     assert_eq!(
         fetched["agent"].as_str(),
         Some("gilfoyle"),
-        "the agent must be persisted, not just echoed on create: {}",
-        fetched
+        "the agent must be persisted, not just echoed on create: {fetched}"
     );
 }
 
@@ -144,35 +162,28 @@ async fn session_status_exposes_type_field() {
     let id = new_session(&app).await;
 
     let (status, body) = get_json(&app, "/session/status").await;
-    assert_eq!(status, StatusCode::OK, "status failed: {}", body);
+    assert_eq!(status, StatusCode::OK, "status failed: {body}");
 
     let entry = body
         .get(&id)
-        .unwrap_or_else(|| panic!("session {} missing from status map {}", id, body));
+        .unwrap_or_else(|| panic!("session {id} missing from status map {body}"));
     let run_type = entry["type"]
         .as_str()
         .unwrap_or_else(|| {
-            panic!(
-                "every status entry must expose `type`; got {} for session {}",
-                entry, id
-            )
+            panic!("every status entry must expose `type`; got {entry} for session {id}")
         })
         .to_string();
 
     assert!(
         ["idle", "busy", "retry"].contains(&run_type.as_str()),
-        "`type` must be one of idle/busy/retry, got {:?} in {}",
-        run_type,
-        entry
+        "`type` must be one of idle/busy/retry, got {run_type:?} in {entry}"
     );
 
     // The pre-existing fields are a superset current consumers read; they must survive.
     for field in ["status", "idle", "busy"] {
         assert!(
             entry.get(field).is_some(),
-            "`{}` was removed from the status entry; existing consumers read it: {}",
-            field,
-            entry
+            "`{field}` was removed from the status entry; existing consumers read it: {entry}"
         );
     }
 }
@@ -190,7 +201,7 @@ async fn send_message_accepts_reference_parts_array() {
 
     let (status, body) = post_json(
         &app,
-        &format!("/session/{}/message", id),
+        &format!("/session/{id}/message"),
         json!({ "parts": [{ "type": "text", "text": "say hi" }] }),
     )
     .await;
@@ -198,14 +209,12 @@ async fn send_message_accepts_reference_parts_array() {
     assert_ne!(
         status,
         StatusCode::UNPROCESSABLE_ENTITY,
-        "the reference parts[] payload must not be rejected as unprocessable: {}",
-        body
+        "the reference parts[] payload must not be rejected as unprocessable: {body}"
     );
-    assert_eq!(status, StatusCode::OK, "parts[] send failed: {}", body);
+    assert_eq!(status, StatusCode::OK, "parts[] send failed: {body}");
     assert!(
         body.get("info").is_some(),
-        "a successful send must return the message envelope: {}",
-        body
+        "a successful send must return the message envelope: {body}"
     );
 }
 
@@ -215,7 +224,7 @@ async fn send_message_accepts_reference_parts_array() {
 async fn send_message_accepts_model_as_string_and_as_object() {
     let app = app();
     let id = new_session(&app).await;
-    let path = format!("/session/{}/message", id);
+    let path = format!("/session/{id}/message");
 
     let (string_status, string_body) = post_json(
         &app,
@@ -226,9 +235,7 @@ async fn send_message_accepts_model_as_string_and_as_object() {
     assert_ne!(
         string_status,
         StatusCode::UNPROCESSABLE_ENTITY,
-        "a bare-string model must be accepted, got {}: {}",
-        string_status,
-        string_body
+        "a bare-string model must be accepted, got {string_status}: {string_body}"
     );
 
     let (object_status, object_body) = post_json(
@@ -243,14 +250,12 @@ async fn send_message_accepts_model_as_string_and_as_object() {
     assert_ne!(
         object_status,
         StatusCode::UNPROCESSABLE_ENTITY,
-        "a {{providerID, modelID}} model object must be accepted, got {}: {}",
-        object_status,
-        object_body
+        "a {{providerID, modelID}} model object must be accepted, got {object_status}: {object_body}"
     );
     assert_eq!(
-        object_status, StatusCode::OK,
-        "object model send failed: {}",
-        object_body
+        object_status,
+        StatusCode::OK,
+        "object model send failed: {object_body}"
     );
 }
 
@@ -263,19 +268,17 @@ async fn send_message_rejects_missing_content_and_parts() {
     let app = app();
     let id = new_session(&app).await;
 
-    let (status, body) = post_json(&app, &format!("/session/{}/message", id), json!({})).await;
+    let (status, body) = post_json(&app, &format!("/session/{id}/message"), json!({})).await;
 
     assert_eq!(
         status,
         StatusCode::BAD_REQUEST,
-        "an empty body must be rejected as 400, not 422/500/silent-success: {}",
-        body
+        "an empty body must be rejected as 400, not 422/500/silent-success: {body}"
     );
     let message = error_message(&body);
     assert!(
         message.contains("content") && message.contains("parts"),
-        "the 400 body must name both accepted fields, got {:?}",
-        message
+        "the 400 body must name both accepted fields, got {message:?}"
     );
 }
 
@@ -286,7 +289,7 @@ async fn send_message_rejects_empty_parts_array() {
 
     let (status, body) = post_json(
         &app,
-        &format!("/session/{}/message", id),
+        &format!("/session/{id}/message"),
         json!({ "parts": [] }),
     )
     .await;
@@ -294,8 +297,7 @@ async fn send_message_rejects_empty_parts_array() {
     assert_eq!(
         status,
         StatusCode::BAD_REQUEST,
-        "`parts: []` carries no content and must be rejected as 400: {}",
-        body
+        "`parts: []` carries no content and must be rejected as 400: {body}"
     );
     error_message(&body);
 }
@@ -307,7 +309,7 @@ async fn send_message_rejects_malformed_part_naming_index() {
 
     let (status, body) = post_json(
         &app,
-        &format!("/session/{}/message", id),
+        &format!("/session/{id}/message"),
         json!({
             "parts": [
                 { "type": "text", "text": "fine" },
@@ -320,14 +322,12 @@ async fn send_message_rejects_malformed_part_naming_index() {
     assert_eq!(
         status,
         StatusCode::BAD_REQUEST,
-        "a malformed part must be rejected as 400: {}",
-        body
+        "a malformed part must be rejected as 400: {body}"
     );
     let message = error_message(&body);
     assert!(
         message.contains('1'),
-        "the 400 body must name the offending index 1, got {:?}",
-        message
+        "the 400 body must name the offending index 1, got {message:?}"
     );
 }
 
@@ -336,12 +336,12 @@ async fn send_message_rejects_malformed_part_naming_index() {
 // --------------------------------------------------------------------------------------
 
 /// `GET /session/:id/message` was migrated to `[{info, parts}]` but
-/// `POST /session/:id/message` still answered with a flat snake_case `MessageInfo`.
+/// `POST /session/:id/message` still answered with a flat `snake_case` `MessageInfo`.
 #[tokio::test]
 async fn send_message_response_matches_list_envelope() {
     let app = app();
     let id = new_session(&app).await;
-    let path = format!("/session/{}/message", id);
+    let path = format!("/session/{id}/message");
 
     let (post_status, posted) = post_json(
         &app,
@@ -349,7 +349,7 @@ async fn send_message_response_matches_list_envelope() {
         json!({ "parts": [{ "type": "text", "text": "envelope check" }] }),
     )
     .await;
-    assert_eq!(post_status, StatusCode::OK, "send failed: {}", posted);
+    assert_eq!(post_status, StatusCode::OK, "send failed: {posted}");
 
     let mut post_keys: Vec<&str> = posted
         .as_object()
@@ -361,14 +361,16 @@ async fn send_message_response_matches_list_envelope() {
     assert_eq!(
         post_keys,
         vec!["info", "parts"],
-        "POST must nest exactly {{info, parts}} like GET does, got {:?}",
-        post_keys
+        "POST must nest exactly {{info, parts}} like GET does, got {post_keys:?}"
     );
 
     let (get_status, listed) = get_json(&app, &path).await;
     assert_eq!(get_status, StatusCode::OK);
     let listed = listed.as_array().expect("list must be an array");
-    assert!(!listed.is_empty(), "the send should have produced a message");
+    assert!(
+        !listed.is_empty(),
+        "the send should have produced a message"
+    );
 
     for entry in listed {
         let mut keys: Vec<&str> = entry
@@ -381,15 +383,16 @@ async fn send_message_response_matches_list_envelope() {
         assert_eq!(
             keys,
             vec!["info", "parts"],
-            "POST and GET disagree on the envelope for the same resource: {:?}",
-            keys
+            "POST and GET disagree on the envelope for the same resource: {keys:?}"
         );
     }
 
     // The two endpoints must agree on the identity of the message that was just created.
     let posted_id = posted["info"]["id"].as_str().expect("info.id");
     assert!(
-        listed.iter().any(|e| e["info"]["id"].as_str() == Some(posted_id)),
+        listed
+            .iter()
+            .any(|e| e["info"]["id"].as_str() == Some(posted_id)),
         "the message returned by POST must appear in the GET list"
     );
 }

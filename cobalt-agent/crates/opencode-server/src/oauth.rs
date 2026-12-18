@@ -6,21 +6,29 @@ use opencode_provider::{AuthError, AuthInfo, AuthManager, AuthMethodType, Author
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Auth method info.
 pub struct AuthMethodInfo {
     #[serde(rename = "type")]
+    /// Method type.
     pub method_type: String,
+    /// Label.
     pub label: String,
 }
 
+/// Provider auth.
+#[derive(Debug)]
 pub struct ProviderAuth {
     auth_manager: Arc<AuthManager>,
 }
 
 impl ProviderAuth {
-    pub fn new(auth_manager: Arc<AuthManager>) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(auth_manager: Arc<AuthManager>) -> Self {
         Self { auth_manager }
     }
 
+    /// Methods.
     pub async fn methods(loader: &PluginLoader) -> HashMap<String, Vec<AuthMethodInfo>> {
         let bridges = loader.auth_bridges().await;
         bridges
@@ -39,6 +47,11 @@ impl ProviderAuth {
             .collect()
     }
 
+    /// Authorize.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn authorize(
         loader: &PluginLoader,
         provider_id: &str,
@@ -66,6 +79,11 @@ impl ProviderAuth {
         })
     }
 
+    /// Callback.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn callback(
         &self,
         loader: &PluginLoader,
@@ -130,7 +148,7 @@ impl ProviderAuth {
                 AuthInfo::OAuth {
                     access,
                     refresh,
-                    expires: result.get("expires").and_then(|v| v.as_i64()),
+                    expires: result.get("expires").and_then(serde_json::Value::as_i64),
                     account_id: result
                         .get("accountId")
                         .and_then(|v| v.as_str())
@@ -146,12 +164,14 @@ impl ProviderAuth {
         Ok(())
     }
 
+    /// Set api key.
     pub async fn set_api_key(&self, provider_id: &str, key: String) {
         self.auth_manager
             .set(provider_id, AuthInfo::Api { key })
             .await;
     }
 
+    /// Emove.
     pub async fn remove(&self, provider_id: &str) {
         self.auth_manager.remove(provider_id).await;
     }

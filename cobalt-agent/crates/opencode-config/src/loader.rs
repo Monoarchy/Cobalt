@@ -9,13 +9,18 @@ use std::collections::HashMap;
 use std::env;
 use std::fs;
 use std::path::{Path, PathBuf};
+use std::sync::LazyLock;
 
+/// Config loader.
+#[derive(Debug)]
 pub struct ConfigLoader {
     config: Config,
     config_paths: Vec<PathBuf>,
 }
 
 impl ConfigLoader {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             config: Config::default(),
@@ -24,10 +29,16 @@ impl ConfigLoader {
     }
 
     /// Current merged config (for tests and inspection).
+    #[must_use]
     pub fn get_config(&self) -> Config {
         self.config.clone()
     }
 
+    /// Load from str.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn load_from_str(&mut self, content: &str) -> Result<()> {
         let config: Config =
             parse_jsonc(content).with_context(|| "Failed to parse config content")?;
@@ -35,6 +46,15 @@ impl ConfigLoader {
         Ok(())
     }
 
+    /// Load from file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
     pub fn load_from_file<P: AsRef<Path>>(&mut self, path: P) -> Result<()> {
         let path = path.as_ref();
         if !path.exists() {
@@ -42,7 +62,7 @@ impl ConfigLoader {
         }
 
         let content = fs::read_to_string(path)
-            .with_context(|| format!("Failed to read config file: {:?}", path))?;
+            .with_context(|| format!("Failed to read config file: {}", path.display()))?;
 
         // Apply {env:VAR} substitution
         let content = substitute_env_vars(&content);
@@ -50,20 +70,25 @@ impl ConfigLoader {
         // Apply {file:path} substitution
         let base_dir = path.parent().unwrap_or(Path::new("."));
         let content = resolve_file_references(&content, base_dir)
-            .with_context(|| format!("Failed to resolve file references in: {:?}", path))?;
+            .with_context(|| format!("Failed to resolve file references in: {}", path.display()))?;
 
         if content.trim().is_empty() {
             return Ok(());
         }
 
         let config: Config = parse_jsonc(&content)
-            .with_context(|| format!("Failed to parse config file: {:?}", path))?;
+            .with_context(|| format!("Failed to parse config file: {}", path.display()))?;
 
         self.config.merge(config);
         self.config_paths.push(path.to_path_buf());
         Ok(())
     }
 
+    /// Load global.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn load_global(&mut self) -> Result<()> {
         let global_config_path = get_global_config_path();
 
@@ -79,15 +104,15 @@ impl ConfigLoader {
     }
 
     /// Merge agent definitions from the oh-my-openagent config.
-    ///
-    /// oh-my-opencode keeps its agents in `~/.omo/omo.jsonc` (and
-    /// `~/.config/omo/omo.jsonc`), not in the opencode config. Without this the
-    /// agents it owns fall back to built-in defaults, so a model chosen in that
-    /// file never reaches the TUI.
     fn load_omo_agent_config(&mut self) {
         apply_omo_agent_config(&mut self.config, &mut self.config_paths);
     }
 
+    /// Load project.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn load_project<P: AsRef<Path>>(&mut self, project_dir: P) -> Result<()> {
         let input = project_dir.as_ref();
         let start_dir = if input.is_dir() {
@@ -95,8 +120,7 @@ impl ConfigLoader {
         } else {
             input
                 .parent()
-                .map(|p| p.to_path_buf())
-                .unwrap_or_else(|| input.to_path_buf())
+                .map_or_else(|| input.to_path_buf(), Path::to_path_buf)
         };
         let start_dir = normalize_existing_path(&start_dir);
         let stop_dir = detect_worktree_stop(&start_dir);
@@ -117,6 +141,11 @@ impl ConfigLoader {
         Ok(())
     }
 
+    /// Load from env.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn load_from_env(&mut self) -> Result<()> {
         if let Ok(config_path) = env::var("COBALT_CONFIG") {
             self.load_from_file(&config_path)?;
@@ -125,7 +154,11 @@ impl ConfigLoader {
         Ok(())
     }
 
-    /// Load inline config content from COBALT_CONFIG_CONTENT env var.
+    /// Load inline config content from `COBALT_CONFIG_CONTENT` env var.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn load_from_env_content(&mut self) -> Result<()> {
         if let Ok(config_content) = env::var("COBALT_CONFIG_CONTENT") {
             self.load_from_str(&config_content)?;
@@ -137,12 +170,17 @@ impl ConfigLoader {
     /// Loads all config sources synchronously (without remote wellknown).
     /// Merge order (TS parity):
     /// 1. Global config (~/.config/opencode/opencode.json{,c})
-    /// 2. Custom config (OPENCODE_CONFIG)
+    /// 2. Custom config (`OPENCODE_CONFIG`)
     /// 3. Project config (opencode.json{,c})
     /// 4. .opencode directories (agents, commands, plugins, modes, config)
-    /// 5. Inline config (OPENCODE_CONFIG_CONTENT)
+    /// 5. Inline config (`OPENCODE_CONFIG_CONTENT`)
     /// 6. Managed config directory (enterprise, highest priority)
+    ///
     /// Then: legacy migrations, flag overrides, plugin dedup
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn load_all<P: AsRef<Path>>(&mut self, project_dir: P) -> Result<Config> {
         let project_dir = project_dir.as_ref();
 
@@ -213,6 +251,7 @@ impl ConfigLoader {
 
         // Apply legacy migrations and flag overrides
         apply_post_load_transforms(&mut self.config);
+        self.load_omo_agent_config();
 
         Ok(self.config.clone())
     }
@@ -221,11 +260,15 @@ impl ConfigLoader {
     /// Merge order (low -> high precedence):
     /// 1. Remote .well-known/opencode (org defaults) -- lowest priority
     /// 2. Global config (~/.config/opencode/opencode.json{,c})
-    /// 3. Custom config (OPENCODE_CONFIG)
+    /// 3. Custom config (`OPENCODE_CONFIG`)
     /// 4. Project config (opencode.json{,c})
     /// 5. .opencode directories
-    /// 6. Inline config (OPENCODE_CONFIG_CONTENT)
+    /// 6. Inline config (`OPENCODE_CONFIG_CONTENT`)
     /// 7. Managed config directory (enterprise, highest priority)
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn load_all_with_remote<P: AsRef<Path>>(&mut self, project_dir: P) -> Result<Config> {
         let wellknown_config = crate::wellknown::load_wellknown().await;
         self.config.merge(wellknown_config);
@@ -246,10 +289,14 @@ impl ConfigLoader {
         Ok(())
     }
 
-    pub fn config(&self) -> &Config {
+    #[must_use]
+    /// Config.
+    pub const fn config(&self) -> &Config {
         &self.config
     }
 
+    #[must_use]
+    /// Config paths.
     pub fn config_paths(&self) -> &[PathBuf] {
         &self.config_paths
     }
@@ -263,10 +310,10 @@ impl Default for ConfigLoader {
 
 /// True when the deployment asked for an exclusive config directory.
 /// Must stay in sync with `collect_opencode_directories_isolated`.
+#[must_use]
 pub fn is_config_dir_isolated() -> bool {
-    std::env::var("OPENCODE_CONFIG_DIR_ISOLATED")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false)
+    env::var("OPENCODE_CONFIG_DIR_ISOLATED")
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"))
 }
 
 fn get_global_config_path() -> PathBuf {
@@ -275,19 +322,20 @@ fn get_global_config_path() -> PathBuf {
     // plugin array — still reaches an isolated deployment. Do not drop this as
     // redundant with `collect_opencode_directories_isolated`; it is not.
     if is_config_dir_isolated() {
-        if let Ok(dir) = std::env::var("COBALT_CONFIG_DIR").or_else(|_| std::env::var("OPENCODE_CONFIG_DIR")) {
+        if let Ok(dir) = env::var("COBALT_CONFIG_DIR").or_else(|_| env::var("OPENCODE_CONFIG_DIR"))
+        {
             if !dir.trim().is_empty() {
                 return PathBuf::from(dir.trim()).join("cobalt");
             }
         }
     }
 
-    let xdg_root = std::env::var("XDG_CONFIG_HOME")
+    let xdg_root = env::var("XDG_CONFIG_HOME")
         .ok()
         .map(PathBuf::from)
         .filter(|p| !p.as_os_str().is_empty());
 
-    resolve_global_config_path(dirs::home_dir(), dirs::config_dir(), xdg_root)
+    resolve_global_config_path(dirs::home_dir().as_deref(), dirs::config_dir(), xdg_root)
 }
 
 fn global_config_base_exists(base: &Path) -> bool {
@@ -295,11 +343,11 @@ fn global_config_base_exists(base: &Path) -> bool {
 }
 
 fn resolve_global_config_path(
-    home: Option<PathBuf>,
+    home: Option<&Path>,
     platform: Option<PathBuf>,
     xdg_root: Option<PathBuf>,
 ) -> PathBuf {
-    let dot_root = xdg_root.or_else(|| home.as_ref().map(|h| h.join(".config")));
+    let dot_root = xdg_root.or_else(|| home.map(|h| h.join(".config")));
 
     if let Some(root) = dot_root {
         let candidate = root.join("cobalt/cobalt");
@@ -315,13 +363,19 @@ fn resolve_global_config_path(
         return candidate;
     }
 
-    platform
-        .map(|p| p.join("cobalt/cobalt"))
-        .unwrap_or_else(|| PathBuf::from(".config/cobalt/cobalt"))
+    platform.map_or_else(
+        || PathBuf::from(".config/cobalt/cobalt"),
+        |p| p.join("cobalt/cobalt"),
+    )
 }
 
 /// Migrate legacy global TOML config (`~/.config/opencode/config`) into
 /// `opencode.json` and merge it into the currently loaded config.
+#[cfg(test)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "linear migration steps with contextual warnings read best together"
+)]
 fn migrate_legacy_toml_config(config_dir: &Path, config: &mut Config) -> Option<PathBuf> {
     let legacy_path = config_dir.join("config");
     if !legacy_path.exists() {
@@ -392,7 +446,7 @@ fn migrate_legacy_toml_config(config_dir: &Path, config: &mut Config) -> Option<
     }
     config.merge(migrated);
 
-    let json_path = config_dir.join("opencode.json");
+    let json_path = config_dir.join("cobalt.json");
     if let Some(parent) = json_path.parent() {
         if let Err(error) = fs::create_dir_all(parent) {
             tracing::warn!(
@@ -445,10 +499,15 @@ fn migrate_legacy_toml_config(config_dir: &Path, config: &mut Config) -> Option<
 /// Substitute `{env:VAR}` patterns with environment variable values.
 /// Works on the raw JSONC text before parsing.
 fn substitute_env_vars(text: &str) -> String {
-    let re = regex::Regex::new(r"\{env:([^}]+)\}").unwrap();
-    re.replace_all(text, |caps: &regex::Captures| {
-        let var_name = &caps[1];
-        std::env::var(var_name).unwrap_or_default()
+    static ENV_RE: LazyLock<Option<regex::Regex>> =
+        LazyLock::new(|| regex::Regex::new(r"\{env:([^}]+)\}").ok());
+    let Some(re) = ENV_RE.as_ref() else {
+        return text.to_string();
+    };
+    re.replace_all(text, |caps: &regex::Captures<'_>| {
+        caps.get(1)
+            .and_then(|m| env::var(m.as_str()).ok())
+            .unwrap_or_default()
     })
     .to_string()
 }
@@ -456,46 +515,56 @@ fn substitute_env_vars(text: &str) -> String {
 /// Resolve `{file:path}` patterns by reading file contents.
 /// Skips patterns on commented lines. Resolves relative paths from `base_dir`.
 fn resolve_file_references(text: &str, base_dir: &Path) -> Result<String> {
-    let re = regex::Regex::new(r"\{file:([^}]+)\}").unwrap();
+    static FILE_RE: LazyLock<Option<regex::Regex>> =
+        LazyLock::new(|| regex::Regex::new(r"\{file:([^}]+)\}").ok());
+    let Some(re) = FILE_RE.as_ref() else {
+        return Ok(text.to_string());
+    };
 
     let mut result = text.to_string();
 
     // Collect all matches first to avoid borrow issues
     let matches: Vec<(String, String)> = re
         .captures_iter(text)
-        .map(|caps| {
-            let full_match = caps.get(0).unwrap().as_str().to_string();
-            let file_path_str = caps[1].to_string();
-            (full_match, file_path_str)
+        .filter_map(|caps| {
+            let full_match = caps.get(0)?.as_str().to_string();
+            let file_path_str = caps.get(1)?.as_str().to_string();
+            Some((full_match, file_path_str))
         })
         .collect();
 
     for (full_match, file_path_str) in matches {
         // Check if the match is on a commented line
-        let match_start = match text.find(&full_match) {
-            Some(pos) => pos,
-            None => continue,
+        let Some(match_start) = text.find(&full_match) else {
+            continue;
         };
-        let line_start = text[..match_start].rfind('\n').map(|p| p + 1).unwrap_or(0);
-        let line_end = text[line_start..]
-            .find('\n')
-            .map(|p| line_start + p)
-            .unwrap_or(text.len());
-        let line = &text[line_start..line_end];
+        let line_start = text
+            .get(..match_start)
+            .and_then(|before| before.rfind('\n'))
+            .map_or(0, |p| p + 1);
+        let line = text
+            .get(line_start..)
+            .and_then(|rest| rest.split('\n').next())
+            .unwrap_or_default();
         if line.trim().starts_with("//") {
             continue;
         }
 
         // Resolve the file path
-        let resolved = if file_path_str.starts_with("~/") {
-            dirs::home_dir()
-                .unwrap_or_else(|| PathBuf::from("~"))
-                .join(&file_path_str[2..])
-        } else if Path::new(&file_path_str).is_absolute() {
-            PathBuf::from(&file_path_str)
-        } else {
-            base_dir.join(&file_path_str)
-        };
+        let resolved = file_path_str.strip_prefix("~/").map_or_else(
+            || {
+                if Path::new(&file_path_str).is_absolute() {
+                    PathBuf::from(&file_path_str)
+                } else {
+                    base_dir.join(&file_path_str)
+                }
+            },
+            |rest| {
+                dirs::home_dir()
+                    .unwrap_or_else(|| PathBuf::from("~"))
+                    .join(rest)
+            },
+        );
 
         // Read the file
         let content = fs::read_to_string(&resolved).with_context(|| {
@@ -602,8 +671,7 @@ fn collect_opencode_directories(project_dir: &Path) -> Vec<PathBuf> {
     // Global config directory
     let global_config = get_global_config_path()
         .parent()
-        .map(|p| p.to_path_buf())
-        .unwrap_or_default();
+        .map_or_default(Path::to_path_buf);
     if global_config.exists() {
         directories.push(global_config);
     }
@@ -640,19 +708,19 @@ fn collect_opencode_directories(project_dir: &Path) -> Vec<PathBuf> {
     directories
 }
 
-/// Same as `collect_opencode_directories`, but when OPENCODE_CONFIG_DIR_ISOLATED is set
+/// Same as `collect_opencode_directories`, but when `OPENCODE_CONFIG_DIR_ISOLATED` is set
 /// the result is ONLY that directory.
 ///
-/// Without this, OPENCODE_CONFIG_DIR is additive: the global `~/.config/opencode` is
+/// Without this, `OPENCODE_CONFIG_DIR` is additive: the global `~/.config/opencode` is
 /// pushed first (above) and always wins for plugins. In a contained deployment that is
 /// not a preference but a leak — the harness loads the operator's live TS plugins, and a
 /// plugin that fails to answer blocks startup before the TCP listener is ever bound.
 ///
 /// Opt-in so default behaviour is bit-identical for every existing user.
+#[must_use]
 pub fn collect_opencode_directories_isolated(project_dir: &Path) -> Vec<PathBuf> {
     let isolated = env::var("OPENCODE_CONFIG_DIR_ISOLATED")
-        .map(|v| v == "1" || v.eq_ignore_ascii_case("true"))
-        .unwrap_or(false);
+        .is_ok_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
     if !isolated {
         return collect_opencode_directories(project_dir);
     }
@@ -769,7 +837,7 @@ fn glob_md_files_recursive(dir: &Path, results: &mut Vec<PathBuf>) -> Result<()>
         let path = entry.path();
         if path.is_dir() {
             glob_md_files_recursive(&path, results)?;
-        } else if path.extension().map(|e| e == "md").unwrap_or(false) {
+        } else if path.extension().is_some_and(|e| e == "md") {
             results.push(path);
         }
     }
@@ -785,12 +853,10 @@ fn parse_markdown_command(path: &Path, base_dir: &Path) -> Option<(String, Comma
     // Derive name from relative path
     let name = derive_name_from_path(path, base_dir, &["command", "commands"]);
 
-    let mut config = if let Some(fm) = frontmatter {
+    let mut config = frontmatter.map_or_else(CommandConfig::default, |fm| {
         serde_json::from_value::<CommandConfig>(serde_yaml_frontmatter_to_json(&fm))
             .unwrap_or_default()
-    } else {
-        CommandConfig::default()
-    };
+    });
 
     config.template = Some(body.trim().to_string());
 
@@ -804,12 +870,10 @@ fn parse_markdown_agent(path: &Path, base_dir: &Path) -> Option<(String, AgentCo
 
     let name = derive_name_from_path(path, base_dir, &["agent", "agents", "mode", "modes"]);
 
-    let mut config = if let Some(fm) = frontmatter {
+    let mut config = frontmatter.map_or_else(AgentConfig::default, |fm| {
         serde_json::from_value::<AgentConfig>(serde_yaml_frontmatter_to_json(&fm))
             .unwrap_or_default()
-    } else {
-        AgentConfig::default()
-    };
+    });
 
     config.prompt = Some(body.trim().to_string());
 
@@ -819,24 +883,27 @@ fn parse_markdown_agent(path: &Path, base_dir: &Path) -> Option<(String, AgentCo
 /// Split markdown content into optional YAML frontmatter and body.
 fn split_frontmatter(content: &str) -> (Option<String>, String) {
     let trimmed = content.trim_start();
-    if !trimmed.starts_with("---") {
+    let Some(after_first) = trimmed.strip_prefix("---") else {
         return (None, content.to_string());
-    }
+    };
 
     // Find the closing ---
-    let after_first = &trimmed[3..];
-    if let Some(end_idx) = after_first.find("\n---") {
-        let fm = after_first[..end_idx].trim().to_string();
-        let body_start = end_idx + 4; // skip \n---
-        let body = if body_start < after_first.len() {
-            after_first[body_start..].to_string()
-        } else {
-            String::new()
-        };
-        (Some(fm), body)
-    } else {
-        (None, content.to_string())
-    }
+    after_first.find("\n---").map_or_else(
+        || (None, content.to_string()),
+        |end_idx| {
+            let fm = after_first
+                .get(..end_idx)
+                .unwrap_or_default()
+                .trim()
+                .to_string();
+            let body_start = end_idx + 4; // skip \n---
+            let body = after_first
+                .get(body_start..)
+                .unwrap_or_default()
+                .to_string();
+            (Some(fm), body)
+        },
+    )
 }
 
 /// Fallback sanitization for invalid YAML frontmatter.
@@ -844,6 +911,11 @@ fn split_frontmatter(content: &str) -> (Option<String>, String) {
 /// contains a colon (which confuses simple YAML parsers), convert it to a
 /// block scalar so the value is preserved verbatim.
 fn fallback_sanitize_yaml(yaml: &str) -> String {
+    static KV_RE: LazyLock<Option<regex::Regex>> =
+        LazyLock::new(|| regex::Regex::new(r"^([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*(.*)$").ok());
+    let Some(kv_re) = KV_RE.as_ref() else {
+        return yaml.to_string();
+    };
     let mut result: Vec<String> = Vec::new();
     for line in yaml.lines() {
         let trimmed = line.trim();
@@ -858,7 +930,6 @@ fn fallback_sanitize_yaml(yaml: &str) -> String {
             continue;
         }
         // Match top-level key: value
-        let kv_re = regex::Regex::new(r"^([a-zA-Z_][a-zA-Z0-9_]*)\s*:\s*(.*)$").unwrap();
         let Some(caps) = kv_re.captures(line) else {
             result.push(line.to_string());
             continue;
@@ -879,8 +950,8 @@ fn fallback_sanitize_yaml(yaml: &str) -> String {
         }
         // If value contains a colon, convert to block scalar
         if value.contains(':') {
-            result.push(format!("{}: |-", key));
-            result.push(format!("  {}", value));
+            result.push(format!("{key}: |-"));
+            result.push(format!("  {value}"));
             continue;
         }
         result.push(line.to_string());
@@ -914,10 +985,16 @@ fn yaml_scalar_to_json(value: &str) -> serde_json::Value {
         }
     }
     // Strip surrounding quotes
-    if (value.starts_with('"') && value.ends_with('"'))
-        || (value.starts_with('\'') && value.ends_with('\''))
-    {
-        return serde_json::Value::String(value[1..value.len() - 1].to_string());
+    let quoted = value
+        .strip_prefix('"')
+        .and_then(|inner| inner.strip_suffix('"'))
+        .or_else(|| {
+            value
+                .strip_prefix('\'')
+                .and_then(|inner| inner.strip_suffix('\''))
+        });
+    if let Some(inner) = quoted {
+        return serde_json::Value::String(inner.to_string());
     }
     serde_json::Value::String(value.to_string())
 }
@@ -925,10 +1002,7 @@ fn yaml_scalar_to_json(value: &str) -> serde_json::Value {
 /// Parse an inline YAML flow sequence like `[a, b, c]` into a JSON array.
 fn parse_inline_list(value: &str) -> Option<serde_json::Value> {
     let trimmed = value.trim();
-    if !trimmed.starts_with('[') || !trimmed.ends_with(']') {
-        return None;
-    }
-    let inner = trimmed[1..trimmed.len() - 1].trim();
+    let inner = trimmed.strip_prefix('[')?.strip_suffix(']')?.trim();
     if inner.is_empty() {
         return Some(serde_json::Value::Array(Vec::new()));
     }
@@ -942,10 +1016,7 @@ fn parse_inline_list(value: &str) -> Option<serde_json::Value> {
 /// Parse an inline YAML flow mapping like `{a: 1, b: true}` into a JSON object.
 fn parse_inline_map(value: &str) -> Option<serde_json::Value> {
     let trimmed = value.trim();
-    if !trimmed.starts_with('{') || !trimmed.ends_with('}') {
-        return None;
-    }
-    let inner = trimmed[1..trimmed.len() - 1].trim();
+    let inner = trimmed.strip_prefix('{')?.strip_suffix('}')?.trim();
     if inner.is_empty() {
         return Some(serde_json::Value::Object(serde_json::Map::new()));
     }
@@ -968,22 +1039,21 @@ fn indent_level(line: &str) -> usize {
 /// nested objects (indentation-based), and block scalars (| and >).
 /// Falls back to sanitized re-parse on failure.
 fn serde_yaml_frontmatter_to_json(yaml: &str) -> serde_json::Value {
-    match parse_yaml_mapping(yaml) {
-        Some(value) => value,
-        None => {
-            // Fallback: sanitize and retry
-            let sanitized = fallback_sanitize_yaml(yaml);
-            parse_yaml_mapping(&sanitized)
-                .unwrap_or_else(|| serde_json::Value::Object(serde_json::Map::new()))
-        }
+    let parsed = parse_yaml_mapping(yaml);
+    if matches!(&parsed, serde_json::Value::Object(map) if map.is_empty()) {
+        // Fallback: sanitize and retry
+        let sanitized = fallback_sanitize_yaml(yaml);
+        parse_yaml_mapping(&sanitized)
+    } else {
+        parsed
     }
 }
 
 /// Parse a YAML mapping (object) from a string. Returns None on structural failure.
-fn parse_yaml_mapping(yaml: &str) -> Option<serde_json::Value> {
+fn parse_yaml_mapping(yaml: &str) -> serde_json::Value {
     let lines: Vec<&str> = yaml.lines().collect();
-    let (map, _) = parse_yaml_mapping_lines(&lines, 0, 0)?;
-    Some(serde_json::Value::Object(map))
+    let (map, _) = parse_yaml_mapping_lines(&lines, 0, 0);
+    serde_json::Value::Object(map)
 }
 
 /// Parse YAML mapping lines starting at `start` index with expected `base_indent`.
@@ -992,7 +1062,7 @@ fn parse_yaml_mapping_lines(
     lines: &[&str],
     start: usize,
     base_indent: usize,
-) -> Option<(serde_json::Map<String, serde_json::Value>, usize)> {
+) -> (serde_json::Map<String, serde_json::Value>, usize) {
     let mut map = serde_json::Map::new();
     let mut i = start;
 
@@ -1038,17 +1108,9 @@ fn parse_yaml_mapping_lines(
                         i = next_i;
                     } else if next_indent > current_indent {
                         // It's a nested mapping
-                        if let Some((nested_map, next_i)) =
-                            parse_yaml_mapping_lines(lines, i, next_indent)
-                        {
-                            map.insert(key, serde_json::Value::Object(nested_map));
-                            i = next_i;
-                        } else {
-                            // Treat as string value from remaining indented lines
-                            let (text, next_i) = collect_block_text(lines, i, current_indent);
-                            map.insert(key, serde_json::Value::String(text));
-                            i = next_i;
-                        }
+                        let (nested_map, next_i) = parse_yaml_mapping_lines(lines, i, next_indent);
+                        map.insert(key, serde_json::Value::Object(nested_map));
+                        i = next_i;
                     } else {
                         // Empty value, next line is at same or lower indent
                         map.insert(key, serde_json::Value::Null);
@@ -1072,7 +1134,7 @@ fn parse_yaml_mapping_lines(
                 i += 1;
                 let (text, next_i) = collect_block_text(lines, i, current_indent);
                 // Folded: join lines with spaces
-                let folded = text.lines().map(|l| l.trim()).collect::<Vec<_>>().join(" ");
+                let folded = text.lines().map(str::trim).collect::<Vec<_>>().join(" ");
                 let folded = if value_str == ">-" {
                     folded.trim_end().to_string()
                 } else {
@@ -1096,7 +1158,7 @@ fn parse_yaml_mapping_lines(
         }
     }
 
-    Some((map, i))
+    (map, i)
 }
 
 /// Parse YAML list lines (lines starting with "- ") at the given indent level.
@@ -1151,6 +1213,10 @@ fn parse_yaml_list_lines(
 
 /// Collect indented block text lines (for block scalars or multi-line values).
 /// Stops when a line at or below `parent_indent` is encountered.
+#[expect(
+    clippy::or_fun_call,
+    reason = "cheap constant allocation is intentional for readability"
+)]
 fn collect_block_text(lines: &[&str], start: usize, parent_indent: usize) -> (String, usize) {
     let mut text_lines = Vec::new();
     let mut i = start;
@@ -1171,7 +1237,7 @@ fn collect_block_text(lines: &[&str], start: usize, parent_indent: usize) -> (St
         // Determine the block's base indent from the first non-empty line
         let bi = *block_indent.get_or_insert(current_indent);
         if current_indent >= bi {
-            text_lines.push(&line[bi..]);
+            text_lines.push(line.get(bi..).unwrap_or(line.trim()));
         } else {
             text_lines.push(line.trim());
         }
@@ -1197,13 +1263,13 @@ fn derive_name_from_path(path: &Path, base_dir: &Path, strip_prefixes: &[&str]) 
     // Strip known directory prefixes
     let mut name = rel.as_str();
     for prefix in strip_prefixes {
-        let with_sep = format!("{}/", prefix);
+        let with_sep = format!("{prefix}/");
         if let Some(stripped) = name.strip_prefix(&with_sep) {
             name = stripped;
             break;
         }
         // Also try .opencode/ prefix
-        let with_opencode = format!(".opencode/{}/", prefix);
+        let with_opencode = format!(".opencode/{prefix}/");
         if let Some(stripped) = name.strip_prefix(&with_opencode) {
             name = stripped;
             break;
@@ -1214,7 +1280,7 @@ fn derive_name_from_path(path: &Path, base_dir: &Path, strip_prefixes: &[&str]) 
     name.strip_suffix(".md").unwrap_or(name).to_string()
 }
 
-/// Merge one AgentConfig into another (simple field-level merge).
+/// Merge one `AgentConfig` into another (simple field-level merge).
 fn merge_agent_config(target: &mut AgentConfig, source: AgentConfig) {
     if source.name.is_some() {
         target.name = source.name;
@@ -1284,26 +1350,28 @@ fn merge_agent_config(target: &mut AgentConfig, source: AgentConfig) {
 /// Extract canonical plugin name from a specifier.
 /// - For file:// URLs: extracts filename without extension
 /// - For npm packages: extracts package name without version
+#[must_use]
 pub fn get_plugin_name(plugin: &str) -> String {
     if plugin.starts_with("file://") {
         return Path::new(plugin.trim_start_matches("file://"))
             .file_stem()
-            .map(|s| s.to_string_lossy().to_string())
-            .unwrap_or_else(|| plugin.to_string());
+            .map_or_else(|| plugin.to_string(), |s| s.to_string_lossy().to_string());
     }
     // For npm packages: strip version after last @
-    if let Some(last_at) = plugin.rfind('@') {
-        if last_at > 0 {
-            return plugin[..last_at].to_string();
+    if let Some(last_at) = plugin.rfind('@').filter(|&i| i > 0) {
+        if let Some(name) = plugin.get(..last_at) {
+            return name.to_string();
         }
     }
     plugin.to_string()
 }
 
 /// Deduplicate plugins by name, with later entries (higher priority) winning.
+///
 /// Since plugins are added in low-to-high priority order,
 /// we reverse, deduplicate (keeping first occurrence), then restore order.
-pub fn deduplicate_plugins(plugins: Vec<String>) -> Vec<String> {
+#[must_use]
+pub fn deduplicate_plugins(plugins: &[String]) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
     let mut unique: Vec<String> = Vec::new();
 
@@ -1392,7 +1460,7 @@ fn apply_post_load_transforms(config: &mut Config) {
 
     // Deduplicate plugins
     let plugins = std::mem::take(&mut config.plugin);
-    config.plugin = deduplicate_plugins(plugins);
+    config.plugin = deduplicate_plugins(&plugins);
 }
 
 /// Loads config synchronously (without remote wellknown fetching).
@@ -1401,6 +1469,7 @@ fn apply_post_load_transforms(config: &mut Config) {
 /// Plugins register agents under display names such as `Atlas - Plan Executor`
 /// while config files key them by slug (`atlas`), so an exact-key lookup misses
 /// and the configured model never lands on the agent.
+#[must_use]
 pub fn agent_slug(name: &str) -> String {
     name.split(" - ")
         .next()
@@ -1450,25 +1519,30 @@ pub fn apply_omo_agent_config(config: &mut Config, config_paths: &mut Vec<PathBu
             continue;
         }
 
-let mut existing = config.agent.take().unwrap_or_default();
-            for (name, agent) in agents.entries {
-                let matched = existing
-                    .entries
-                    .iter_mut()
-                    .find(|(key, _)| agent_slug(key) == agent_slug(&name))
-                    .map(|(_, current)| current);
-                match matched {
-                    Some(current) => merge_agent_config(current, agent),
-                    None => {
-                        existing.entries.insert(name, agent);
-                    }
+        let mut existing = config.agent.take().unwrap_or_default();
+        for (name, agent) in agents.entries {
+            let matched = existing
+                .entries
+                .iter_mut()
+                .find(|(key, _)| agent_slug(key) == agent_slug(&name))
+                .map(|(_, current)| current);
+            match matched {
+                Some(current) => merge_agent_config(current, agent),
+                None => {
+                    existing.entries.insert(name, agent);
                 }
             }
-            config.agent = Some(existing);
-            config_paths.push(path);
+        }
+        config.agent = Some(existing);
+        config_paths.push(path);
     }
 }
 
+/// Load config.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub fn load_config<P: AsRef<Path>>(project_dir: P) -> Result<Config> {
     let mut loader = ConfigLoader::new();
     loader.load_all(project_dir)
@@ -1476,14 +1550,22 @@ pub fn load_config<P: AsRef<Path>>(project_dir: P) -> Result<Config> {
 
 /// Loads config including remote `.well-known/opencode` endpoints.
 /// Use this in async contexts where you want the full config with remote sources.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn load_config_with_remote<P: AsRef<Path>>(project_dir: P) -> Result<Config> {
     let mut loader = ConfigLoader::new();
     loader.load_all_with_remote(project_dir).await
 }
 
 /// Update project-level config by merging a patch.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub fn update_config(project_dir: &Path, patch: &Config) -> Result<()> {
-    let config_path = project_dir.join("opencode.json");
+    let config_path = project_dir.join("cobalt.json");
 
     let existing = if config_path.exists() {
         let content = fs::read_to_string(&config_path)?;
@@ -1498,12 +1580,16 @@ pub fn update_config(project_dir: &Path, patch: &Config) -> Result<()> {
     let json =
         serde_json::to_string_pretty(&merged).with_context(|| "Failed to serialize config")?;
     fs::write(&config_path, json)
-        .with_context(|| format!("Failed to write config to {:?}", config_path))?;
+        .with_context(|| format!("Failed to write config to {}", config_path.display()))?;
 
     Ok(())
 }
 
 /// Update global config by merging a patch.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub fn update_global_config(patch: &Config) -> Result<()> {
     let global_path = get_global_config_path();
 
@@ -1532,7 +1618,7 @@ pub fn update_global_config(patch: &Config) -> Result<()> {
     let json =
         serde_json::to_string_pretty(&merged).with_context(|| "Failed to serialize config")?;
     fs::write(&config_path, json)
-        .with_context(|| format!("Failed to write global config to {:?}", config_path))?;
+        .with_context(|| format!("Failed to write global config to {}", config_path.display()))?;
 
     Ok(())
 }
@@ -1563,14 +1649,12 @@ mod tests {
         )
         .expect("write omo.jsonc");
 
-        let previous = std::env::var("HOME").ok();
-        unsafe { std::env::set_var("HOME", &home.path) };
+        let previous = env::var("HOME").ok();
+        env::set_var("HOME", &home.path);
         let config = load_config(".");
-        unsafe {
-            match previous {
-                Some(value) => std::env::set_var("HOME", value),
-                None => std::env::remove_var("HOME"),
-            }
+        match previous {
+            Some(value) => env::set_var("HOME", value),
+            None => env::remove_var("HOME"),
         }
 
         let config = config.expect("load config");
@@ -1581,7 +1665,10 @@ mod tests {
             "atlas must take its model from ~/.omo/omo.jsonc"
         );
         assert_eq!(
-            agents.entries.get("oracle").and_then(|a| a.model.as_deref()),
+            agents
+                .entries
+                .get("oracle")
+                .and_then(|a| a.model.as_deref()),
             Some("opencode/space-bunny-free"),
             "oracle must take its model from ~/.omo/omo.jsonc"
         );
@@ -1598,7 +1685,7 @@ mod tests {
                     .expect("clock error")
                     .as_nanos()
             );
-            let path = std::env::temp_dir().join(unique);
+            let path = env::temp_dir().join(unique);
             fs::create_dir_all(&path).expect("failed to create test temp dir");
             Self { path }
         }
@@ -1606,7 +1693,7 @@ mod tests {
 
     impl Drop for TestDir {
         fn drop(&mut self) {
-            let _ = fs::remove_dir_all(&self.path);
+            let _unused = fs::remove_dir_all(&self.path);
         }
     }
 
@@ -1668,7 +1755,7 @@ mod tests {
         }"#;
         let config: Config = parse_jsonc(content).unwrap();
         let provider = config.provider.unwrap();
-        let openai = provider.get("openai").unwrap();
+        let openai = &provider["openai"];
         assert_eq!(
             openai.base_url.as_deref(),
             Some("https://example.com/path//not-comment")
@@ -1706,18 +1793,14 @@ mod tests {
         let child = root.join("apps/web");
         fs::create_dir_all(&child).unwrap();
 
+        fs::write(root.join("cobalt.jsonc"), r#"{ "model": "parent-model" }"#).unwrap();
         fs::write(
-            root.join("opencode.jsonc"),
-            r#"{ "model": "parent-model" }"#,
-        )
-        .unwrap();
-        fs::write(
-            root.join("apps/opencode.jsonc"),
+            root.join("apps/cobalt.jsonc"),
             r#"{ "theme": "dark", "instructions": ["parent.md"] }"#,
         )
         .unwrap();
         fs::write(
-            child.join("opencode.jsonc"),
+            child.join("cobalt.jsonc"),
             r#"{ "instructions": ["child.md"] }"#,
         )
         .unwrap();
@@ -1743,17 +1826,9 @@ mod tests {
         fs::create_dir_all(&child).unwrap();
         fs::create_dir_all(repo.join(".git")).unwrap();
 
-        fs::write(
-            outer.join("opencode.jsonc"),
-            r#"{ "model": "outer-model" }"#,
-        )
-        .unwrap();
-        fs::write(repo.join("opencode.jsonc"), r#"{ "model": "repo-model" }"#).unwrap();
-        fs::write(
-            child.join("opencode.jsonc"),
-            r#"{ "theme": "child-theme" }"#,
-        )
-        .unwrap();
+        fs::write(outer.join("cobalt.jsonc"), r#"{ "model": "outer-model" }"#).unwrap();
+        fs::write(repo.join("cobalt.jsonc"), r#"{ "model": "repo-model" }"#).unwrap();
+        fs::write(child.join("cobalt.jsonc"), r#"{ "theme": "child-theme" }"#).unwrap();
 
         let mut loader = ConfigLoader::new();
         loader.load_project(&child).unwrap();
@@ -1769,16 +1844,16 @@ mod tests {
         let root = temp.path.join("repo");
         let child = root.join("service");
         fs::create_dir_all(root.join(".git")).unwrap();
-        fs::create_dir_all(root.join(".opencode")).unwrap();
-        fs::create_dir_all(child.join(".opencode")).unwrap();
+        fs::create_dir_all(root.join(".cobalt")).unwrap();
+        fs::create_dir_all(child.join(".cobalt")).unwrap();
 
         fs::write(
-            root.join(".opencode/opencode.jsonc"),
+            root.join(".cobalt/cobalt.jsonc"),
             r#"{ "default_agent": "build", "instructions": ["root.md"] }"#,
         )
         .unwrap();
         fs::write(
-            child.join(".opencode/opencode.jsonc"),
+            child.join(".cobalt/cobalt.jsonc"),
             r#"{ "default_agent": "reviewer", "instructions": ["child.md"] }"#,
         )
         .unwrap();
@@ -1795,15 +1870,23 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::literal_string_with_formatting_args,
+        reason = "literal JSON fixture contains {env:...} markers"
+    )]
     fn test_substitute_env_vars() {
-        std::env::set_var("OPENCODE_TEST_VAR", "test_value");
+        env::set_var("OPENCODE_TEST_VAR", "test_value");
         let input = r#"{"api_key": "{env:OPENCODE_TEST_VAR}"}"#;
         let result = substitute_env_vars(input);
         assert_eq!(result, r#"{"api_key": "test_value"}"#);
-        std::env::remove_var("OPENCODE_TEST_VAR");
+        env::remove_var("OPENCODE_TEST_VAR");
     }
 
     #[test]
+    #[expect(
+        clippy::literal_string_with_formatting_args,
+        reason = "literal JSON fixture contains {env:...} markers"
+    )]
     fn test_substitute_env_vars_missing() {
         let input = r#"{"api_key": "{env:NONEXISTENT_VAR_12345}"}"#;
         let result = substitute_env_vars(input);
@@ -1854,7 +1937,7 @@ mod tests {
 
         update_config(&temp.path, &patch).unwrap();
 
-        let content = fs::read_to_string(temp.path.join("opencode.json")).unwrap();
+        let content = fs::read_to_string(temp.path.join("cobalt.json")).unwrap();
         let config: Config = serde_json::from_str(&content).unwrap();
         assert_eq!(config.model, Some("claude-3-opus".to_string()));
     }
@@ -2100,9 +2183,9 @@ mod tests {
     }
 
     #[test]
-    fn legacy_toml_config_migrates_to_opencode_json() {
-        let temp = TestDir::new("opencode_legacy_toml");
-        let config_dir = temp.path.join("opencode");
+    fn legacy_toml_config_migrates_to_cobalt_json() {
+        let temp = TestDir::new("cobalt_legacy_toml");
+        let config_dir = temp.path.join("cobalt");
         fs::create_dir_all(&config_dir).unwrap();
         fs::write(
             config_dir.join("config"),
@@ -2124,7 +2207,7 @@ theme = "dark"
             Some("https://opencode.ai/config.json")
         );
 
-        let json_path = config_dir.join("opencode.json");
+        let json_path = config_dir.join("cobalt.json");
         assert!(json_path.exists());
         assert!(!config_dir.join("config").exists());
 
@@ -2144,19 +2227,19 @@ theme = "dark"
     fn global_config_path_resolves_to_dot_config_not_platform_config_dir() {
         let home = tempfile::tempdir().unwrap();
         let dot_config = home.path().join(".config");
-        let real = dot_config.join("opencode");
-        std::fs::create_dir_all(&real).unwrap();
-        std::fs::write(real.join("opencode.json"), "{}").unwrap();
+        let real = dot_config.join("cobalt");
+        fs::create_dir_all(&real).unwrap();
+        fs::write(real.join("cobalt.json"), "{}").unwrap();
 
-        let platform = home.path().join("Library/Application Support/opencode");
-        std::fs::create_dir_all(&platform).unwrap();
-        std::fs::write(platform.join("opencode.json"), "{}").unwrap();
+        let platform = home.path().join("Library/Application Support/cobalt");
+        fs::create_dir_all(&platform).unwrap();
+        fs::write(platform.join("cobalt.json"), "{}").unwrap();
 
-        let resolved = resolve_global_config_path(Some(home.path().to_path_buf()), None, None);
+        let resolved = resolve_global_config_path(Some(home.path()), None, None);
         assert_eq!(
             resolved.with_extension("json"),
-            real.join("opencode.json"),
-            "global config must resolve to ~/.config/opencode, not the platform config dir"
+            real.join("cobalt.json"),
+            "global config must resolve to ~/.config/cobalt, not the platform config dir"
         );
     }
 
@@ -2165,14 +2248,13 @@ theme = "dark"
     fn global_config_path_falls_back_to_platform_config_dir() {
         let home = tempfile::tempdir().unwrap();
         let platform = home.path().join("platform");
-        std::fs::create_dir_all(platform.join("opencode")).unwrap();
-        std::fs::write(platform.join("opencode/opencode.json"), "{}").unwrap();
+        fs::create_dir_all(platform.join("cobalt")).unwrap();
+        fs::write(platform.join("cobalt/cobalt.json"), "{}").unwrap();
 
-        let resolved =
-            resolve_global_config_path(Some(home.path().to_path_buf()), Some(platform.clone()), None);
+        let resolved = resolve_global_config_path(Some(home.path()), Some(platform.clone()), None);
         assert_eq!(
             resolved.with_extension("json"),
-            platform.join("opencode/opencode.json")
+            platform.join("cobalt/cobalt.json")
         );
     }
 
@@ -2180,11 +2262,13 @@ theme = "dark"
     fn global_config_path_honours_xdg_config_home() {
         let home = tempfile::tempdir().unwrap();
         let xdg = home.path().join("xdg");
-        std::fs::create_dir_all(xdg.join("opencode")).unwrap();
-        std::fs::write(xdg.join("opencode/opencode.json"), "{}").unwrap();
+        fs::create_dir_all(xdg.join("cobalt")).unwrap();
+        fs::write(xdg.join("cobalt/cobalt.json"), "{}").unwrap();
 
-        let resolved =
-            resolve_global_config_path(Some(home.path().to_path_buf()), None, Some(xdg.clone()));
-        assert_eq!(resolved.with_extension("json"), xdg.join("opencode/opencode.json"));
+        let resolved = resolve_global_config_path(Some(home.path()), None, Some(xdg.clone()));
+        assert_eq!(
+            resolved.with_extension("json"),
+            xdg.join("cobalt/cobalt.json")
+        );
     }
 }

@@ -17,10 +17,10 @@ use crate::memdb::CTX_STOPS;
 use crate::monitor::SystemMetrics;
 
 const GIB: f64 = 1024.0 * 1024.0 * 1024.0;
-const MIB: f64 = 1024.0 * 1024.0;
+const MIB_BYTES: u64 = 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CatalogFile {
+pub(crate) struct CatalogFile {
     pub repo_path: String,
     pub filename: String,
     pub size_bytes: u64,
@@ -32,7 +32,7 @@ pub struct CatalogFile {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CatalogLora {
+pub(crate) struct CatalogLora {
     pub repo_path: String,
     pub filename: String,
     pub size_bytes: u64,
@@ -41,7 +41,7 @@ pub struct CatalogLora {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CatalogQuant {
+pub(crate) struct CatalogQuant {
     pub quant_id: String,
     pub model_id: String,
     pub quality_tag: String,
@@ -54,7 +54,7 @@ pub struct CatalogQuant {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CatalogVariant {
+pub(crate) struct CatalogVariant {
     pub repo: String,
     pub publisher: String,
     pub variant_label: String,
@@ -66,7 +66,7 @@ pub struct CatalogVariant {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct CatalogFamily {
+pub(crate) struct CatalogFamily {
     pub id: String,
     pub name: String,
     pub category: EngineCategory,
@@ -95,7 +95,7 @@ pub struct CatalogFamily {
 }
 
 impl CatalogFamily {
-    pub fn variant(&self, uncensored: bool) -> &CatalogVariant {
+    pub(crate) const fn variant(&self, uncensored: bool) -> &CatalogVariant {
         if uncensored && self.has_uncensored_variant {
             &self.uncensored
         } else {
@@ -105,7 +105,7 @@ impl CatalogFamily {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct QuantMemEstimate {
+pub(crate) struct QuantMemEstimate {
     pub ctx_size: u32,
     pub kv_cache: KvCacheType,
     pub kv_offload_ram: bool,
@@ -122,32 +122,78 @@ pub struct QuantMemEstimate {
     pub fit_label: String,
 }
 
-pub fn format_gb(bytes: u64) -> String {
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    reason = "clamped non-negative estimate fits comfortably in u64"
+)]
+const fn ceil_nonneg_u64(val: f64) -> u64 {
+    val.max(0.0).ceil() as u64
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display-only throughput calculation tolerates >52-bit f64 rounding"
+)]
+fn calc_speed_bps(bytes: u64, elapsed: Duration) -> f64 {
+    bytes as f64 / elapsed.as_secs_f64()
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    clippy::cast_possible_truncation,
+    reason = "progress percentage is display-only in [0.0, 100.0]"
+)]
+fn progress_percent(downloaded: u64, total: u64) -> f32 {
+    if total == 0 {
+        0.0
+    } else {
+        ((downloaded as f64 / total as f64) * 100.0).clamp(0.0, 100.0) as f32
+    }
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "ETA seconds is a display-only estimate"
+)]
+fn estimate_eta_secs(remaining_bytes: u64, speed_bps: f64) -> u64 {
+    ceil_nonneg_u64(remaining_bytes as f64 / speed_bps)
+}
+
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display-only GB formatting tolerates >52-bit f64 rounding"
+)]
+pub(crate) fn format_gb(bytes: u64) -> String {
     let gb = bytes as f64 / GIB;
     if gb >= 100.0 {
-        format!("{:.0} GB", gb)
+        format!("{gb:.0} GB")
     } else if gb >= 10.0 {
-        format!("{:.1} GB", gb)
+        format!("{gb:.1} GB")
     } else if gb >= 1.0 {
-        format!("{:.2} GB", gb)
+        format!("{gb:.2} GB")
     } else {
-        let mb = (bytes as f64 / MIB).round() as u64;
+        let mb = bytes.saturating_add(MIB_BYTES / 2) / MIB_BYTES;
         format!("{} MB", mb.max(1))
     }
 }
 
-pub fn format_mib_as_gb(mib: u64) -> String {
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display-only GiB formatting tolerates >52-bit f64 rounding"
+)]
+pub(crate) fn format_mib_as_gb(mib: u64) -> String {
     let gb = mib as f64 / 1024.0;
     if gb >= 10.0 {
-        format!("{:.1} GB", gb)
+        format!("{gb:.1} GB")
     } else if gb >= 1.0 {
-        format!("{:.2} GB", gb)
+        format!("{gb:.2} GB")
     } else {
-        format!("{} MB", mib)
+        format!("{mib} MB")
     }
 }
 
-pub fn format_ctx(ctx: u32) -> String {
+pub(crate) fn format_ctx(ctx: u32) -> String {
     if ctx >= 1_048_576 {
         format!("{}M", ctx / 1_048_576)
     } else if ctx >= 1024 {
@@ -157,13 +203,13 @@ pub fn format_ctx(ctx: u32) -> String {
     }
 }
 
-pub fn format_eta(secs: u64) -> String {
+pub(crate) fn format_eta(secs: u64) -> String {
     if secs >= 3600 {
         format!("{}h {}m", secs / 3600, (secs % 3600) / 60)
     } else if secs >= 60 {
         format!("{}m {:02}s", secs / 60, secs % 60)
     } else {
-        format!("{}s", secs)
+        format!("{secs}s")
     }
 }
 
@@ -177,7 +223,8 @@ fn quality_tag_for(q: &str) -> (&'static str, bool) {
         ("Very Small", false)
     } else if u.contains("IQ3") || u.contains("Q3_K") {
         ("Compact", false)
-    } else if u.contains("IQ4") || u.contains("Q4_") || u.contains("QAD-Q4") || u.contains("NVFP4") {
+    } else if u.contains("IQ4") || u.contains("Q4_") || u.contains("QAD-Q4") || u.contains("NVFP4")
+    {
         ("Balanced", false)
     } else if u.contains("Q5_") {
         ("High Quality", false)
@@ -261,138 +308,549 @@ fn make_single_quant(
     )
 }
 
-pub fn default_catalog() -> Vec<CatalogFamily> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "static built-in model catalog definition table"
+)]
+pub(crate) fn default_catalog() -> Vec<CatalogFamily> {
     // 1. Qwen4-35B-A3B (Unsloth) & Uncensored (AtomicChat v6 + Repair LoRA)
     let mut qwen4_std = vec![
-        make_split_quant("Qwen4-35B-A3B-UD-IQ1_S", "UD-IQ1_S", vec![
-            ("UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf", 9_752_076_384, false),
-            ("UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-IQ1_M", "UD-IQ1_M", vec![
-            ("UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf", 10_825_818_208, false),
-            ("UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-IQ2_XXS", "UD-IQ2_XXS", vec![
-            ("UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf", 11_876_524_128, false),
-            ("UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-IQ2_XS", "UD-IQ2_XS", vec![
-            ("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf", 12_954_108_000, false),
-            ("UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-IQ2_S", "UD-IQ2_S", vec![
-            ("UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf", 14_020_075_616, false),
-            ("UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-IQ2_M", "UD-IQ2_M", vec![
-            ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf", 15_092_736_096, false),
-            ("UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-Q2_K_XL", "UD-Q2_K_XL", vec![
-            ("UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf", 16_161_538_144, false),
-            ("UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-IQ3_XXS", "UD-IQ3_XXS", vec![
-            ("UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf", 17_214_963_808, false),
-            ("UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-IQ3_S", "UD-IQ3_S", vec![
-            ("UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf", 18_288_935_008, false),
-            ("UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-Q3_K_XL", "UD-Q3_K_XL", vec![
-            ("UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf", 19_360_743_520, false),
-            ("UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-IQ4_XS", "UD-IQ4_XS", vec![
-            ("UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf", 20_516_282_464, false),
-            ("UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-IQ4_NL", "UD-IQ4_NL", vec![
-            ("UD-IQ4_NL/Qwen4-35B-A3B-UD-IQ4_NL-00001-of-00002.gguf", 21_581_766_752, false),
-            ("UD-IQ4_NL/Qwen4-35B-A3B-UD-IQ4_NL-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-Q4_K_S", "UD-Q4_K_S", vec![
-            ("UD-Q4_K_S/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf", 22_655_508_576, false),
-            ("UD-Q4_K_S/Qwen4-35B-A3B-UD-Q4_K_S-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-Q4_K_M", "UD-Q4_K_M", vec![
-            ("UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf", 23_664_328_800, false),
-            ("UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf", 11_520_258_240, true),
-        ], Some(true)),
-        make_split_quant("Qwen4-35B-A3B-UD-Q4_K_XL", "UD-Q4_K_XL", vec![
-            ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf", 24_719_106_144, false),
-            ("UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-Q5_K_S", "UD-Q5_K_S", vec![
-            ("UD-Q5_K_S/Qwen4-35B-A3B-UD-Q5_K_S-00001-of-00002.gguf", 25_898_205_792, false),
-            ("UD-Q5_K_S/Qwen4-35B-A3B-UD-Q5_K_S-00002-of-00002.gguf", 15_360_344_256, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-Q5_K_M", "UD-Q5_K_M", vec![
-            ("UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf", 27_017_822_816, false),
-            ("UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00002-of-00002.gguf", 15_360_344_256, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-Q5_K_XL", "UD-Q5_K_XL", vec![
-            ("UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf", 27_838_636_640, false),
-            ("UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00002-of-00002.gguf", 15_360_344_256, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-Q6_K", "UD-Q6_K", vec![
-            ("UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf", 29_186_981_984, false),
-            ("UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00002-of-00002.gguf", 21_760_487_616, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-Q6_K_XL", "UD-Q6_K_XL", vec![
-            ("UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf", 30_450_999_392, false),
-            ("UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf", 21_760_487_616, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-Q8_0", "Q8_0", vec![
-            ("Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf", 38_232_743_776, false),
-            ("Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf", 21_760_487_616, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-UD-Q8_K_XL", "UD-Q8_K_XL", vec![
-            ("UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf", 40_530_169_952, false),
-            ("UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf", 21_760_487_616, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-BF16", "BF16", vec![
-            ("BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf", 36_113_704_416, false),
-            ("BF16/Qwen4-35B-A3B-BF16-00002-of-00003.gguf", 35_736_365_888, false),
-            ("BF16/Qwen4-35B-A3B-BF16-00003-of-00003.gguf", 40_960_917_696, true),
-        ], None),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-IQ1_S",
+            "UD-IQ1_S",
+            vec![
+                (
+                    "UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00001-of-00002.gguf",
+                    9_752_076_384,
+                    false,
+                ),
+                (
+                    "UD-IQ1_S/Qwen4-35B-A3B-UD-IQ1_S-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-IQ1_M",
+            "UD-IQ1_M",
+            vec![
+                (
+                    "UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00001-of-00002.gguf",
+                    10_825_818_208,
+                    false,
+                ),
+                (
+                    "UD-IQ1_M/Qwen4-35B-A3B-UD-IQ1_M-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-IQ2_XXS",
+            "UD-IQ2_XXS",
+            vec![
+                (
+                    "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00001-of-00002.gguf",
+                    11_876_524_128,
+                    false,
+                ),
+                (
+                    "UD-IQ2_XXS/Qwen4-35B-A3B-UD-IQ2_XXS-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-IQ2_XS",
+            "UD-IQ2_XS",
+            vec![
+                (
+                    "UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00001-of-00002.gguf",
+                    12_954_108_000,
+                    false,
+                ),
+                (
+                    "UD-IQ2_XS/Qwen4-35B-A3B-UD-IQ2_XS-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-IQ2_S",
+            "UD-IQ2_S",
+            vec![
+                (
+                    "UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00001-of-00002.gguf",
+                    14_020_075_616,
+                    false,
+                ),
+                (
+                    "UD-IQ2_S/Qwen4-35B-A3B-UD-IQ2_S-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-IQ2_M",
+            "UD-IQ2_M",
+            vec![
+                (
+                    "UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00001-of-00002.gguf",
+                    15_092_736_096,
+                    false,
+                ),
+                (
+                    "UD-IQ2_M/Qwen4-35B-A3B-UD-IQ2_M-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-Q2_K_XL",
+            "UD-Q2_K_XL",
+            vec![
+                (
+                    "UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00001-of-00002.gguf",
+                    16_161_538_144,
+                    false,
+                ),
+                (
+                    "UD-Q2_K_XL/Qwen4-35B-A3B-UD-Q2_K_XL-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-IQ3_XXS",
+            "UD-IQ3_XXS",
+            vec![
+                (
+                    "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00001-of-00002.gguf",
+                    17_214_963_808,
+                    false,
+                ),
+                (
+                    "UD-IQ3_XXS/Qwen4-35B-A3B-UD-IQ3_XXS-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-IQ3_S",
+            "UD-IQ3_S",
+            vec![
+                (
+                    "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00001-of-00002.gguf",
+                    18_288_935_008,
+                    false,
+                ),
+                (
+                    "UD-IQ3_S/Qwen4-35B-A3B-UD-IQ3_S-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-Q3_K_XL",
+            "UD-Q3_K_XL",
+            vec![
+                (
+                    "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00001-of-00002.gguf",
+                    19_360_743_520,
+                    false,
+                ),
+                (
+                    "UD-Q3_K_XL/Qwen4-35B-A3B-UD-Q3_K_XL-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-IQ4_XS",
+            "UD-IQ4_XS",
+            vec![
+                (
+                    "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00001-of-00002.gguf",
+                    20_516_282_464,
+                    false,
+                ),
+                (
+                    "UD-IQ4_XS/Qwen4-35B-A3B-UD-IQ4_XS-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-IQ4_NL",
+            "UD-IQ4_NL",
+            vec![
+                (
+                    "UD-IQ4_NL/Qwen4-35B-A3B-UD-IQ4_NL-00001-of-00002.gguf",
+                    21_581_766_752,
+                    false,
+                ),
+                (
+                    "UD-IQ4_NL/Qwen4-35B-A3B-UD-IQ4_NL-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-Q4_K_S",
+            "UD-Q4_K_S",
+            vec![
+                (
+                    "UD-Q4_K_S/Qwen4-35B-A3B-UD-Q4_K_S-00001-of-00002.gguf",
+                    22_655_508_576,
+                    false,
+                ),
+                (
+                    "UD-Q4_K_S/Qwen4-35B-A3B-UD-Q4_K_S-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-Q4_K_M",
+            "UD-Q4_K_M",
+            vec![
+                (
+                    "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00001-of-00002.gguf",
+                    23_664_328_800,
+                    false,
+                ),
+                (
+                    "UD-Q4_K_M/Qwen4-35B-A3B-UD-Q4_K_M-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            Some(true),
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-Q4_K_XL",
+            "UD-Q4_K_XL",
+            vec![
+                (
+                    "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00001-of-00002.gguf",
+                    24_719_106_144,
+                    false,
+                ),
+                (
+                    "UD-Q4_K_XL/Qwen4-35B-A3B-UD-Q4_K_XL-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-Q5_K_S",
+            "UD-Q5_K_S",
+            vec![
+                (
+                    "UD-Q5_K_S/Qwen4-35B-A3B-UD-Q5_K_S-00001-of-00002.gguf",
+                    25_898_205_792,
+                    false,
+                ),
+                (
+                    "UD-Q5_K_S/Qwen4-35B-A3B-UD-Q5_K_S-00002-of-00002.gguf",
+                    15_360_344_256,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-Q5_K_M",
+            "UD-Q5_K_M",
+            vec![
+                (
+                    "UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00001-of-00002.gguf",
+                    27_017_822_816,
+                    false,
+                ),
+                (
+                    "UD-Q5_K_M/Qwen4-35B-A3B-UD-Q5_K_M-00002-of-00002.gguf",
+                    15_360_344_256,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-Q5_K_XL",
+            "UD-Q5_K_XL",
+            vec![
+                (
+                    "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00001-of-00002.gguf",
+                    27_838_636_640,
+                    false,
+                ),
+                (
+                    "UD-Q5_K_XL/Qwen4-35B-A3B-UD-Q5_K_XL-00002-of-00002.gguf",
+                    15_360_344_256,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-Q6_K",
+            "UD-Q6_K",
+            vec![
+                (
+                    "UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00001-of-00002.gguf",
+                    29_186_981_984,
+                    false,
+                ),
+                (
+                    "UD-Q6_K/Qwen4-35B-A3B-UD-Q6_K-00002-of-00002.gguf",
+                    21_760_487_616,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-Q6_K_XL",
+            "UD-Q6_K_XL",
+            vec![
+                (
+                    "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00001-of-00002.gguf",
+                    30_450_999_392,
+                    false,
+                ),
+                (
+                    "UD-Q6_K_XL/Qwen4-35B-A3B-UD-Q6_K_XL-00002-of-00002.gguf",
+                    21_760_487_616,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-Q8_0",
+            "Q8_0",
+            vec![
+                (
+                    "Q8_0/Qwen4-35B-A3B-Q8_0-00001-of-00002.gguf",
+                    38_232_743_776,
+                    false,
+                ),
+                (
+                    "Q8_0/Qwen4-35B-A3B-Q8_0-00002-of-00002.gguf",
+                    21_760_487_616,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-UD-Q8_K_XL",
+            "UD-Q8_K_XL",
+            vec![
+                (
+                    "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00001-of-00002.gguf",
+                    40_530_169_952,
+                    false,
+                ),
+                (
+                    "UD-Q8_K_XL/Qwen4-35B-A3B-UD-Q8_K_XL-00002-of-00002.gguf",
+                    21_760_487_616,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-BF16",
+            "BF16",
+            vec![
+                (
+                    "BF16/Qwen4-35B-A3B-BF16-00001-of-00003.gguf",
+                    36_113_704_416,
+                    false,
+                ),
+                (
+                    "BF16/Qwen4-35B-A3B-BF16-00002-of-00003.gguf",
+                    35_736_365_888,
+                    false,
+                ),
+                (
+                    "BF16/Qwen4-35B-A3B-BF16-00003-of-00003.gguf",
+                    40_960_917_696,
+                    true,
+                ),
+            ],
+            None,
+        ),
     ];
     qwen4_std.sort_by_key(|q| q.vram_bytes);
 
     let mut qwen4_unc = vec![
-        make_split_quant("Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS", "AD-IQ2_XXS", vec![
-            ("Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00001-of-00002.gguf", 11_619_170_592, false),
-            ("Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS", "AD-IQ2_XS", vec![
-            ("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf", 12_709_689_632, false),
-            ("Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-Uncensored-AD-IQ3_S", "AD-IQ3_S", vec![
-            ("Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf", 19_568_091_424, false),
-            ("Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00002-of-00002.gguf", 11_520_258_240, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-Uncensored-AD-IQ4_XS", "AD-IQ4_XS", vec![
-            ("Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00001-of-00002.gguf", 22_629_933_344, false),
-            ("Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00002-of-00002.gguf", 12_800_286_912, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-Uncensored-AD-Q4_K_M", "AD-Q4_K_M", vec![
-            ("Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf", 24_496_398_624, false),
-            ("Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf", 14_080_315_584, true),
-        ], Some(true)),
-        make_split_quant("Qwen4-35B-A3B-Uncensored-AD-Q5_K_M", "AD-Q5_K_M", vec![
-            ("Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00001-of-00002.gguf", 28_292_243_744, false),
-            ("Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00002-of-00002.gguf", 15_360_344_256, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-Uncensored-AD-Q6_K", "AD-Q6_K", vec![
-            ("Qwen4-35B-A3B-Uncensored-AD-Q6_K-00001-of-00002.gguf", 32_381_690_144, false),
-            ("Qwen4-35B-A3B-Uncensored-AD-Q6_K-00002-of-00002.gguf", 21_760_487_616, true),
-        ], None),
-        make_split_quant("Qwen4-35B-A3B-Uncensored-Q8_0", "Q8_0", vec![
-            ("Qwen4-35B-A3B-Uncensored-Q8_0-00001-of-00002.gguf", 38_232_744_224, false),
-            ("Qwen4-35B-A3B-Uncensored-Q8_0-00002-of-00002.gguf", 21_760_487_616, true),
-        ], None),
+        make_split_quant(
+            "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS",
+            "AD-IQ2_XXS",
+            vec![
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00001-of-00002.gguf",
+                    11_619_170_592,
+                    false,
+                ),
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-IQ2_XXS-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS",
+            "AD-IQ2_XS",
+            vec![
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00001-of-00002.gguf",
+                    12_709_689_632,
+                    false,
+                ),
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-IQ2_XS-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-Uncensored-AD-IQ3_S",
+            "AD-IQ3_S",
+            vec![
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00001-of-00002.gguf",
+                    19_568_091_424,
+                    false,
+                ),
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-IQ3_S-00002-of-00002.gguf",
+                    11_520_258_240,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS",
+            "AD-IQ4_XS",
+            vec![
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00001-of-00002.gguf",
+                    22_629_933_344,
+                    false,
+                ),
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-IQ4_XS-00002-of-00002.gguf",
+                    12_800_286_912,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M",
+            "AD-Q4_K_M",
+            vec![
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00001-of-00002.gguf",
+                    24_496_398_624,
+                    false,
+                ),
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-00002-of-00002.gguf",
+                    14_080_315_584,
+                    true,
+                ),
+            ],
+            Some(true),
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-Uncensored-AD-Q5_K_M",
+            "AD-Q5_K_M",
+            vec![
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00001-of-00002.gguf",
+                    28_292_243_744,
+                    false,
+                ),
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-Q5_K_M-00002-of-00002.gguf",
+                    15_360_344_256,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-Uncensored-AD-Q6_K",
+            "AD-Q6_K",
+            vec![
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-Q6_K-00001-of-00002.gguf",
+                    32_381_690_144,
+                    false,
+                ),
+                (
+                    "Qwen4-35B-A3B-Uncensored-AD-Q6_K-00002-of-00002.gguf",
+                    21_760_487_616,
+                    true,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "Qwen4-35B-A3B-Uncensored-Q8_0",
+            "Q8_0",
+            vec![
+                (
+                    "Qwen4-35B-A3B-Uncensored-Q8_0-00001-of-00002.gguf",
+                    38_232_744_224,
+                    false,
+                ),
+                (
+                    "Qwen4-35B-A3B-Uncensored-Q8_0-00002-of-00002.gguf",
+                    21_760_487_616,
+                    true,
+                ),
+            ],
+            None,
+        ),
     ];
     qwen4_unc.sort_by_key(|q| q.vram_bytes);
 
@@ -450,19 +908,79 @@ pub fn default_catalog() -> Vec<CatalogFamily> {
 
     // 2. LFM3-1.7B (LiquidAI) & Uncensored (AtomicChat)
     let lfm3_std = vec![
-        make_single_quant("LFM3-1.7B-QAD-Q4_0", "QAD-Q4_0", "LFM3-1.7B-QAD-Q4_0.gguf", 1_049_615_680, None),
-        make_single_quant("LFM3-1.7B-Q4_K_M", "Q4_K_M", "LFM3-1.7B-Q4_K_M.gguf", 1_099_627_808, Some(true)),
-        make_single_quant("LFM3-1.7B-Q5_K_M", "Q5_K_M", "LFM3-1.7B-Q5_K_M.gguf", 1_258_663_200, None),
-        make_single_quant("LFM3-1.7B-NVFP4", "NVFP4", "LFM3-1.7B-NVFP4.gguf", 1_280_019_776, None),
-        make_single_quant("LFM3-1.7B-Q6_K", "Q6_K", "LFM3-1.7B-Q6_K.gguf", 1_427_638_304, None),
-        make_single_quant("LFM3-1.7B-Q8_0", "Q8_0", "LFM3-1.7B-Q8_0.gguf", 1_846_238_496, None),
-        make_single_quant("LFM3-1.7B-F16", "F16", "LFM3-1.7B-F16.gguf", 3_466_626_336, None),
-        make_single_quant("LFM3-1.7B-BF16", "BF16", "LFM3-1.7B-BF16.gguf", 3_466_626_336, None),
+        make_single_quant(
+            "LFM3-1.7B-QAD-Q4_0",
+            "QAD-Q4_0",
+            "LFM3-1.7B-QAD-Q4_0.gguf",
+            1_049_615_680,
+            None,
+        ),
+        make_single_quant(
+            "LFM3-1.7B-Q4_K_M",
+            "Q4_K_M",
+            "LFM3-1.7B-Q4_K_M.gguf",
+            1_099_627_808,
+            Some(true),
+        ),
+        make_single_quant(
+            "LFM3-1.7B-Q5_K_M",
+            "Q5_K_M",
+            "LFM3-1.7B-Q5_K_M.gguf",
+            1_258_663_200,
+            None,
+        ),
+        make_single_quant(
+            "LFM3-1.7B-NVFP4",
+            "NVFP4",
+            "LFM3-1.7B-NVFP4.gguf",
+            1_280_019_776,
+            None,
+        ),
+        make_single_quant(
+            "LFM3-1.7B-Q6_K",
+            "Q6_K",
+            "LFM3-1.7B-Q6_K.gguf",
+            1_427_638_304,
+            None,
+        ),
+        make_single_quant(
+            "LFM3-1.7B-Q8_0",
+            "Q8_0",
+            "LFM3-1.7B-Q8_0.gguf",
+            1_846_238_496,
+            None,
+        ),
+        make_single_quant(
+            "LFM3-1.7B-F16",
+            "F16",
+            "LFM3-1.7B-F16.gguf",
+            3_466_626_336,
+            None,
+        ),
+        make_single_quant(
+            "LFM3-1.7B-BF16",
+            "BF16",
+            "LFM3-1.7B-BF16.gguf",
+            3_466_626_336,
+            None,
+        ),
     ];
 
     let lfm3_unc = vec![
-        make_single_quant("LFM3-1.7B-Uncensored-AD-Q4_K_M", "AD-Q4_K_M", "LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf", 1_132_208_000, Some(true)),
-        make_single_quant("LFM3-1.7B-Uncensored-AD-Q6_K", "AD-Q6_K", "LFM3-1.7B-Uncensored-AD-Q6_K.gguf", 1_587_969_920, None),
+        make_single_quant(
+            "LFM3-1.7B-Uncensored-AD-Q4_K_M",
+            "AD-Q4_K_M",
+            "LFM3-1.7B-Uncensored-AD-Q4_K_M.gguf",
+            1_132_208_000,
+            Some(true),
+        ),
+        make_single_quant(
+            "LFM3-1.7B-Uncensored-AD-Q6_K",
+            "AD-Q6_K",
+            "LFM3-1.7B-Uncensored-AD-Q6_K.gguf",
+            1_587_969_920,
+            None,
+        ),
     ];
 
     let lfm3 = CatalogFamily {
@@ -513,35 +1031,185 @@ pub fn default_catalog() -> Vec<CatalogFamily> {
 
     // 3. Inkling-2-Mini (Unsloth) & Base / No Refusals (AtomicChat)
     let mut ink_std = vec![
-        make_single_quant("Inkling-2-Mini-UD-IQ1_S", "UD-IQ1_S", "Inkling-2-Mini-UD-IQ1_S.gguf", 7_764_293_056, None),
-        make_single_quant("Inkling-2-Mini-UD-IQ1_M", "UD-IQ1_M", "Inkling-2-Mini-UD-IQ1_M.gguf", 8_024_442_304, None),
-        make_single_quant("Inkling-2-Mini-UD-IQ2_XXS", "UD-IQ2_XXS", "Inkling-2-Mini-UD-IQ2_XXS.gguf", 8_486_237_632, None),
-        make_single_quant("Inkling-2-Mini-UD-Q2_K_XL", "UD-Q2_K_XL", "Inkling-2-Mini-UD-Q2_K_XL.gguf", 9_138_716_608, None),
-        make_single_quant("Inkling-2-Mini-UD-IQ3_XXS", "UD-IQ3_XXS", "Inkling-2-Mini-UD-IQ3_XXS.gguf", 11_663_310_784, None),
-        make_single_quant("Inkling-2-Mini-UD-Q3_K_XL", "UD-Q3_K_XL", "Inkling-2-Mini-UD-Q3_K_XL.gguf", 13_631_779_296, None),
-        make_single_quant("Inkling-2-Mini-UD-IQ4_XS", "UD-IQ4_XS", "Inkling-2-Mini-UD-IQ4_XS.gguf", 15_733_756_512, None),
-        make_single_quant("Inkling-2-Mini-UD-Q4_K_M", "UD-Q4_K_M", "Inkling-2-Mini-UD-Q4_K_M.gguf", 16_610_544_608, Some(true)),
-        make_single_quant("Inkling-2-Mini-UD-Q4_K_XL", "UD-Q4_K_XL", "Inkling-2-Mini-UD-Q4_K_XL.gguf", 17_629_760_736, None),
-        make_single_quant("Inkling-2-Mini-UD-Q8_K_XL", "UD-Q8_K_XL", "Inkling-2-Mini-UD-Q8_K_XL.gguf", 22_867_452_896, None),
+        make_single_quant(
+            "Inkling-2-Mini-UD-IQ1_S",
+            "UD-IQ1_S",
+            "Inkling-2-Mini-UD-IQ1_S.gguf",
+            7_764_293_056,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-UD-IQ1_M",
+            "UD-IQ1_M",
+            "Inkling-2-Mini-UD-IQ1_M.gguf",
+            8_024_442_304,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-UD-IQ2_XXS",
+            "UD-IQ2_XXS",
+            "Inkling-2-Mini-UD-IQ2_XXS.gguf",
+            8_486_237_632,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-UD-Q2_K_XL",
+            "UD-Q2_K_XL",
+            "Inkling-2-Mini-UD-Q2_K_XL.gguf",
+            9_138_716_608,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-UD-IQ3_XXS",
+            "UD-IQ3_XXS",
+            "Inkling-2-Mini-UD-IQ3_XXS.gguf",
+            11_663_310_784,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-UD-Q3_K_XL",
+            "UD-Q3_K_XL",
+            "Inkling-2-Mini-UD-Q3_K_XL.gguf",
+            13_631_779_296,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-UD-IQ4_XS",
+            "UD-IQ4_XS",
+            "Inkling-2-Mini-UD-IQ4_XS.gguf",
+            15_733_756_512,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-UD-Q4_K_M",
+            "UD-Q4_K_M",
+            "Inkling-2-Mini-UD-Q4_K_M.gguf",
+            16_610_544_608,
+            Some(true),
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-UD-Q4_K_XL",
+            "UD-Q4_K_XL",
+            "Inkling-2-Mini-UD-Q4_K_XL.gguf",
+            17_629_760_736,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-UD-Q8_K_XL",
+            "UD-Q8_K_XL",
+            "Inkling-2-Mini-UD-Q8_K_XL.gguf",
+            22_867_452_896,
+            None,
+        ),
     ];
     ink_std.sort_by_key(|q| q.vram_bytes);
 
     let mut ink_unc = vec![
-        make_single_quant("Inkling-2-Mini-Base-AD-IQ1_S", "AD-IQ1_S", "Inkling-2-Mini-Base-AD-IQ1_S.gguf", 6_964_622_144, None),
-        make_single_quant("Inkling-2-Mini-Base-AD-IQ1_M", "AD-IQ1_M", "Inkling-2-Mini-Base-AD-IQ1_M.gguf", 7_346_828_096, None),
-        make_single_quant("Inkling-2-Mini-Base-AD-IQ2_XXS-Q2", "AD-IQ2_XXS-Q2", "Inkling-2-Mini-Base-AD-IQ2_XXS-Q2.gguf", 7_983_838_016, None),
-        make_single_quant("Inkling-2-Mini-Base-AD-IQ2_M", "AD-IQ2_M", "Inkling-2-Mini-Base-AD-IQ2_M.gguf", 8_748_249_920, None),
-        make_single_quant("Inkling-2-Mini-Base-AD-IQ2_XXS", "AD-IQ2_XXS", "Inkling-2-Mini-Base-AD-IQ2_XXS.gguf", 10_508_653_376, None),
-        make_single_quant("Inkling-2-Mini-Base-AD-IQ2_S", "AD-IQ2_S", "Inkling-2-Mini-Base-AD-IQ2_S.gguf", 11_640_040_640, None),
-        make_single_quant("Inkling-2-Mini-Base-AD-IQ3_XXS", "AD-IQ3_XXS", "Inkling-2-Mini-Base-AD-IQ3_XXS.gguf", 12_659_256_512, None),
-        make_single_quant("Inkling-2-Mini-Base-AD-IQ3_S", "AD-IQ3_S", "Inkling-2-Mini-Base-AD-IQ3_S.gguf", 13_423_668_416, None),
-        make_single_quant("Inkling-2-Mini-Base-AD-IQ4_XS", "AD-IQ4_XS", "Inkling-2-Mini-Base-AD-IQ4_XS.gguf", 15_079_894_208, None),
-        make_single_quant("Inkling-2-Mini-Base-AD-Q4_K", "AD-Q4_K", "Inkling-2-Mini-Base-AD-Q4_K.gguf", 16_608_718_016, Some(true)),
-        make_single_quant("Inkling-2-Mini-Base-Q4_K_M", "Q4_K_M", "Inkling-2-Mini-Base-Q4_K_M.gguf", 17_478_087_264, Some(false)),
-        make_single_quant("Inkling-2-Mini-Base-AD-Q5_K", "AD-Q5_K", "Inkling-2-Mini-Base-AD-Q5_K.gguf", 19_156_757_696, None),
-        make_single_quant("Inkling-2-Mini-Base-Q5_K_M", "Q5_K_M", "Inkling-2-Mini-Base-Q5_K_M.gguf", 19_906_429_536, None),
-        make_single_quant("Inkling-2-Mini-Base-AD-Q6_K", "AD-Q6_K", "Inkling-2-Mini-Base-AD-Q6_K.gguf", 23_870_631_104, None),
-        make_single_quant("Inkling-2-Mini-Base-Q8_0", "Q8_0", "Inkling-2-Mini-Base-Q8_0.gguf", 27_820_092_384, None),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-IQ1_S",
+            "AD-IQ1_S",
+            "Inkling-2-Mini-Base-AD-IQ1_S.gguf",
+            6_964_622_144,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-IQ1_M",
+            "AD-IQ1_M",
+            "Inkling-2-Mini-Base-AD-IQ1_M.gguf",
+            7_346_828_096,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-IQ2_XXS-Q2",
+            "AD-IQ2_XXS-Q2",
+            "Inkling-2-Mini-Base-AD-IQ2_XXS-Q2.gguf",
+            7_983_838_016,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-IQ2_M",
+            "AD-IQ2_M",
+            "Inkling-2-Mini-Base-AD-IQ2_M.gguf",
+            8_748_249_920,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-IQ2_XXS",
+            "AD-IQ2_XXS",
+            "Inkling-2-Mini-Base-AD-IQ2_XXS.gguf",
+            10_508_653_376,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-IQ2_S",
+            "AD-IQ2_S",
+            "Inkling-2-Mini-Base-AD-IQ2_S.gguf",
+            11_640_040_640,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-IQ3_XXS",
+            "AD-IQ3_XXS",
+            "Inkling-2-Mini-Base-AD-IQ3_XXS.gguf",
+            12_659_256_512,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-IQ3_S",
+            "AD-IQ3_S",
+            "Inkling-2-Mini-Base-AD-IQ3_S.gguf",
+            13_423_668_416,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-IQ4_XS",
+            "AD-IQ4_XS",
+            "Inkling-2-Mini-Base-AD-IQ4_XS.gguf",
+            15_079_894_208,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-Q4_K",
+            "AD-Q4_K",
+            "Inkling-2-Mini-Base-AD-Q4_K.gguf",
+            16_608_718_016,
+            Some(true),
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-Q4_K_M",
+            "Q4_K_M",
+            "Inkling-2-Mini-Base-Q4_K_M.gguf",
+            17_478_087_264,
+            Some(false),
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-Q5_K",
+            "AD-Q5_K",
+            "Inkling-2-Mini-Base-AD-Q5_K.gguf",
+            19_156_757_696,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-Q5_K_M",
+            "Q5_K_M",
+            "Inkling-2-Mini-Base-Q5_K_M.gguf",
+            19_906_429_536,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-AD-Q6_K",
+            "AD-Q6_K",
+            "Inkling-2-Mini-Base-AD-Q6_K.gguf",
+            23_870_631_104,
+            None,
+        ),
+        make_single_quant(
+            "Inkling-2-Mini-Base-Q8_0",
+            "Q8_0",
+            "Inkling-2-Mini-Base-Q8_0.gguf",
+            27_820_092_384,
+            None,
+        ),
     ];
     ink_unc.sort_by_key(|q| q.vram_bytes);
 
@@ -600,10 +1268,10 @@ pub fn default_catalog() -> Vec<CatalogFamily> {
                             size_note: Option<&str>|
      -> CatalogQuant {
         let total: u64 = files.iter().map(|f| f.size_bytes).sum();
-        let size_label = match size_note {
-            Some(n) => format!("{} ({})", format_gb(total), n),
-            None => format_gb(total),
-        };
+        let size_label = size_note.map_or_else(
+            || format_gb(total),
+            |n| format!("{} ({n})", format_gb(total)),
+        );
         CatalogQuant {
             quant_id: quant_id.to_string(),
             model_id: model_id.to_string(),
@@ -616,9 +1284,16 @@ pub fn default_catalog() -> Vec<CatalogFamily> {
             recommended,
         }
     };
-    let cf = |repo_path: &str, size_bytes: u64, dest_rel: Option<&str>, repo_override: Option<&str>| CatalogFile {
+    let cf = |repo_path: &str,
+              size_bytes: u64,
+              dest_rel: Option<&str>,
+              repo_override: Option<&str>| CatalogFile {
         repo_path: repo_path.to_string(),
-        filename: repo_path.rsplit('/').next().unwrap_or(repo_path).to_string(),
+        filename: repo_path
+            .rsplit('/')
+            .next()
+            .unwrap_or(repo_path)
+            .to_string(),
         size_bytes,
         is_ngram_table: false,
         repo_override: repo_override.map(str::to_string),
@@ -671,7 +1346,8 @@ pub fn default_catalog() -> Vec<CatalogFamily> {
         tool_calling: false,
         license: "MIT".into(),
         recommended_engines: "whisper.cpp".into(),
-        summary: "Fast English speech-to-text checkpoints from official ggerganov/whisper.cpp.".into(),
+        summary: "Fast English speech-to-text checkpoints from official ggerganov/whisper.cpp."
+            .into(),
         standard: whisper_en_var.clone(),
         uncensored: whisper_en_var,
     };
@@ -680,28 +1356,149 @@ pub fn default_catalog() -> Vec<CatalogFamily> {
         repo: "ggerganov/whisper.cpp".into(),
         publisher: "ggerganov".into(),
         variant_label: "Official whisper.cpp (99 Languages)".into(),
-        variant_note: "Multilingual Whisper checkpoints including Large-v3-Turbo (best speed/accuracy).".into(),
+        variant_note:
+            "Multilingual Whisper checkpoints including Large-v3-Turbo (best speed/accuracy)."
+                .into(),
         is_uncensored: false,
         is_base_model: false,
         companion_loras: Vec::new(),
         quants: vec![
-            make_audio_quant("ggml-tiny-q5_1", "tiny · Q5_1", "Ultra-Fast", vec![cf("ggml-tiny-q5_1.bin", 32_152_673, None, None)], false, None),
-            make_audio_quant("ggml-tiny-q8_0", "tiny · Q8_0", "Fast", vec![cf("ggml-tiny-q8_0.bin", 43_537_433, None, None)], false, None),
-            make_audio_quant("ggml-tiny", "tiny · F16", "Fast", vec![cf("ggml-tiny.bin", 77_691_713, None, None)], false, None),
-            make_audio_quant("ggml-base-q5_1", "base · Q5_1", "Compact", vec![cf("ggml-base-q5_1.bin", 59_707_625, None, None)], false, None),
-            make_audio_quant("ggml-base-q8_0", "base · Q8_0", "Balanced", vec![cf("ggml-base-q8_0.bin", 81_768_585, None, None)], false, None),
-            make_audio_quant("ggml-base", "base · F16", "Balanced", vec![cf("ggml-base.bin", 147_951_465, None, None)], false, None),
-            make_audio_quant("ggml-small-q5_1", "small · Q5_1", "Balanced", vec![cf("ggml-small-q5_1.bin", 190_085_487, None, None)], false, None),
-            make_audio_quant("ggml-small-q8_0", "small · Q8_0", "Accurate", vec![cf("ggml-small-q8_0.bin", 264_464_607, None, None)], false, None),
-            make_audio_quant("ggml-small", "small · F16", "Accurate", vec![cf("ggml-small.bin", 487_601_967, None, None)], false, None),
-            make_audio_quant("ggml-medium-q5_0", "medium · Q5_0", "High", vec![cf("ggml-medium-q5_0.bin", 539_212_467, None, None)], false, None),
-            make_audio_quant("ggml-medium-q8_0", "medium · Q8_0", "High", vec![cf("ggml-medium-q8_0.bin", 823_369_779, None, None)], false, None),
-            make_audio_quant("ggml-medium", "medium · F16", "High", vec![cf("ggml-medium.bin", 1_533_763_059, None, None)], false, None),
-            make_audio_quant("ggml-large-v3-turbo-q5_0", "large-v3-turbo · Q5_0", "Fast + High", vec![cf("ggml-large-v3-turbo-q5_0.bin", 574_041_195, None, None)], false, None),
-            make_audio_quant("ggml-large-v3-turbo-q8_0", "large-v3-turbo · Q8_0", "Recommended", vec![cf("ggml-large-v3-turbo-q8_0.bin", 874_188_075, None, None)], true, None),
-            make_audio_quant("ggml-large-v3-turbo", "large-v3-turbo · F16", "Very High", vec![cf("ggml-large-v3-turbo.bin", 1_624_555_275, None, None)], false, None),
-            make_audio_quant("ggml-large-v3-q5_0", "large-v3 · Q5_0", "Max Acc", vec![cf("ggml-large-v3-q5_0.bin", 1_081_140_203, None, None)], false, None),
-            make_audio_quant("ggml-large-v3", "large-v3 · F16", "Studio", vec![cf("ggml-large-v3.bin", 3_095_033_483, None, None)], false, None),
+            make_audio_quant(
+                "ggml-tiny-q5_1",
+                "tiny · Q5_1",
+                "Ultra-Fast",
+                vec![cf("ggml-tiny-q5_1.bin", 32_152_673, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-tiny-q8_0",
+                "tiny · Q8_0",
+                "Fast",
+                vec![cf("ggml-tiny-q8_0.bin", 43_537_433, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-tiny",
+                "tiny · F16",
+                "Fast",
+                vec![cf("ggml-tiny.bin", 77_691_713, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-base-q5_1",
+                "base · Q5_1",
+                "Compact",
+                vec![cf("ggml-base-q5_1.bin", 59_707_625, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-base-q8_0",
+                "base · Q8_0",
+                "Balanced",
+                vec![cf("ggml-base-q8_0.bin", 81_768_585, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-base",
+                "base · F16",
+                "Balanced",
+                vec![cf("ggml-base.bin", 147_951_465, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-small-q5_1",
+                "small · Q5_1",
+                "Balanced",
+                vec![cf("ggml-small-q5_1.bin", 190_085_487, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-small-q8_0",
+                "small · Q8_0",
+                "Accurate",
+                vec![cf("ggml-small-q8_0.bin", 264_464_607, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-small",
+                "small · F16",
+                "Accurate",
+                vec![cf("ggml-small.bin", 487_601_967, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-medium-q5_0",
+                "medium · Q5_0",
+                "High",
+                vec![cf("ggml-medium-q5_0.bin", 539_212_467, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-medium-q8_0",
+                "medium · Q8_0",
+                "High",
+                vec![cf("ggml-medium-q8_0.bin", 823_369_779, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-medium",
+                "medium · F16",
+                "High",
+                vec![cf("ggml-medium.bin", 1_533_763_059, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-large-v3-turbo-q5_0",
+                "large-v3-turbo · Q5_0",
+                "Fast + High",
+                vec![cf("ggml-large-v3-turbo-q5_0.bin", 574_041_195, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-large-v3-turbo-q8_0",
+                "large-v3-turbo · Q8_0",
+                "Recommended",
+                vec![cf("ggml-large-v3-turbo-q8_0.bin", 874_188_075, None, None)],
+                true,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-large-v3-turbo",
+                "large-v3-turbo · F16",
+                "Very High",
+                vec![cf("ggml-large-v3-turbo.bin", 1_624_555_275, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-large-v3-q5_0",
+                "large-v3 · Q5_0",
+                "Max Acc",
+                vec![cf("ggml-large-v3-q5_0.bin", 1_081_140_203, None, None)],
+                false,
+                None,
+            ),
+            make_audio_quant(
+                "ggml-large-v3",
+                "large-v3 · F16",
+                "Studio",
+                vec![cf("ggml-large-v3.bin", 3_095_033_483, None, None)],
+                false,
+                None,
+            ),
         ],
     };
     let whisper_multi = CatalogFamily {
@@ -734,32 +1531,45 @@ pub fn default_catalog() -> Vec<CatalogFamily> {
 
     // ── TTS: audio.cpp (official audio-cpp/audio.cpp-gguf) & Higgs Audio v2 ─
     let pocket_voices: &[(&str, u64)] = &[
-        ("alba.safetensors", 6_194_424), ("anna.safetensors", 7_816_440),
-        ("azelma.safetensors", 7_963_896), ("bill_boerst.safetensors", 6_735_096),
-        ("caro_davy.safetensors", 5_260_536), ("charles.safetensors", 6_194_424),
-        ("cosette.safetensors", 6_194_424), ("eponine.safetensors", 6_931_704),
-        ("estelle.safetensors", 8_258_808), ("eve.safetensors", 6_538_488),
-        ("fantine.safetensors", 6_538_488), ("george.safetensors", 6_243_576),
-        ("giovanni.safetensors", 4_621_552), ("jane.safetensors", 7_374_072),
-        ("javert.safetensors", 6_194_424), ("jean.safetensors", 6_194_424),
-        ("juergen.safetensors", 6_243_576), ("lola.safetensors", 5_948_664),
-        ("marius.safetensors", 6_194_424), ("mary.safetensors", 6_194_424),
-        ("michael.safetensors", 7_275_768), ("paul.safetensors", 6_980_856),
-        ("peter_yearsley.safetensors", 3_736_816), ("rafael.safetensors", 6_194_424),
-        ("stuart_bell.safetensors", 5_260_536), ("vera.safetensors", 6_735_096),
+        ("alba.safetensors", 6_194_424),
+        ("anna.safetensors", 7_816_440),
+        ("azelma.safetensors", 7_963_896),
+        ("bill_boerst.safetensors", 6_735_096),
+        ("caro_davy.safetensors", 5_260_536),
+        ("charles.safetensors", 6_194_424),
+        ("cosette.safetensors", 6_194_424),
+        ("eponine.safetensors", 6_931_704),
+        ("estelle.safetensors", 8_258_808),
+        ("eve.safetensors", 6_538_488),
+        ("fantine.safetensors", 6_538_488),
+        ("george.safetensors", 6_243_576),
+        ("giovanni.safetensors", 4_621_552),
+        ("jane.safetensors", 7_374_072),
+        ("javert.safetensors", 6_194_424),
+        ("jean.safetensors", 6_194_424),
+        ("juergen.safetensors", 6_243_576),
+        ("lola.safetensors", 5_948_664),
+        ("marius.safetensors", 6_194_424),
+        ("mary.safetensors", 6_194_424),
+        ("michael.safetensors", 7_275_768),
+        ("paul.safetensors", 6_980_856),
+        ("peter_yearsley.safetensors", 3_736_816),
+        ("rafael.safetensors", 6_194_424),
+        ("stuart_bell.safetensors", 5_260_536),
+        ("vera.safetensors", 6_735_096),
     ];
     let build_pocket_files = |gguf_name: &str, gguf_sz: u64| -> Vec<CatalogFile> {
         let mut out = vec![cf(
-            &format!("PocketTTS-GGUF/english/{}", gguf_name),
+            &format!("PocketTTS-GGUF/english/{gguf_name}"),
             gguf_sz,
-            Some(&format!("PocketTTS-English/{}", gguf_name)),
+            Some(&format!("PocketTTS-English/{gguf_name}")),
             None,
         )];
         for &(vname, vsz) in pocket_voices {
             out.push(cf(
-                &format!("PocketTTS-GGUF/english/embeddings/{}", vname),
+                &format!("PocketTTS-GGUF/english/embeddings/{vname}"),
                 vsz,
-                Some(&format!("PocketTTS-English/embeddings/{}", vname)),
+                Some(&format!("PocketTTS-English/embeddings/{vname}")),
                 None,
             ));
         }
@@ -854,17 +1664,67 @@ pub fn default_catalog() -> Vec<CatalogFamily> {
     };
 
     let higgs_files = vec![
-        cf("config.json", 1_096, Some("higgs-audio-v2-generation-3B-base/config.json"), None),
-        cf("generation_config.json", 351, Some("higgs-audio-v2-generation-3B-base/generation_config.json"), None),
-        cf("model.safetensors", 11_542_613_696, Some("higgs-audio-v2-generation-3B-base/model.safetensors"), None),
-        cf("processor_config.json", 682, Some("higgs-audio-v2-generation-3B-base/processor_config.json"), None),
-        cf("special_tokens_map.json", 301, Some("higgs-audio-v2-generation-3B-base/special_tokens_map.json"), None),
-        cf("tokenizer.json", 17_209_675, Some("higgs-audio-v2-generation-3B-base/tokenizer.json"), None),
-        cf("tokenizer_config.json", 405, Some("higgs-audio-v2-generation-3B-base/tokenizer_config.json"), None),
+        cf(
+            "config.json",
+            1_096,
+            Some("higgs-audio-v2-generation-3B-base/config.json"),
+            None,
+        ),
+        cf(
+            "generation_config.json",
+            351,
+            Some("higgs-audio-v2-generation-3B-base/generation_config.json"),
+            None,
+        ),
+        cf(
+            "model.safetensors",
+            11_542_613_696,
+            Some("higgs-audio-v2-generation-3B-base/model.safetensors"),
+            None,
+        ),
+        cf(
+            "processor_config.json",
+            682,
+            Some("higgs-audio-v2-generation-3B-base/processor_config.json"),
+            None,
+        ),
+        cf(
+            "special_tokens_map.json",
+            301,
+            Some("higgs-audio-v2-generation-3B-base/special_tokens_map.json"),
+            None,
+        ),
+        cf(
+            "tokenizer.json",
+            17_209_675,
+            Some("higgs-audio-v2-generation-3B-base/tokenizer.json"),
+            None,
+        ),
+        cf(
+            "tokenizer_config.json",
+            405,
+            Some("higgs-audio-v2-generation-3B-base/tokenizer_config.json"),
+            None,
+        ),
         // Auto-paired BosonAI audio tokenizer
-        cf("config.json", 2_531, Some("higgs-audio-v2-tokenizer/config.json"), Some("bosonai/higgs-audio-v2-tokenizer")),
-        cf("model.safetensors", 805_665_628, Some("higgs-audio-v2-tokenizer/model.safetensors"), Some("bosonai/higgs-audio-v2-tokenizer")),
-        cf("preprocessor_config.json", 206, Some("higgs-audio-v2-tokenizer/preprocessor_config.json"), Some("bosonai/higgs-audio-v2-tokenizer")),
+        cf(
+            "config.json",
+            2_531,
+            Some("higgs-audio-v2-tokenizer/config.json"),
+            Some("bosonai/higgs-audio-v2-tokenizer"),
+        ),
+        cf(
+            "model.safetensors",
+            805_665_628,
+            Some("higgs-audio-v2-tokenizer/model.safetensors"),
+            Some("bosonai/higgs-audio-v2-tokenizer"),
+        ),
+        cf(
+            "preprocessor_config.json",
+            206,
+            Some("higgs-audio-v2-tokenizer/preprocessor_config.json"),
+            Some("bosonai/higgs-audio-v2-tokenizer"),
+        ),
     ];
     let higgs_var = CatalogVariant {
         repo: "bosonai/higgs-audio-v2-generation-3B-base".into(),
@@ -918,7 +1778,7 @@ pub fn default_catalog() -> Vec<CatalogFamily> {
     ]
 }
 
-pub fn estimate_quant_memory(
+pub(crate) fn estimate_quant_memory(
     family: &CatalogFamily,
     quant: &CatalogQuant,
     ctx_size: u32,
@@ -931,19 +1791,16 @@ pub fn estimate_quant_memory(
     let overhead_mib = gpu_count.saturating_mul(768);
     let usable_vram_mib = total_vram_mib.saturating_sub(overhead_mib);
 
-    let weights_vram_mib = (quant.vram_bytes as f64 / MIB).ceil() as u64;
-    let nvme_streamed_mib = (quant.nvme_bytes as f64 / MIB).ceil() as u64;
+    let weights_vram_mib = quant.vram_bytes.div_ceil(MIB_BYTES);
+    let nvme_streamed_mib = quant.nvme_bytes.div_ceil(MIB_BYTES);
 
-    let k = (ctx_size.min(family.native_context) as f64) / 1024.0;
+    let k = f64::from(ctx_size.min(family.native_context)) / 1024.0;
     let kv_per_1k = family.kv_mib_per_1k_fp16 * kv_cache.bytes_ratio();
-    let kv_cache_mib = (k * kv_per_1k).ceil() as u64;
-    let compute_mib = (k * family.compute_mib_per_1k).ceil() as u64;
+    let kv_cache_mib = ceil_nonneg_u64(k * kv_per_1k);
+    let compute_mib = ceil_nonneg_u64(k * family.compute_mib_per_1k);
 
-    let (total_vram_needed_mib, total_ram_needed_mib) = if kv_offload_ram {
-        (
-            weights_vram_mib.saturating_add(compute_mib),
-            kv_cache_mib,
-        )
+    let (gpu_vram_needed_mib, host_ram_needed_mib) = if kv_offload_ram {
+        (weights_vram_mib.saturating_add(compute_mib), kv_cache_mib)
     } else {
         (
             weights_vram_mib
@@ -960,7 +1817,7 @@ pub fn estimate_quant_memory(
             break;
         }
         let need = weights_vram_mib
-            .saturating_add((((stop as f64) / 1024.0) * per_1k_vram).ceil() as u64);
+            .saturating_add(ceil_nonneg_u64((f64::from(stop) / 1024.0) * per_1k_vram));
         if total_vram_mib > 0 && need <= usable_vram_mib {
             max_ctx_in_vram = stop;
         }
@@ -972,7 +1829,7 @@ pub fn estimate_quant_memory(
         } else {
             ("tight_oom", "Exceeds RAM".to_string())
         }
-    } else if total_vram_needed_mib <= usable_vram_mib {
+    } else if gpu_vram_needed_mib <= usable_vram_mib {
         if kv_offload_ram {
             ("kv_ram", "KV→RAM".to_string())
         } else {
@@ -992,8 +1849,8 @@ pub fn estimate_quant_memory(
         kv_cache_mib,
         compute_mib,
         nvme_streamed_mib,
-        total_vram_needed_mib,
-        total_ram_needed_mib,
+        total_vram_needed_mib: gpu_vram_needed_mib,
+        total_ram_needed_mib: host_ram_needed_mib,
         usable_vram_mib,
         system_ram_total_mib: metrics.ram_total_mib,
         max_ctx_in_vram,
@@ -1003,7 +1860,7 @@ pub fn estimate_quant_memory(
 }
 
 /// Check if a catalog quant appears to already be installed locally.
-pub fn is_quant_installed(cfg: &CobaltServerConfig, model_id: &str) -> bool {
+pub(crate) fn is_quant_installed(cfg: &CobaltServerConfig, model_id: &str) -> bool {
     if let Some(saved) = cfg.models.get(model_id) {
         if saved.model_file.exists() {
             return true;
@@ -1020,7 +1877,7 @@ pub fn is_quant_installed(cfg: &CobaltServerConfig, model_id: &str) -> bool {
         if folder.is_dir() && has_any_gguf(&folder) {
             return true;
         }
-        let file = root.join(format!("{}.gguf", model_id));
+        let file = root.join(format!("{model_id}.gguf"));
         if file.is_file() {
             return true;
         }
@@ -1036,7 +1893,7 @@ pub fn is_quant_installed(cfg: &CobaltServerConfig, model_id: &str) -> bool {
                         if p.join(model_id).is_dir() && has_any_gguf(&p.join(model_id)) {
                             return true;
                         }
-                        if p.join(format!("{}.gguf", model_id)).is_file() {
+                        if p.join(format!("{model_id}.gguf")).is_file() {
                             return true;
                         }
                     }
@@ -1056,20 +1913,17 @@ pub fn is_quant_installed(cfg: &CobaltServerConfig, model_id: &str) -> bool {
 }
 
 fn has_any_gguf(dir: &Path) -> bool {
-    std::fs::read_dir(dir)
-        .ok()
-        .map(|rd| {
-            rd.flatten().any(|e| {
-                e.path()
-                    .extension()
-                    .and_then(|x| x.to_str())
-                    .is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
-            })
+    std::fs::read_dir(dir).is_ok_and(|rd| {
+        rd.flatten().any(|e| {
+            e.path()
+                .extension()
+                .and_then(|x| x.to_str())
+                .is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
         })
-        .unwrap_or(false)
+    })
 }
 
-pub fn download_root_for(
+pub(crate) fn download_root_for(
     cfg: &CobaltServerConfig,
     category: EngineCategory,
     target_engine: Option<EngineKind>,
@@ -1092,12 +1946,8 @@ pub fn download_root_for(
     }
 }
 
-pub fn llm_download_root(cfg: &CobaltServerConfig) -> PathBuf {
-    download_root_for(cfg, EngineCategory::Llm, None)
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct DownloadProgress {
+pub(crate) struct DownloadProgress {
     pub active: bool,
     pub family_id: String,
     pub family_name: String,
@@ -1118,7 +1968,7 @@ pub struct DownloadProgress {
     pub finished_model_id: Option<String>,
 }
 
-pub struct DownloadManager {
+pub(crate) struct DownloadManager {
     catalog: RwLock<Vec<CatalogFamily>>,
     progress: RwLock<Option<DownloadProgress>>,
     cancel_flag: RwLock<Option<Arc<AtomicBool>>>,
@@ -1126,7 +1976,7 @@ pub struct DownloadManager {
 }
 
 impl DownloadManager {
-    pub fn new() -> Self {
+    pub(crate) fn new() -> Self {
         let client = reqwest::Client::builder()
             .user_agent("cobalt-server/0.1")
             .connect_timeout(Duration::from_secs(15))
@@ -1140,11 +1990,11 @@ impl DownloadManager {
         }
     }
 
-    pub fn catalog(&self) -> Vec<CatalogFamily> {
+    pub(crate) fn catalog(&self) -> Vec<CatalogFamily> {
         self.catalog.read().clone()
     }
 
-    pub fn get_family(&self, family_id: &str) -> Option<CatalogFamily> {
+    pub(crate) fn get_family(&self, family_id: &str) -> Option<CatalogFamily> {
         self.catalog
             .read()
             .iter()
@@ -1152,21 +2002,21 @@ impl DownloadManager {
             .cloned()
     }
 
-    pub fn progress(&self) -> Option<DownloadProgress> {
+    pub(crate) fn progress(&self) -> Option<DownloadProgress> {
         self.progress.read().clone()
     }
 
-    pub fn is_active(&self) -> bool {
+    pub(crate) fn is_active(&self) -> bool {
         self.progress.read().as_ref().is_some_and(|p| p.active)
     }
 
-    pub fn cancel(&self) {
+    pub(crate) fn cancel(&self) {
         if let Some(flag) = self.cancel_flag.read().as_ref() {
             flag.store(true, Ordering::SeqCst);
         }
     }
 
-    pub fn clear_finished(&self) {
+    pub(crate) fn clear_finished(&self) {
         let mut p = self.progress.write();
         if p.as_ref().is_some_and(|d| !d.active) {
             *p = None;
@@ -1174,75 +2024,39 @@ impl DownloadManager {
     }
 
     /// Fetch the latest quant listing for a family variant directly from the Hugging Face API.
-    pub async fn refresh_variant_from_hf(&self, family_id: &str, uncensored: bool) -> Result<usize> {
-        let (repo, has_ngram) = {
-            let cat = self.catalog.read();
-            let fam = cat
-                .iter()
-                .find(|f| f.id == family_id)
-                .context("Unknown model family")?;
-            if fam.category != EngineCategory::Llm {
-                return Ok(fam.standard.quants.len());
-            }
-            (fam.variant(uncensored).repo.clone(), fam.has_ngram_streaming)
+    pub(crate) async fn refresh_variant_from_hf(
+        &self,
+        family_id: &str,
+        uncensored: bool,
+    ) -> Result<usize> {
+        let fam_info = self
+            .catalog
+            .read()
+            .iter()
+            .find(|f| f.id == family_id)
+            .map(|fam| {
+                if fam.category == EngineCategory::Llm {
+                    Ok((
+                        fam.variant(uncensored).repo.clone(),
+                        fam.has_ngram_streaming,
+                    ))
+                } else {
+                    Err(fam.standard.quants.len())
+                }
+            })
+            .context("Unknown model family")?;
+        let (repo, has_ngram) = match fam_info {
+            Ok(v) => v,
+            Err(len) => return Ok(len),
         };
 
-        let url = format!("https://huggingface.co/api/models/{}/tree/main?recursive=true", repo);
+        let url = format!("https://huggingface.co/api/models/{repo}/tree/main?recursive=true");
         let resp = self.client.get(&url).send().await?.error_for_status()?;
         let items: Vec<serde_json::Value> = resp.json().await?;
-
-        let mut grouped: BTreeMap<String, Vec<(String, u64)>> = BTreeMap::new();
-        for item in items {
-            if item.get("type").and_then(|v| v.as_str()) != Some("file") {
-                continue;
-            }
-            let Some(path) = item.get("path").and_then(|v| v.as_str()) else {
-                continue;
-            };
-            let lower = path.to_ascii_lowercase();
-            if !lower.ends_with(".gguf") {
-                continue;
-            }
-            if lower.contains("mmproj")
-                || lower.contains("lora")
-                || lower.contains("imatrix")
-                || lower.contains("dspark")
-                || lower.contains("dflash")
-                || lower.starts_with("mtp/")
-                || lower.starts_with("recompute-")
-                || lower.starts_with("old_support/")
-                || lower.starts_with("mainline_support/")
-                || lower.starts_with("engram/")
-            {
-                continue;
-            }
-            let size = item
-                .get("size")
-                .and_then(|v| v.as_u64())
-                .or_else(|| item.get("lfs").and_then(|l| l.get("size")).and_then(|v| v.as_u64()))
-                .unwrap_or(0);
-            if size < 100_000_000 {
-                continue;
-            }
-            let fname = path.rsplit('/').next().unwrap_or(path);
-            let stem = fname.strip_suffix(".gguf").unwrap_or(fname);
-            let model_id = if let Some(idx) = stem.find("-0000") {
-                if stem[idx..].contains("-of-") {
-                    &stem[..idx]
-                } else {
-                    stem
-                }
-            } else {
-                stem
-            };
-            grouped
-                .entry(model_id.to_string())
-                .or_default()
-                .push((path.to_string(), size));
-        }
+        let grouped = group_hf_gguf_files(items);
 
         if grouped.is_empty() {
-            bail!("No GGUF files found in {}", repo);
+            bail!("No GGUF files found in {repo}");
         }
 
         let mut quants = Vec::new();
@@ -1276,10 +2090,15 @@ impl DownloadManager {
                 fam.standard.quants = quants;
             }
         }
+        drop(cat);
         Ok(count)
     }
 
-    pub fn start_download<F>(
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "pub(crate) download entry point shared by TUI and webapp callers"
+    )]
+    pub(crate) fn start_download<F>(
         self: &Arc<Self>,
         cfg: &CobaltServerConfig,
         family_id: &str,
@@ -1297,9 +2116,7 @@ impl DownloadManager {
             bail!("A download is already in progress. Wait for it to finish or cancel it first.");
         }
 
-        let family = self
-            .get_family(family_id)
-            .context("Unknown model family")?;
+        let family = self.get_family(family_id).context("Unknown model family")?;
         let variant = family.variant(uncensored).clone();
         let quant = variant
             .quants
@@ -1309,64 +2126,8 @@ impl DownloadManager {
             .context("Unknown quantization")?;
 
         let dest_root = download_root_for(cfg, family.category, family.target_engine);
-        let lora_dir = default_lora_adapters_dir();
-
-        // Build full download queue: model shard(s) + any companion LoRA adapter(s).
-        struct DownloadJobFile {
-            url: String,
-            dest: PathBuf,
-            label: String,
-            size_bytes: u64,
-        }
-
-        let has_explicit_dest = quant.files.iter().any(|f| f.dest_rel.is_some());
-        let use_folder = !has_explicit_dest && (family.has_ngram_streaming || quant.files.len() > 1);
-        let model_dir = if use_folder || has_explicit_dest {
-            dest_root.join(&quant.model_id)
-        } else {
-            dest_root.clone()
-        };
-
-        let mut jobs = Vec::new();
-        for f in &quant.files {
-            let repo = f.repo_override.as_deref().unwrap_or(&variant.repo);
-            let dest = if let Some(ref rel) = f.dest_rel {
-                dest_root.join(rel)
-            } else {
-                model_dir.join(&f.filename)
-            };
-            jobs.push(DownloadJobFile {
-                url: format!(
-                    "https://huggingface.co/{}/resolve/main/{}?download=true",
-                    repo, f.repo_path
-                ),
-                dest,
-                label: f.filename.clone(),
-                size_bytes: f.size_bytes,
-            });
-        }
-        let mut lora_paths = Vec::new();
-        for lora in &variant.companion_loras {
-            let dest = lora_dir.join(&lora.filename);
-            lora_paths.push(dest.clone());
-            jobs.push(DownloadJobFile {
-                url: format!(
-                    "https://huggingface.co/{}/resolve/main/{}?download=true",
-                    variant.repo, lora.repo_path
-                ),
-                dest,
-                label: format!("{} (LoRA)", lora.filename),
-                size_bytes: lora.size_bytes,
-            });
-        }
-
-        let primary_file = match family.target_engine {
-            Some(EngineKind::AudioCpp) | Some(EngineKind::Higgs) => dest_root.join(&quant.model_id),
-            _ => jobs
-                .first()
-                .map(|j| j.dest.clone())
-                .context("Quant has no files")?,
-        };
+        let (jobs, lora_paths, primary_file) =
+            build_download_jobs(&family, &variant, &quant, &dest_root)?;
 
         let total_bytes: u64 = jobs.iter().map(|j| j.size_bytes).sum();
         let file_count = jobs.len();
@@ -1375,8 +2136,7 @@ impl DownloadManager {
 
         let now_ms = std::time::SystemTime::now()
             .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_millis() as u64)
-            .unwrap_or(0);
+            .map_or(0, |d| u64::try_from(d.as_millis()).unwrap_or(u64::MAX));
 
         *self.progress.write() = Some(DownloadProgress {
             active: true,
@@ -1385,7 +2145,7 @@ impl DownloadManager {
             quant_id: quant.quant_id.clone(),
             model_id: quant.model_id.clone(),
             is_uncensored: uncensored,
-            current_file: jobs.first().map(|j| j.label.clone()).unwrap_or_default(),
+            current_file: jobs.first().map_or_default(|j| j.label.clone()),
             file_index: 1,
             file_count,
             bytes_downloaded: 0,
@@ -1399,220 +2159,240 @@ impl DownloadManager {
             finished_model_id: None,
         });
 
-        let mgr = Arc::clone(self);
         let target_ctx = if family.native_context >= 2048 {
             ctx_size.clamp(2048, family.native_context)
         } else {
             ctx_size.max(2048)
         };
-        let is_ngram_folder = family.has_ngram_streaming;
-        let target_engine_done = family.target_engine;
-        let model_id_done = quant.model_id.clone();
-
-        tokio::spawn(async move {
-            let mut completed_bytes: u64 = 0;
-            let mut speed_samples_bytes: u64 = 0;
-            let mut last_tick = Instant::now();
-            let mut smooth_speed: f64 = 0.0;
-
-            for (idx, job) in jobs.iter().enumerate() {
-                if cancel.load(Ordering::SeqCst) {
-                    mgr.finish_cancelled(&model_id_done);
-                    return;
-                }
-
-                if let Some(parent) = job.dest.parent() {
-                    if let Err(e) = tokio::fs::create_dir_all(parent).await {
-                        mgr.finish_error(format!("Failed to create directory: {}", e));
-                        return;
-                    }
-                }
-
-                // Skip if final file already exists with exact expected size.
-                if let Ok(meta) = tokio::fs::metadata(&job.dest).await {
-                    if meta.is_file() && meta.len() == job.size_bytes && job.size_bytes > 0 {
-                        completed_bytes = completed_bytes.saturating_add(job.size_bytes);
-                        mgr.update_progress(
-                            idx + 1,
-                            &job.label,
-                            completed_bytes,
-                            total_bytes,
-                            smooth_speed,
-                            format!("Already downloaded {}", job.label),
-                        );
-                        continue;
-                    }
-                }
-
-                let part_path = PathBuf::from(format!("{}.part", job.dest.display()));
-                let existing_part = tokio::fs::metadata(&part_path)
-                    .await
-                    .ok()
-                    .filter(|m| m.is_file() && m.len() < job.size_bytes)
-                    .map(|m| m.len())
-                    .unwrap_or(0);
-
-                let mut req = mgr.client.get(&job.url);
-                if existing_part > 0 {
-                    req = req.header(reqwest::header::RANGE, format!("bytes={}-", existing_part));
-                }
-
-                let resp = match req.send().await {
-                    Ok(r) if r.status().is_success() || r.status() == reqwest::StatusCode::PARTIAL_CONTENT => r,
-                    Ok(r) => {
-                        mgr.finish_error(format!(
-                            "HTTP {} downloading {}",
-                            r.status(),
-                            job.label
-                        ));
-                        return;
-                    }
-                    Err(e) => {
-                        mgr.finish_error(format!("Network error downloading {}: {}", job.label, e));
-                        return;
-                    }
-                };
-
-                let (mut file, mut file_pos) = if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT
-                    && existing_part > 0
-                {
-                    match tokio::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&part_path)
-                        .await
-                    {
-                        Ok(f) => (f, existing_part),
-                        Err(e) => {
-                            mgr.finish_error(format!("Failed to open {}: {}", part_path.display(), e));
-                            return;
-                        }
-                    }
-                } else {
-                    match tokio::fs::File::create(&part_path).await {
-                        Ok(f) => (f, 0u64),
-                        Err(e) => {
-                            mgr.finish_error(format!("Failed to create {}: {}", part_path.display(), e));
-                            return;
-                        }
-                    }
-                };
-
-                mgr.update_progress(
-                    idx + 1,
-                    &job.label,
-                    completed_bytes.saturating_add(file_pos),
-                    total_bytes,
-                    smooth_speed,
-                    if file_pos > 0 {
-                        format!("Resuming {}...", job.label)
-                    } else {
-                        format!("Downloading {}...", job.label)
-                    },
-                );
-
-                let mut stream = resp.bytes_stream();
-                while let Some(chunk_res) = stream.next().await {
-                    if cancel.load(Ordering::SeqCst) {
-                        drop(file);
-                        let _ = tokio::fs::remove_file(&part_path).await;
-                        mgr.finish_cancelled(&model_id_done);
-                        return;
-                    }
-                    let chunk = match chunk_res {
-                        Ok(c) => c,
-                        Err(e) => {
-                            mgr.finish_error(format!("Stream error on {}: {}", job.label, e));
-                            return;
-                        }
-                    };
-                    if let Err(e) = file.write_all(&chunk).await {
-                        mgr.finish_error(format!("Disk write error: {}", e));
-                        return;
-                    }
-                    let n = chunk.len() as u64;
-                    file_pos = file_pos.saturating_add(n);
-                    speed_samples_bytes = speed_samples_bytes.saturating_add(n);
-
-                    let elapsed = last_tick.elapsed();
-                    if elapsed >= Duration::from_millis(180) {
-                        let inst_speed = speed_samples_bytes as f64 / elapsed.as_secs_f64();
-                        smooth_speed = if smooth_speed <= 1.0 {
-                            inst_speed
-                        } else {
-                            smooth_speed * 0.7 + inst_speed * 0.3
-                        };
-                        speed_samples_bytes = 0;
-                        last_tick = Instant::now();
-                        mgr.update_progress(
-                            idx + 1,
-                            &job.label,
-                            completed_bytes.saturating_add(file_pos),
-                            total_bytes,
-                            smooth_speed,
-                            format!("Downloading {}...", job.label),
-                        );
-                    }
-                }
-
-                if let Err(e) = file.flush().await {
-                    mgr.finish_error(format!("Disk flush error: {}", e));
-                    return;
-                }
-                drop(file);
-
-                if let Err(e) = tokio::fs::rename(&part_path, &job.dest).await {
-                    mgr.finish_error(format!("Failed to finalize {}: {}", job.label, e));
-                    return;
-                }
-                completed_bytes = completed_bytes.saturating_add(file_pos.max(job.size_bytes));
-            }
-
-            let saved = SavedModelConfig {
-                id: model_id_done.clone(),
-                model_file: primary_file,
-                is_ngram_folder,
-                engram_table_file: None,
-                ngram_storage: NgramStorageMode::Nvme,
-                ctx_size: target_ctx,
-                kv_offload_ram,
-                kv_cache_type: Some(kv_cache),
-                n_gpu_layers: "auto".into(),
-                engine: target_engine_done,
-                reasoning_effort: None,
-                loop_count: None,
-                extra_args: Vec::new(),
-                lora_adapters: lora_paths.into_iter().filter(|p| p.exists()).collect(),
-                confirmed: true,
-            };
-            on_complete(saved);
-
-            let mut p = mgr.progress.write();
-            if let Some(st) = p.as_mut() {
-                st.active = false;
-                st.bytes_downloaded = total_bytes;
-                st.percent = 100.0;
-                st.eta_secs = Some(0);
-                st.status = "done".into();
-                st.finished_model_id = Some(model_id_done.clone());
-                st.message = if is_ngram_folder && !variant.companion_loras.is_empty() {
-                    format!(
-                        "Downloaded {} — NVMe n-gram streaming & Repair LoRA enabled!",
-                        model_id_done
-                    )
-                } else if is_ngram_folder {
-                    format!(
-                        "Downloaded {} — NVMe/SSD n-gram streaming enabled!",
-                        model_id_done
-                    )
-                } else {
-                    format!("Downloaded {} — ready to launch!", model_id_done)
-                };
-            }
-            *mgr.cancel_flag.write() = None;
-        });
+        let task = DownloadTaskContext {
+            jobs,
+            total_bytes,
+            cancel,
+            primary_file,
+            lora_paths,
+            target_ctx,
+            kv_cache,
+            kv_offload_ram,
+            is_ngram_folder: family.has_ngram_streaming,
+            has_companion_loras: !variant.companion_loras.is_empty(),
+            target_engine: family.target_engine,
+            model_id: quant.model_id,
+        };
+        let mgr = Arc::clone(self);
+        tokio::spawn(Self::run_download_task(mgr, task, on_complete));
 
         Ok(())
+    }
+
+    async fn run_download_task<F>(mgr: Arc<Self>, task: DownloadTaskContext, on_complete: F)
+    where
+        F: FnOnce(SavedModelConfig) + Send + 'static,
+    {
+        let mut transfer = TransferState {
+            completed_bytes: 0,
+            total_bytes: task.total_bytes,
+            samples_bytes: 0,
+            last_tick: Instant::now(),
+            smooth_speed: 0.0,
+        };
+
+        for (idx, job) in task.jobs.iter().enumerate() {
+            if task.cancel.load(Ordering::SeqCst) {
+                mgr.finish_cancelled(&task.model_id);
+                return;
+            }
+            match mgr
+                .download_single_file(job, idx + 1, &task.cancel, &mut transfer)
+                .await
+            {
+                FileDownloadOutcome::Finished => {}
+                FileDownloadOutcome::Cancelled => {
+                    mgr.finish_cancelled(&task.model_id);
+                    return;
+                }
+                FileDownloadOutcome::Failed(err) => {
+                    mgr.finish_error(err);
+                    return;
+                }
+            }
+        }
+
+        let saved = SavedModelConfig {
+            id: task.model_id.clone(),
+            model_file: task.primary_file,
+            is_ngram_folder: task.is_ngram_folder,
+            engram_table_file: None,
+            ngram_storage: NgramStorageMode::Nvme,
+            ctx_size: task.target_ctx,
+            kv_offload_ram: task.kv_offload_ram,
+            kv_cache_type: Some(task.kv_cache),
+            n_gpu_layers: "auto".into(),
+            engine: task.target_engine,
+            reasoning_effort: None,
+            loop_count: None,
+            extra_args: Vec::new(),
+            lora_adapters: task.lora_paths.into_iter().filter(|p| p.exists()).collect(),
+            confirmed: true,
+        };
+        on_complete(saved);
+
+        let mut p = mgr.progress.write();
+        if let Some(st) = p.as_mut() {
+            st.active = false;
+            st.bytes_downloaded = task.total_bytes;
+            st.percent = 100.0;
+            st.eta_secs = Some(0);
+            st.status = "done".into();
+            st.finished_model_id = Some(task.model_id.clone());
+            st.message = if task.is_ngram_folder && task.has_companion_loras {
+                format!(
+                    "Downloaded {} — NVMe n-gram streaming & Repair LoRA enabled!",
+                    task.model_id
+                )
+            } else if task.is_ngram_folder {
+                format!(
+                    "Downloaded {} — NVMe/SSD n-gram streaming enabled!",
+                    task.model_id
+                )
+            } else {
+                format!("Downloaded {} — ready to launch!", task.model_id)
+            };
+        }
+        drop(p);
+        *mgr.cancel_flag.write() = None;
+    }
+
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-file HTTP download/resume state machine"
+    )]
+    async fn download_single_file(
+        &self,
+        job: &DownloadJobFile,
+        file_index: usize,
+        cancel: &AtomicBool,
+        transfer: &mut TransferState,
+    ) -> FileDownloadOutcome {
+        if let Some(parent) = job.dest.parent() {
+            if let Err(e) = tokio::fs::create_dir_all(parent).await {
+                return FileDownloadOutcome::Failed(format!("Failed to create directory: {e}"));
+            }
+        }
+
+        // Skip if final file already exists with exact expected size.
+        if let Ok(meta) = tokio::fs::metadata(&job.dest).await {
+            if meta.is_file() && meta.len() == job.size_bytes && job.size_bytes > 0 {
+                transfer.completed_bytes = transfer.completed_bytes.saturating_add(job.size_bytes);
+                self.update_progress(
+                    file_index,
+                    &job.label,
+                    transfer.completed_bytes,
+                    transfer.total_bytes,
+                    transfer.smooth_speed,
+                    format!("Already downloaded {}", job.label),
+                );
+                return FileDownloadOutcome::Finished;
+            }
+        }
+
+        let part_path = PathBuf::from(format!("{}.part", job.dest.display()));
+        let existing_part = tokio::fs::metadata(&part_path)
+            .await
+            .ok()
+            .filter(|m| m.is_file() && m.len() < job.size_bytes)
+            .map_or(0, |m| m.len());
+
+        let mut req = self.client.get(&job.url);
+        if existing_part > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={existing_part}-"));
+        }
+
+        let resp = match req.send().await {
+            Ok(r)
+                if r.status().is_success()
+                    || r.status() == reqwest::StatusCode::PARTIAL_CONTENT =>
+            {
+                r
+            }
+            Ok(r) => {
+                return FileDownloadOutcome::Failed(format!(
+                    "HTTP {} downloading {}",
+                    r.status(),
+                    job.label
+                ));
+            }
+            Err(e) => {
+                return FileDownloadOutcome::Failed(format!(
+                    "Network error downloading {}: {}",
+                    job.label, e
+                ));
+            }
+        };
+
+        let (mut file, mut file_pos) = match open_part_file(&resp, &part_path, existing_part).await
+        {
+            Ok(v) => v,
+            Err(e) => return FileDownloadOutcome::Failed(e.to_string()),
+        };
+
+        self.update_progress(
+            file_index,
+            &job.label,
+            transfer.completed_bytes.saturating_add(file_pos),
+            transfer.total_bytes,
+            transfer.smooth_speed,
+            if file_pos > 0 {
+                format!("Resuming {}...", job.label)
+            } else {
+                format!("Downloading {}...", job.label)
+            },
+        );
+
+        let mut stream = resp.bytes_stream();
+        while let Some(chunk_res) = stream.next().await {
+            if cancel.load(Ordering::SeqCst) {
+                drop(file);
+                let _unused = tokio::fs::remove_file(&part_path).await;
+                return FileDownloadOutcome::Cancelled;
+            }
+            let chunk = match chunk_res {
+                Ok(c) => c,
+                Err(e) => {
+                    return FileDownloadOutcome::Failed(format!(
+                        "Stream error on {}: {}",
+                        job.label, e
+                    ));
+                }
+            };
+            if let Err(e) = file.write_all(&chunk).await {
+                return FileDownloadOutcome::Failed(format!("Disk write error: {e}"));
+            }
+            let n = chunk.len() as u64;
+            file_pos = file_pos.saturating_add(n);
+            if transfer.record_chunk(n) {
+                self.update_progress(
+                    file_index,
+                    &job.label,
+                    transfer.completed_bytes.saturating_add(file_pos),
+                    transfer.total_bytes,
+                    transfer.smooth_speed,
+                    format!("Downloading {}...", job.label),
+                );
+            }
+        }
+
+        if let Err(e) = file.flush().await {
+            return FileDownloadOutcome::Failed(format!("Disk flush error: {e}"));
+        }
+        drop(file);
+
+        if let Err(e) = tokio::fs::rename(&part_path, &job.dest).await {
+            return FileDownloadOutcome::Failed(format!("Failed to finalize {}: {}", job.label, e));
+        }
+        transfer.completed_bytes = transfer
+            .completed_bytes
+            .saturating_add(file_pos.max(job.size_bytes));
+        FileDownloadOutcome::Finished
     }
 
     fn update_progress(
@@ -1631,13 +2411,12 @@ impl DownloadManager {
             st.bytes_downloaded = bytes_downloaded.min(total_bytes);
             st.total_bytes = total_bytes;
             st.speed_bps = speed_bps;
-            st.percent = if total_bytes > 0 {
-                ((st.bytes_downloaded as f64 / total_bytes as f64) * 100.0) as f32
-            } else {
-                0.0
-            };
+            st.percent = progress_percent(st.bytes_downloaded, total_bytes);
             st.eta_secs = if speed_bps > 1024.0 && total_bytes > st.bytes_downloaded {
-                Some(((total_bytes - st.bytes_downloaded) as f64 / speed_bps).ceil() as u64)
+                Some(estimate_eta_secs(
+                    total_bytes - st.bytes_downloaded,
+                    speed_bps,
+                ))
             } else {
                 None
             };
@@ -1650,8 +2429,9 @@ impl DownloadManager {
         if let Some(st) = p.as_mut() {
             st.active = false;
             st.status = "cancelled".into();
-            st.message = format!("Cancelled download of {}.", model_id);
+            st.message = format!("Cancelled download of {model_id}.");
         }
+        drop(p);
         *self.cancel_flag.write() = None;
     }
 
@@ -1662,7 +2442,197 @@ impl DownloadManager {
             st.status = "error".into();
             st.message = msg;
         }
+        drop(p);
         *self.cancel_flag.write() = None;
+    }
+}
+
+struct DownloadJobFile {
+    url: String,
+    dest: PathBuf,
+    label: String,
+    size_bytes: u64,
+}
+
+struct DownloadTaskContext {
+    jobs: Vec<DownloadJobFile>,
+    total_bytes: u64,
+    cancel: Arc<AtomicBool>,
+    primary_file: PathBuf,
+    lora_paths: Vec<PathBuf>,
+    target_ctx: u32,
+    kv_cache: KvCacheType,
+    kv_offload_ram: bool,
+    is_ngram_folder: bool,
+    has_companion_loras: bool,
+    target_engine: Option<EngineKind>,
+    model_id: String,
+}
+
+struct TransferState {
+    completed_bytes: u64,
+    total_bytes: u64,
+    samples_bytes: u64,
+    last_tick: Instant,
+    smooth_speed: f64,
+}
+
+impl TransferState {
+    fn record_chunk(&mut self, n: u64) -> bool {
+        self.samples_bytes = self.samples_bytes.saturating_add(n);
+        let elapsed = self.last_tick.elapsed();
+        if elapsed >= Duration::from_millis(180) {
+            let inst_speed = calc_speed_bps(self.samples_bytes, elapsed);
+            self.smooth_speed = if self.smooth_speed <= 1.0 {
+                inst_speed
+            } else {
+                inst_speed.mul_add(0.3, self.smooth_speed * 0.7)
+            };
+            self.samples_bytes = 0;
+            self.last_tick = Instant::now();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+enum FileDownloadOutcome {
+    Finished,
+    Cancelled,
+    Failed(String),
+}
+
+fn group_hf_gguf_files(items: Vec<serde_json::Value>) -> BTreeMap<String, Vec<(String, u64)>> {
+    let mut grouped: BTreeMap<String, Vec<(String, u64)>> = BTreeMap::new();
+    for item in items {
+        if item.get("type").and_then(|v| v.as_str()) != Some("file") {
+            continue;
+        }
+        let Some(path) = item.get("path").and_then(|v| v.as_str()) else {
+            continue;
+        };
+        let lower = path.to_ascii_lowercase();
+        if !Path::new(&lower)
+            .extension()
+            .is_some_and(|ext| ext.eq_ignore_ascii_case("gguf"))
+        {
+            continue;
+        }
+        if lower.contains("mmproj")
+            || lower.contains("lora")
+            || lower.contains("imatrix")
+            || lower.contains("dspark")
+            || lower.contains("dflash")
+            || lower.starts_with("mtp/")
+            || lower.starts_with("recompute-")
+            || lower.starts_with("old_support/")
+            || lower.starts_with("mainline_support/")
+            || lower.starts_with("engram/")
+        {
+            continue;
+        }
+        let size = item
+            .get("size")
+            .and_then(serde_json::Value::as_u64)
+            .or_else(|| {
+                item.get("lfs")
+                    .and_then(|l| l.get("size"))
+                    .and_then(serde_json::Value::as_u64)
+            })
+            .unwrap_or(0);
+        if size < 100_000_000 {
+            continue;
+        }
+        let fname = path.rsplit('/').next().unwrap_or(path);
+        let stem = fname.strip_suffix(".gguf").unwrap_or(fname);
+        let model_id = stem
+            .split_once("-0000")
+            .filter(|(_, tail)| tail.contains("-of-"))
+            .map_or(stem, |(prefix, _)| prefix);
+        grouped
+            .entry(model_id.to_string())
+            .or_default()
+            .push((path.to_string(), size));
+    }
+    grouped
+}
+
+fn build_download_jobs(
+    family: &CatalogFamily,
+    variant: &CatalogVariant,
+    quant: &CatalogQuant,
+    dest_root: &Path,
+) -> Result<(Vec<DownloadJobFile>, Vec<PathBuf>, PathBuf)> {
+    let lora_dir = default_lora_adapters_dir();
+    let has_explicit_dest = quant.files.iter().any(|f| f.dest_rel.is_some());
+    let use_folder = !has_explicit_dest && (family.has_ngram_streaming || quant.files.len() > 1);
+    let model_dir = if use_folder || has_explicit_dest {
+        dest_root.join(&quant.model_id)
+    } else {
+        dest_root.to_path_buf()
+    };
+
+    let mut jobs = Vec::new();
+    for f in &quant.files {
+        let repo = f.repo_override.as_deref().unwrap_or(&variant.repo);
+        let dest = f
+            .dest_rel
+            .as_ref()
+            .map_or_else(|| model_dir.join(&f.filename), |rel| dest_root.join(rel));
+        jobs.push(DownloadJobFile {
+            url: format!(
+                "https://huggingface.co/{}/resolve/main/{}?download=true",
+                repo, f.repo_path
+            ),
+            dest,
+            label: f.filename.clone(),
+            size_bytes: f.size_bytes,
+        });
+    }
+    let mut lora_paths = Vec::new();
+    for lora in &variant.companion_loras {
+        let dest = lora_dir.join(&lora.filename);
+        lora_paths.push(dest.clone());
+        jobs.push(DownloadJobFile {
+            url: format!(
+                "https://huggingface.co/{}/resolve/main/{}?download=true",
+                variant.repo, lora.repo_path
+            ),
+            dest,
+            label: format!("{} (LoRA)", lora.filename),
+            size_bytes: lora.size_bytes,
+        });
+    }
+
+    let primary_file = match family.target_engine {
+        Some(EngineKind::AudioCpp | EngineKind::Higgs) => dest_root.join(&quant.model_id),
+        _ => jobs
+            .first()
+            .map(|j| j.dest.clone())
+            .context("Quant has no files")?,
+    };
+    Ok((jobs, lora_paths, primary_file))
+}
+
+async fn open_part_file(
+    resp: &reqwest::Response,
+    part_path: &Path,
+    existing_part: u64,
+) -> Result<(tokio::fs::File, u64)> {
+    if resp.status() == reqwest::StatusCode::PARTIAL_CONTENT && existing_part > 0 {
+        let f = tokio::fs::OpenOptions::new()
+            .create(true)
+            .append(true)
+            .open(part_path)
+            .await
+            .with_context(|| format!("Failed to open {}", part_path.display()))?;
+        Ok((f, existing_part))
+    } else {
+        let f = tokio::fs::File::create(part_path)
+            .await
+            .with_context(|| format!("Failed to create {}", part_path.display()))?;
+        Ok((f, 0u64))
     }
 }
 
@@ -1679,14 +2649,10 @@ fn extract_quant_suffix(model_id: &str) -> String {
             return rest.to_string();
         }
     }
-    model_id
-        .rsplit('-')
-        .next()
-        .unwrap_or(model_id)
-        .to_string()
+    model_id.rsplit('-').next().unwrap_or(model_id).to_string()
 }
 
-pub fn is_quant_installed_for(
+pub(crate) fn is_quant_installed_for(
     cfg: &CobaltServerConfig,
     family: &CatalogFamily,
     quant: &CatalogQuant,
@@ -1700,7 +2666,9 @@ pub fn is_quant_installed_for(
             if root.join(&first.filename).is_file() {
                 return true;
             }
-            let legacy = crate::config::home_dir().join("Models/whisper").join(&first.filename);
+            let legacy = crate::config::home_dir()
+                .join("Models/whisper")
+                .join(&first.filename);
             if legacy.is_file() {
                 return true;
             }
@@ -1709,17 +2677,19 @@ pub fn is_quant_installed_for(
     }
     // TTS: verify the primary weight file exists at its destination path.
     if let Some(first) = quant.files.iter().max_by_key(|f| f.size_bytes) {
-        let p = if let Some(ref rel) = first.dest_rel {
-            root.join(rel)
-        } else {
-            root.join(&quant.model_id).join(&first.filename)
-        };
+        let p = first.dest_rel.as_ref().map_or_else(
+            || root.join(&quant.model_id).join(&first.filename),
+            |rel| root.join(rel),
+        );
         return p.is_file();
     }
     false
 }
 
-pub fn installed_map_for_catalog(cfg: &CobaltServerConfig, catalog: &[CatalogFamily]) -> HashMap<String, bool> {
+pub(crate) fn installed_map_for_catalog(
+    cfg: &CobaltServerConfig,
+    catalog: &[CatalogFamily],
+) -> HashMap<String, bool> {
     let mut map = HashMap::new();
     for fam in catalog {
         for q in &fam.standard.quants {
@@ -1750,9 +2720,24 @@ mod tests {
     fn catalog_has_three_categories_and_qwen4_repair_lora() {
         let cat = default_catalog();
         assert_eq!(cat.len(), 8);
-        assert_eq!(cat.iter().filter(|f| f.category == EngineCategory::Llm).count(), 3);
-        assert_eq!(cat.iter().filter(|f| f.category == EngineCategory::Stt).count(), 2);
-        assert_eq!(cat.iter().filter(|f| f.category == EngineCategory::Tts).count(), 3);
+        assert_eq!(
+            cat.iter()
+                .filter(|f| f.category == EngineCategory::Llm)
+                .count(),
+            3
+        );
+        assert_eq!(
+            cat.iter()
+                .filter(|f| f.category == EngineCategory::Stt)
+                .count(),
+            2
+        );
+        assert_eq!(
+            cat.iter()
+                .filter(|f| f.category == EngineCategory::Tts)
+                .count(),
+            3
+        );
         assert_eq!(cat[0].id, "qwen4-35b-a3b");
         assert_eq!(cat[1].id, "lfm3-1.7b");
         assert_eq!(cat[2].id, "inkling-2-mini");

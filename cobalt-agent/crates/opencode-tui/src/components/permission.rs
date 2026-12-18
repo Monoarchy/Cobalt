@@ -11,89 +11,122 @@ use ratatui::{
 
 use crate::theme::Theme;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Permission type.
 pub enum PermissionType {
+    /// Read file variant.
     ReadFile,
+    /// Write file variant.
     WriteFile,
+    /// Edit variant.
     Edit,
+    /// Execute command variant.
     ExecuteCommand,
+    /// Bash variant.
     Bash,
+    /// Network request variant.
     NetworkRequest,
+    /// Glob variant.
     Glob,
+    /// Grep variant.
     Grep,
+    /// List variant.
     List,
+    /// Task variant.
     Task,
+    /// Web fetch variant.
     WebFetch,
+    /// Web search variant.
     WebSearch,
+    /// Code search variant.
     CodeSearch,
+    /// External directory variant.
     ExternalDirectory,
 }
 
 impl PermissionType {
-    pub fn label(&self) -> &'static str {
+    #[must_use]
+    /// Label.
+    pub const fn label(&self) -> &'static str {
         match self {
-            PermissionType::ReadFile => "Read file",
-            PermissionType::WriteFile => "Write file",
-            PermissionType::Edit => "Edit file",
-            PermissionType::ExecuteCommand => "Execute command",
-            PermissionType::Bash => "Run shell command",
-            PermissionType::NetworkRequest => "Network request",
-            PermissionType::Glob => "Glob search",
-            PermissionType::Grep => "Grep search",
-            PermissionType::List => "List directory",
-            PermissionType::Task => "Task operation",
-            PermissionType::WebFetch => "Fetch web content",
-            PermissionType::WebSearch => "Web search",
-            PermissionType::CodeSearch => "Code search",
-            PermissionType::ExternalDirectory => "External directory access",
+            Self::ReadFile => "Read file",
+            Self::WriteFile => "Write file",
+            Self::Edit => "Edit file",
+            Self::ExecuteCommand => "Execute command",
+            Self::Bash => "Run shell command",
+            Self::NetworkRequest => "Network request",
+            Self::Glob => "Glob search",
+            Self::Grep => "Grep search",
+            Self::List => "List directory",
+            Self::Task => "Task operation",
+            Self::WebFetch => "Fetch web content",
+            Self::WebSearch => "Web search",
+            Self::CodeSearch => "Code search",
+            Self::ExternalDirectory => "External directory access",
         }
     }
 
-    pub fn icon(&self) -> &'static str {
+    #[must_use]
+    /// Icon.
+    pub const fn icon(&self) -> &'static str {
         match self {
-            PermissionType::ReadFile => "[R]",
-            PermissionType::WriteFile => "[W]",
-            PermissionType::Edit => "[E]",
-            PermissionType::ExecuteCommand => "[X]",
-            PermissionType::Bash => "[!]",
-            PermissionType::NetworkRequest => "[N]",
-            PermissionType::Glob => "[G]",
-            PermissionType::Grep => "[S]",
-            PermissionType::List => "[L]",
-            PermissionType::Task => "[T]",
-            PermissionType::WebFetch => "[F]",
-            PermissionType::WebSearch => "[Q]",
-            PermissionType::CodeSearch => "[C]",
-            PermissionType::ExternalDirectory => "[D]",
+            Self::ReadFile => "[R]",
+            Self::WriteFile => "[W]",
+            Self::Edit => "[E]",
+            Self::ExecuteCommand => "[X]",
+            Self::Bash => "[!]",
+            Self::NetworkRequest => "[N]",
+            Self::Glob => "[G]",
+            Self::Grep => "[S]",
+            Self::List => "[L]",
+            Self::Task => "[T]",
+            Self::WebFetch => "[F]",
+            Self::WebSearch => "[Q]",
+            Self::CodeSearch => "[C]",
+            Self::ExternalDirectory => "[D]",
         }
     }
 }
 
 #[derive(Clone, Debug)]
+/// Permission request.
 pub struct PermissionRequest {
+    /// Id.
     pub id: String,
+    /// Permission type.
     pub permission_type: PermissionType,
+    /// Esource.
     pub resource: String,
+    /// Tool name.
     pub tool_name: String,
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Permission action.
 pub enum PermissionAction {
+    /// Approve variant.
     Approve,
+    /// Deny variant.
     Deny,
+    /// Approve always variant.
     ApproveAlways,
 }
 
+/// Permission prompt.
+#[derive(Debug)]
 pub struct PermissionPrompt {
     requests: Vec<PermissionRequest>,
     current_index: usize,
+    /// Is open.
     pub is_open: bool,
     last_rendered_area: Cell<Option<Rect>>,
     pending_action: Option<PermissionAction>,
 }
 
 impl PermissionPrompt {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self {
             requests: Vec::new(),
             current_index: 0,
@@ -103,15 +136,18 @@ impl PermissionPrompt {
         }
     }
 
+    /// Add request.
     pub fn add_request(&mut self, request: PermissionRequest) {
         self.requests.push(request);
         self.is_open = !self.requests.is_empty();
     }
 
+    /// Current request.
     pub fn current_request(&self) -> Option<&PermissionRequest> {
         self.requests.get(self.current_index)
     }
 
+    /// Approve.
     pub fn approve(&mut self) -> Option<PermissionRequest> {
         if self.current_index < self.requests.len() {
             let request = self.requests.remove(self.current_index);
@@ -124,6 +160,7 @@ impl PermissionPrompt {
         }
     }
 
+    /// Deny.
     pub fn deny(&mut self) -> Option<PermissionRequest> {
         if self.current_index < self.requests.len() {
             let request = self.requests.remove(self.current_index);
@@ -136,27 +173,32 @@ impl PermissionPrompt {
         }
     }
 
+    /// Approve always.
     pub fn approve_always(&mut self) -> Option<PermissionRequest> {
         let mut request = self.approve()?;
         request.id = format!("{}_always", request.id);
         Some(request)
     }
 
+    /// Close.
     pub fn close(&mut self) {
         self.requests.clear();
         self.current_index = 0;
         self.is_open = false;
     }
 
-    pub fn is_empty(&self) -> bool {
+    /// Is empty.
+    pub const fn is_empty(&self) -> bool {
         self.requests.is_empty()
     }
 
-    pub fn pending_count(&self) -> usize {
+    /// Pending count.
+    pub const fn pending_count(&self) -> usize {
         self.requests.len()
     }
 
-    pub fn handle_click(&mut self, col: u16, row: u16) {
+    /// Handle click.
+    pub const fn handle_click(&mut self, col: u16, row: u16) {
         if !self.is_open || self.requests.is_empty() {
             return;
         }
@@ -192,11 +234,17 @@ impl PermissionPrompt {
         }
     }
 
-    pub fn take_pending_action(&mut self) -> Option<PermissionAction> {
+    /// Take pending action.
+    pub const fn take_pending_action(&mut self) -> Option<PermissionAction> {
         self.pending_action.take()
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    #[expect(
+        clippy::manual_let_else,
+        reason = "explicit branch provides clearer control flow here"
+    )]
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.is_open || self.requests.is_empty() {
             return;
         }

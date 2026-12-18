@@ -6,6 +6,8 @@ use opencode_plugin::subprocess::client::PluginSubprocess;
 
 use crate::tool::{Metadata, Tool, ToolContext, ToolError, ToolResult};
 
+/// Plugin tool.
+#[derive(Debug)]
 pub struct PluginTool {
     name: String,
     description: String,
@@ -14,6 +16,8 @@ pub struct PluginTool {
 }
 
 impl PluginTool {
+    #[must_use]
+    /// New.
     pub fn new(loaded: LoadedPluginTool) -> Self {
         Self {
             name: loaded.name,

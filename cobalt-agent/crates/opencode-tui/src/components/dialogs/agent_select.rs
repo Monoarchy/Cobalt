@@ -9,12 +9,18 @@ use ratatui::{
 use crate::theme::Theme;
 
 #[derive(Clone, Debug)]
+/// Agent.
 pub struct Agent {
+    /// Name.
     pub name: String,
+    /// Description.
     pub description: String,
+    /// Color.
     pub color: ratatui::style::Color,
 }
 
+/// Agent select dialog.
+#[derive(Debug)]
 pub struct AgentSelectDialog {
     agents: Vec<Agent>,
     state: ListState,
@@ -22,6 +28,8 @@ pub struct AgentSelectDialog {
 }
 
 impl AgentSelectDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         let agents = vec![
             Agent {
@@ -66,27 +74,35 @@ impl AgentSelectDialog {
         }
     }
 
+    /// Set agents.
     pub fn set_agents(&mut self, agents: Vec<Agent>) {
         self.agents = agents;
     }
 
+    #[must_use]
+    /// Agents.
     pub fn agents(&self) -> &[Agent] {
         &self.agents
     }
 
+    /// Open.
     pub fn open(&mut self) {
         self.open = true;
         self.state.select(Some(0));
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected > 0 {
@@ -95,6 +111,7 @@ impl AgentSelectDialog {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected < self.agents.len().saturating_sub(1) {
@@ -103,6 +120,8 @@ impl AgentSelectDialog {
         }
     }
 
+    #[must_use]
+    /// Selected agent.
     pub fn selected_agent(&self) -> Option<&Agent> {
         self.state.selected().and_then(|i| self.agents.get(i))
     }
@@ -117,7 +136,8 @@ impl AgentSelectDialog {
             .min(ceiling)
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -142,7 +162,7 @@ impl AgentSelectDialog {
         let inner_area = super::dialog_inner(block.inner(dialog_area));
         frame.render_widget(block, dialog_area);
 
-        let items: Vec<ListItem> = self
+        let items: Vec<ListItem<'_>> = self
             .agents
             .iter()
             .enumerate()
@@ -177,4 +197,3 @@ impl Default for AgentSelectDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

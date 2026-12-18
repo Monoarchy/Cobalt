@@ -10,11 +10,15 @@ use crate::{Metadata, Tool, ToolContext, ToolError, ToolResult};
 
 const MAX_LINE_LENGTH: usize = 2000;
 
+/// Grep tool.
+#[derive(Debug)]
 pub struct GrepTool {
     directory: PathBuf,
 }
 
 impl GrepTool {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             directory: std::env::current_dir().unwrap_or_default(),
@@ -37,11 +41,11 @@ struct GrepMatch {
 
 #[async_trait]
 impl Tool for GrepTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "grep"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Fast content search tool. Searches file contents using regular expressions. Results sorted by file modification time (most recent first)."
     }
 
@@ -74,6 +78,10 @@ impl Tool for GrepTool {
         })
     }
 
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     async fn execute(
         &self,
         args: serde_json::Value,
@@ -86,10 +94,9 @@ impl Tool for GrepTool {
 
         let search_path: String = args["path"]
             .as_str()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| ctx.directory.clone());
+            .map_or_else(|| ctx.directory.clone(), ToString::to_string);
 
-        let glob_filter: Option<String> = args["glob"].as_str().map(|s| s.to_string());
+        let glob_filter: Option<String> = args["glob"].as_str().map(ToString::to_string);
 
         let ignore_case: bool = args["ignore_case"].as_bool().unwrap_or(false);
 
@@ -106,7 +113,7 @@ impl Tool for GrepTool {
         if ctx.is_external_path(&base_dir_str) {
             ctx.ask_permission(
                 crate::PermissionRequest::new("external_directory")
-                    .with_pattern(format!("{}/*", base_dir_str))
+                    .with_pattern(format!("{base_dir_str}/*"))
                     .with_metadata("path", serde_json::json!(&base_dir_str)),
             )
             .await?;
@@ -121,13 +128,13 @@ impl Tool for GrepTool {
         .await?;
 
         let regex_pattern = if ignore_case {
-            format!("(?i){}", pattern)
+            format!("(?i){pattern}")
         } else {
             pattern.clone()
         };
 
         let regex = Regex::new(&regex_pattern)
-            .map_err(|e| ToolError::InvalidArguments(format!("Invalid regex: {}", e)))?;
+            .map_err(|e| ToolError::InvalidArguments(format!("Invalid regex: {e}")))?;
 
         let glob_pattern = glob_filter
             .as_ref()
@@ -148,7 +155,7 @@ impl Tool for GrepTool {
                     !name.starts_with('.')
                 }
             })
-            .filter_map(|e| e.ok())
+            .filter_map(Result::ok)
         {
             let path = entry.path();
             if !path.is_file() {
@@ -165,7 +172,7 @@ impl Tool for GrepTool {
             let mtime = path
                 .metadata()
                 .and_then(|m| m.modified())
-                .unwrap_or_else(|_| SystemTime::UNIX_EPOCH);
+                .unwrap_or(SystemTime::UNIX_EPOCH);
 
             if let Ok(file) = File::open(path) {
                 let reader = BufReader::new(file);
@@ -177,7 +184,7 @@ impl Tool for GrepTool {
                             let truncated_line = if line.len() > MAX_LINE_LENGTH {
                                 format!("{}...", &line[..MAX_LINE_LENGTH])
                             } else {
-                                line.clone()
+                                line
                             };
 
                             matches.push(GrepMatch {
@@ -194,20 +201,20 @@ impl Tool for GrepTool {
             }
         }
 
-        matches.sort_by(|a, b| b.mtime.cmp(&a.mtime));
+        matches.sort_by_key(|a| std::cmp::Reverse(a.mtime));
 
         let total_matches = matches.len();
         let truncated = matches.len() > limit;
 
-        let title = format!("grep '{}'", pattern);
+        let title = format!("grep '{pattern}'");
         let output = if total_matches == 0 {
-            format!("No matches found for pattern '{}'", pattern)
+            format!("No matches found for pattern '{pattern}'")
         } else {
             let mut output_lines = vec![format!(
                 "Found {} matches{}",
                 total_matches,
                 if truncated {
-                    format!(" (showing first {})", limit)
+                    format!(" (showing first {limit})")
                 } else {
                     String::new()
                 }

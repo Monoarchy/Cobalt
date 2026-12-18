@@ -1,5 +1,9 @@
+//! Crate-level documentation.
+/// Filesystem module.
 pub mod filesystem;
+/// Logging module.
 pub mod logging;
+/// Util module.
 pub mod util;
 
 pub use filesystem::Filesystem;

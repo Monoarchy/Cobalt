@@ -5,6 +5,7 @@ edition.workspace = true
 authors.workspace = true
 license.workspace = true
 
+publish = false
 [dependencies]
 opencode-core = { path = "../opencode-core" }
 opencode-types = { path = "../opencode-types" }
@@ -22,3 +23,6 @@ dirs = { workspace = true }
 
 [dev-dependencies]
 tokio-test = "0.4"
+
+[lints]
+workspace = true

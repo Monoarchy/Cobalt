@@ -1,5 +1,7 @@
 target/
 **/target/
+vendor/
+**/vendor/
 .DS_Store
 *.log
 *.part

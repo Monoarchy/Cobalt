@@ -11,27 +11,34 @@ use super::tool_call::ToolCallStatus;
 use crate::context::TodoStatus;
 use crate::theme::Theme;
 
+/// Glob tool view.
+#[derive(Debug)]
 pub struct GlobToolView {
+    /// Pattern.
     pub pattern: String,
+    /// Matches.
     pub matches: Option<Vec<String>>,
 }
 
 impl GlobToolView {
-    pub fn new(pattern: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(pattern: String) -> Self {
         Self {
             pattern,
             matches: None,
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
-        let count = self.matches.as_ref().map(|m| m.len()).unwrap_or(0);
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
+        let count = self.matches.as_ref().map_or(0, Vec::len);
 
         let line = Line::from(vec![
             Span::styled("glob ", Style::default().fg(theme.primary)),
             Span::styled(&self.pattern, Style::default().fg(theme.text)),
             Span::styled(
-                format!(" ({} matches)", count),
+                format!(" ({count} matches)"),
                 Style::default().fg(theme.text_muted),
             ),
         ]);
@@ -41,14 +48,21 @@ impl GlobToolView {
     }
 }
 
+/// Grep tool view.
+#[derive(Debug)]
 pub struct GrepToolView {
+    /// Pattern.
     pub pattern: String,
+    /// Path.
     pub path: Option<String>,
+    /// Matches.
     pub matches: Option<u32>,
 }
 
 impl GrepToolView {
-    pub fn new(pattern: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(pattern: String) -> Self {
         Self {
             pattern,
             path: None,
@@ -56,19 +70,19 @@ impl GrepToolView {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let count = self.matches.unwrap_or(0);
 
         let line = Line::from(vec![
             Span::styled("grep ", Style::default().fg(theme.primary)),
             Span::styled(&self.pattern, Style::default().fg(theme.text)),
-            if let Some(p) = &self.path {
-                Span::styled(format!(" in {}", p), Style::default().fg(theme.text_muted))
-            } else {
-                Span::raw("")
-            },
+            self.path.as_ref().map_or_else(
+                || Span::raw(""),
+                |p| Span::styled(format!(" in {p}"), Style::default().fg(theme.text_muted)),
+            ),
             Span::styled(
-                format!(" ({} matches)", count),
+                format!(" ({count} matches)"),
                 Style::default().fg(theme.text_muted),
             ),
         ]);
@@ -78,16 +92,22 @@ impl GrepToolView {
     }
 }
 
+/// List tool view.
+#[derive(Debug)]
 pub struct ListToolView {
+    /// Path.
     pub path: String,
 }
 
 impl ListToolView {
-    pub fn new(path: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(path: String) -> Self {
         Self { path }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let line = Line::from(vec![
             Span::styled("list ", Style::default().fg(theme.primary)),
             Span::styled(&self.path, Style::default().fg(theme.text)),
@@ -98,16 +118,22 @@ impl ListToolView {
     }
 }
 
+/// Webfetch tool view.
+#[derive(Debug)]
 pub struct WebfetchToolView {
+    /// Url.
     pub url: String,
 }
 
 impl WebfetchToolView {
-    pub fn new(url: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(url: String) -> Self {
         Self { url }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let display_url = if self.url.chars().count() > 50 {
             format!("{}...", self.url.chars().take(47).collect::<String>())
         } else {
@@ -124,27 +150,34 @@ impl WebfetchToolView {
     }
 }
 
+/// Websearch tool view.
+#[derive(Debug)]
 pub struct WebsearchToolView {
+    /// Query.
     pub query: String,
+    /// Esults.
     pub results: Option<u32>,
 }
 
 impl WebsearchToolView {
-    pub fn new(query: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(query: String) -> Self {
         Self {
             query,
             results: None,
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let count = self.results.unwrap_or(0);
 
         let line = Line::from(vec![
             Span::styled("websearch ", Style::default().fg(theme.primary)),
             Span::styled(&self.query, Style::default().fg(theme.text)),
             Span::styled(
-                format!(" ({} results)", count),
+                format!(" ({count} results)"),
                 Style::default().fg(theme.text_muted),
             ),
         ]);
@@ -154,14 +187,21 @@ impl WebsearchToolView {
     }
 }
 
+/// Task tool view.
+#[derive(Debug)]
 pub struct TaskToolView {
+    /// Task name.
     pub task_name: String,
+    /// Category.
     pub category: Option<String>,
+    /// Status.
     pub status: ToolCallStatus,
 }
 
 impl TaskToolView {
-    pub fn new(task_name: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(task_name: String) -> Self {
         Self {
             task_name,
             category: None,
@@ -169,7 +209,8 @@ impl TaskToolView {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let status_icon = match self.status {
             ToolCallStatus::Pending => "◯",
             ToolCallStatus::Running => "◐",
@@ -192,11 +233,10 @@ impl TaskToolView {
                 &self.task_name,
                 Style::default().fg(theme.text).add_modifier(Modifier::BOLD),
             ),
-            if let Some(cat) = &self.category {
-                Span::styled(format!(" [{}]", cat), Style::default().fg(theme.text_muted))
-            } else {
-                Span::raw("")
-            },
+            self.category.as_ref().map_or_else(
+                || Span::raw(""),
+                |cat| Span::styled(format!(" [{cat}]"), Style::default().fg(theme.text_muted)),
+            ),
         ])];
 
         let paragraph = Paragraph::new(lines).block(
@@ -209,16 +249,22 @@ impl TaskToolView {
     }
 }
 
+/// Skill tool view.
+#[derive(Debug)]
 pub struct SkillToolView {
+    /// Skill name.
     pub skill_name: String,
 }
 
 impl SkillToolView {
-    pub fn new(skill_name: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(skill_name: String) -> Self {
         Self { skill_name }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let line = Line::from(vec![
             Span::styled("skill ", Style::default().fg(theme.primary)),
             Span::styled(&self.skill_name, Style::default().fg(theme.text)),
@@ -229,14 +275,21 @@ impl SkillToolView {
     }
 }
 
+/// Edit tool view.
+#[derive(Debug)]
 pub struct EditToolView {
+    /// File path.
     pub file_path: String,
+    /// Diff content.
     pub diff_content: String,
+    /// Diagnostics.
     pub diagnostics: Vec<String>,
 }
 
 impl EditToolView {
-    pub fn new(file_path: String, diff_content: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(file_path: String, diff_content: String) -> Self {
         Self {
             file_path,
             diff_content,
@@ -244,7 +297,8 @@ impl EditToolView {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let mut lines = vec![Line::from(vec![
             Span::styled(
                 "edit ",
@@ -272,7 +326,7 @@ impl EditToolView {
             )));
             for diag in &self.diagnostics {
                 lines.push(Line::from(Span::styled(
-                    format!("  {}", diag),
+                    format!("  {diag}"),
                     Style::default().fg(theme.warning),
                 )));
             }
@@ -288,12 +342,18 @@ impl EditToolView {
     }
 }
 
+/// Apply patch tool view.
+#[derive(Debug)]
 pub struct ApplyPatchToolView {
+    /// Files.
     pub files: Vec<String>,
+    /// Diff content.
     pub diff_content: String,
 }
 
 impl ApplyPatchToolView {
+    #[must_use]
+    /// New.
     pub fn new(diff_content: String) -> Self {
         // Extract file paths from diff headers
         let files: Vec<String> = diff_content
@@ -301,7 +361,7 @@ impl ApplyPatchToolView {
             .filter_map(|line| {
                 line.strip_prefix("+++ b/")
                     .or_else(|| line.strip_prefix("+++ "))
-                    .map(|s| s.to_string())
+                    .map(ToString::to_string)
             })
             .collect();
 
@@ -311,7 +371,8 @@ impl ApplyPatchToolView {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let mut lines = vec![Line::from(vec![
             Span::styled(
                 "apply_patch ",
@@ -350,16 +411,22 @@ impl ApplyPatchToolView {
     }
 }
 
+/// Todo write tool view.
+#[derive(Debug)]
 pub struct TodoWriteToolView {
+    /// Items.
     pub items: Vec<(String, TodoStatus)>,
 }
 
 impl TodoWriteToolView {
-    pub fn new(items: Vec<(String, TodoStatus)>) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(items: Vec<(String, TodoStatus)>) -> Self {
         Self { items }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let mut lines = vec![Line::from(Span::styled(
             "Todo List",
             Style::default()
@@ -369,14 +436,13 @@ impl TodoWriteToolView {
 
         for (content, status) in &self.items {
             let (icon, color) = match status {
-                TodoStatus::Pending => ("○", theme.text_muted),
                 TodoStatus::InProgress => ("◐", theme.warning),
                 TodoStatus::Completed => ("●", theme.success),
-                TodoStatus::Cancelled => ("○", theme.text_muted),
+                TodoStatus::Pending | TodoStatus::Cancelled => ("○", theme.text_muted),
             };
 
             lines.push(Line::from(vec![
-                Span::styled(format!("  {} ", icon), Style::default().fg(color)),
+                Span::styled(format!("  {icon} "), Style::default().fg(color)),
                 Span::styled(content.as_str(), Style::default().fg(theme.text)),
             ]));
         }

@@ -9,11 +9,16 @@ use ratatui::{
 use crate::theme::Theme;
 
 #[derive(Clone, Debug)]
+/// Stash item.
 pub struct StashItem {
+    /// Input.
     pub input: String,
+    /// Created at.
     pub created_at: i64,
 }
 
+/// Prompt stash dialog.
+#[derive(Debug)]
 pub struct PromptStashDialog {
     entries: Vec<StashItem>,
     filtered: Vec<usize>,
@@ -23,6 +28,8 @@ pub struct PromptStashDialog {
 }
 
 impl PromptStashDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         let mut state = ListState::default();
         state.select(Some(0));
@@ -35,35 +42,43 @@ impl PromptStashDialog {
         }
     }
 
+    /// Set entries.
     pub fn set_entries(&mut self, entries: Vec<StashItem>) {
         self.entries = entries;
         self.filter();
     }
 
+    /// Open.
     pub fn open(&mut self) {
         self.open = true;
         self.query.clear();
         self.filter();
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Handle input.
     pub fn handle_input(&mut self, c: char) {
         self.query.push(c);
         self.filter();
     }
 
+    /// Handle backspace.
     pub fn handle_backspace(&mut self) {
         self.query.pop();
         self.filter();
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected > 0 {
@@ -72,6 +87,7 @@ impl PromptStashDialog {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected < self.filtered.len().saturating_sub(1) {
@@ -80,6 +96,8 @@ impl PromptStashDialog {
         }
     }
 
+    #[must_use]
+    /// Selected index.
     pub fn selected_index(&self) -> Option<usize> {
         self.state
             .selected()
@@ -87,6 +105,7 @@ impl PromptStashDialog {
             .copied()
     }
 
+    /// Emove selected.
     pub fn remove_selected(&mut self) -> Option<usize> {
         let index = self.selected_index()?;
         if index >= self.entries.len() {
@@ -113,7 +132,8 @@ impl PromptStashDialog {
         });
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -159,15 +179,17 @@ impl PromptStashDialog {
             .map(|entry| {
                 let preview = entry.input.lines().next().unwrap_or_default().trim();
                 let time = chrono::DateTime::<chrono::Utc>::from_timestamp_millis(entry.created_at)
-                    .map(|dt| {
-                        dt.with_timezone(&chrono::Local)
-                            .format("%m-%d %H:%M")
-                            .to_string()
-                    })
-                    .unwrap_or_else(|| "-".to_string());
+                    .map_or_else(
+                        || "-".to_string(),
+                        |dt| {
+                            dt.with_timezone(&chrono::Local)
+                                .format("%m-%d %H:%M")
+                                .to_string()
+                        },
+                    );
                 ListItem::new(Line::from(vec![
                     Span::styled(preview, Style::default().fg(theme.text)),
-                    Span::styled(format!("  {}", time), Style::default().fg(theme.text_muted)),
+                    Span::styled(format!("  {time}"), Style::default().fg(theme.text_muted)),
                 ]))
             })
             .collect::<Vec<_>>();
@@ -199,4 +221,3 @@ impl Default for PromptStashDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

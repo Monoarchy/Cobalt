@@ -2,8 +2,8 @@
 
 use std::collections::HashMap;
 use std::path::PathBuf;
-use std::time::Duration;
 use std::sync::Arc;
+use std::time::Duration;
 
 use serde_json::{Map, Value};
 use tokio::sync::RwLock;
@@ -29,17 +29,22 @@ const BUILTIN_COPILOT_AUTH: &str = include_str!("../../builtin/copilot-auth.ts")
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, thiserror::Error)]
+/// Plugin loader error.
 pub enum PluginLoaderError {
     #[error("no JS runtime found (install bun, deno, or node)")]
+    /// No runtime variant.
     NoRuntime,
 
     #[error("I/O error: {0}")]
+    /// Io variant.
     Io(#[from] std::io::Error),
 
     #[error("subprocess error: {0}")]
+    /// Subprocess variant.
     Subprocess(#[from] PluginSubprocessError),
 
     #[error("npm install failed: {0}")]
+    /// Npm install variant.
     NpmInstall(String),
 }
 
@@ -47,6 +52,8 @@ pub enum PluginLoaderError {
 // PluginLoader
 // ---------------------------------------------------------------------------
 
+/// Plugin loader.
+#[derive(Debug)]
 pub struct PluginLoader {
     clients: RwLock<Vec<Arc<PluginSubprocess>>>,
     /// Auth bridges for plugins that declare auth, keyed by provider ID.
@@ -59,6 +66,18 @@ pub struct PluginLoader {
 impl PluginLoader {
     /// Create a new loader. Detects the JS runtime and writes the host script
     /// next to the installed plugins, at `~/.cache/opencode/plugins/plugin-host.ts`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::expect_used,
+        reason = "internal invariant: failure indicates corrupted state"
+    )]
     pub fn new() -> Result<Self, PluginLoaderError> {
         let runtime = detect_runtime().ok_or(PluginLoaderError::NoRuntime)?;
 
@@ -84,6 +103,10 @@ impl PluginLoader {
     /// Each spec is either:
     /// - `file:///path/to/plugin.ts` — loaded directly
     /// - An npm package name (e.g. `opencode-anthropic-auth@0.0.13`)
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn load_all(
         &self,
         specs: &[String],
@@ -93,7 +116,7 @@ impl PluginLoader {
         let npm_specs: Vec<&str> = specs
             .iter()
             .filter(|s| !s.starts_with("file://"))
-            .map(|s| s.as_str())
+            .map(String::as_str)
             .collect();
 
         tracing::info!(specs = ?specs, npm = ?npm_specs, "plugin specs requested");
@@ -108,13 +131,13 @@ impl PluginLoader {
 
         // Spawn each plugin
         for spec in specs {
-            let plugin_path = self.resolve_plugin(spec)?;
+            let plugin_path = self.resolve_plugin(spec);
             // For npm packages (non file:// specs), set cwd to the npm dir
             // so bare-specifier imports resolve against node_modules/.
-            let cwd = if !spec.starts_with("file://") {
-                Some(self.npm_dir())
-            } else {
+            let cwd = if spec.starts_with("file://") {
                 None
+            } else {
+                Some(self.npm_dir())
             };
             match PluginSubprocess::spawn(
                 self.runtime,
@@ -164,6 +187,10 @@ impl PluginLoader {
     }
 
     /// Load bundled auth plugins shipped with the Rust runtime.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn load_builtins(&self, context: &PluginContext) -> Result<(), PluginLoaderError> {
         let cache_dir = dirs::cache_dir()
             .unwrap_or_else(|| PathBuf::from("/tmp"))
@@ -247,8 +274,7 @@ impl PluginLoader {
                             .await
                             .map_err(|err| {
                                 HookError::ExecutionError(format!(
-                                    "TS plugin `{}` hook `{}` failed: {}",
-                                    plugin_name, hook_name_owned, err
+                                    "TS plugin `{plugin_name}` hook `{hook_name_owned}` failed: {err}"
                                 ))
                             })?;
                         Ok(HookOutput::with_payload(value))
@@ -265,31 +291,43 @@ impl PluginLoader {
     /// exports — only bare specifiers trigger full module resolution.
     /// The subprocess working directory is set to `npm_dir()` so the runtime
     /// finds the package in `node_modules/`.
-    fn resolve_plugin(&self, spec: &str) -> Result<String, PluginLoaderError> {
+    #[expect(
+        unused_qualifications,
+        reason = "qualified path clarifies which module item is referenced"
+    )]
+    #[expect(
+        clippy::unused_self,
+        reason = "method shape kept for trait/API consistency"
+    )]
+    fn resolve_plugin(&self, spec: &str) -> std::string::String {
         if spec.starts_with("file://") {
-            return Ok(spec.to_string());
+            return spec.to_string();
         }
 
         // npm package — return bare package name for proper module resolution
         let pkg_name = spec.split('@').next().unwrap_or(spec);
-        Ok(pkg_name.to_string())
+        pkg_name.to_string()
     }
 
     /// Install npm packages into the shared cache directory.
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     async fn install_npm_packages(&self, specs: &[&str]) -> Result<(), PluginLoaderError> {
         let npm_dir = self.npm_dir();
         std::fs::create_dir_all(&npm_dir)?;
 
         // Write/update package.json
         let pkg_json = npm_dir.join("package.json");
-        let mut deps = serde_json::Map::new();
+        let mut deps = Map::new();
 
         // Read existing deps if present
         if pkg_json.exists() {
             if let Ok(content) = std::fs::read_to_string(&pkg_json) {
-                if let Ok(existing) = serde_json::from_str::<serde_json::Value>(&content) {
+                if let Ok(existing) = serde_json::from_str::<Value>(&content) {
                     if let Some(obj) = existing.get("dependencies").and_then(|d| d.as_object()) {
-                        deps = obj.clone();
+                        deps.clone_from(obj);
                     }
                 }
             }
@@ -298,10 +336,7 @@ impl PluginLoader {
         // Add new packages
         for spec in specs {
             let (name, version) = parse_npm_spec(spec);
-            deps.insert(
-                name.to_string(),
-                serde_json::Value::String(version.to_string()),
-            );
+            deps.insert(name.to_string(), Value::String(version.to_string()));
         }
 
         let pkg = serde_json::json!({
@@ -348,14 +383,17 @@ impl PluginLoader {
 
         if !status.success() {
             return Err(PluginLoaderError::NpmInstall(format!(
-                "{} install exited with {}",
-                install_cmd, status
+                "{install_cmd} install exited with {status}"
             )));
         }
 
         Ok(())
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "method shape kept for trait/API consistency"
+    )]
     fn npm_dir(&self) -> PathBuf {
         npm_dir_path()
     }
@@ -383,6 +421,14 @@ fn host_script_path() -> PathBuf {
 }
 
 /// Parse "pkg@version" into (name, version). Handles scoped packages like "@scope/pkg@1.0".
+#[expect(
+    clippy::manual_strip,
+    reason = "explicit prefix handling clearer for this parser"
+)]
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 fn parse_npm_spec(spec: &str) -> (&str, &str) {
     // Handle scoped packages: @scope/pkg@version
     if spec.starts_with('@') {
@@ -400,6 +446,10 @@ fn parse_npm_spec(spec: &str) -> (&str, &str) {
     (spec, "*")
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 fn hook_io_from_context(context: &HookContext) -> (Value, Value) {
     let source = context_values(context);
     let mut input = Map::new();
@@ -552,7 +602,7 @@ fn hook_io_from_context(context: &HookContext) -> (Value, Value) {
             copy_first(&source, &mut output, "status", &["status"]);
         }
         _ => {
-            input = source.clone();
+            input.clone_from(&source);
             output = source;
         }
     }
@@ -641,14 +691,14 @@ fn ensure_array(map: &mut Map<String, Value>, key: &str) {
     ensure_default(map, key, Value::Array(Vec::new()));
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "signature keeps caller ergonomics and mirrors owned API"
+)]
 fn seed_hook_output(event: HookEvent, output: &mut Map<String, Value>) {
     match event {
         HookEvent::ToolDefinition => {
-            ensure_default(
-                output,
-                "description",
-                Value::String(String::new()),
-            );
+            ensure_default(output, "description", Value::String(String::new()));
             ensure_object(output, "parameters");
         }
         HookEvent::ToolExecuteBefore => {

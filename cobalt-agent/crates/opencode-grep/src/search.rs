@@ -6,34 +6,54 @@ use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Match result.
 pub struct MatchResult {
+    /// Path.
     pub path: String,
+    /// Line number.
     pub line_number: usize,
+    /// Lines.
     pub lines: String,
+    /// Absolute offset.
     pub absolute_offset: usize,
+    /// Submatches.
     pub submatches: Vec<SubMatch>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Sub match.
 pub struct SubMatch {
+    /// Text.
     pub text: String,
+    /// Start.
     pub start: usize,
+    /// End.
     pub end: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Stats.
 pub struct Stats {
+    /// Elapsed.
     pub elapsed: String,
+    /// Searches.
     pub searches: usize,
+    /// Bytes searched.
     pub bytes_searched: usize,
+    /// Matched lines.
     pub matched_lines: usize,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// File search options.
 pub struct FileSearchOptions {
+    /// Glob.
     pub glob: Vec<String>,
+    /// Hidden.
     pub hidden: bool,
+    /// Follow.
     pub follow: bool,
+    /// Max depth.
     pub max_depth: Option<usize>,
 }
 
@@ -48,9 +68,16 @@ impl Default for FileSearchOptions {
     }
 }
 
+/// Ripgrep.
+#[derive(Debug)]
 pub struct Ripgrep;
 
 impl Ripgrep {
+    /// Search.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn search<P: AsRef<Path>>(
         path: P,
         pattern: &str,
@@ -58,6 +85,11 @@ impl Ripgrep {
         Self::search_with_limit(path, pattern, usize::MAX)
     }
 
+    /// Search with limit.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn search_with_limit<P: AsRef<Path>>(
         path: P,
         pattern: &str,
@@ -75,13 +107,22 @@ impl Ripgrep {
                 if matches.len() >= limit {
                     break;
                 }
-                let _ = search_file(&file, &regex, &mut matches, limit);
+                let _unused = search_file(&file, &regex, &mut matches, limit);
             }
         }
 
         Ok(matches)
     }
 
+    /// Files.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public workspace API signature"
+    )]
     pub fn files<P: AsRef<Path>>(
         path: P,
         options: FileSearchOptions,
@@ -101,7 +142,7 @@ impl Ripgrep {
             walk = walk.max_depth(depth);
         }
 
-        for entry in walk.into_iter().filter_map(|e| e.ok()) {
+        for entry in walk.into_iter().filter_map(Result::ok) {
             let entry_path = entry.path();
 
             if !entry.file_type().is_file() {
@@ -119,8 +160,8 @@ impl Ripgrep {
 
             if !options.glob.is_empty() {
                 let matches_glob = options.glob.iter().any(|g| {
-                    if g.starts_with("!") {
-                        return !glob_match::glob_match(&g[1..], entry_path);
+                    if let Some(negated) = g.strip_prefix('!') {
+                        return !glob_match::glob_match(negated, entry_path);
                     }
                     glob_match::glob_match(g, entry_path)
                 });
@@ -135,6 +176,11 @@ impl Ripgrep {
         Ok(result)
     }
 
+    /// Tree.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn tree<P: AsRef<Path>>(path: P, limit: Option<usize>) -> Result<String, io::Error> {
         let path = path.as_ref();
         let files = Self::files(path, FileSearchOptions::default())?;
@@ -156,7 +202,7 @@ impl Ripgrep {
 
             let mut current = &mut root;
             for part in parts.iter().take(parts.len() - 1) {
-                let node = current.entry(part.to_string()).or_insert(TreeNode {
+                let node = current.entry(part.to_string()).or_insert_with(|| TreeNode {
                     name: part.to_string(),
                     children: BTreeMap::new(),
                 });
@@ -169,7 +215,7 @@ impl Ripgrep {
         let mut lines: Vec<String> = Vec::new();
         let mut queue: Vec<(String, String)> = Vec::new();
 
-        for (_, node) in root.iter() {
+        for node in root.values() {
             let node_json = serde_json::to_string(node).unwrap_or_default();
             queue.push((node.name.clone(), node_json));
         }
@@ -178,20 +224,19 @@ impl Ripgrep {
         let mut i = 0;
         while i < queue.len() && used < limit {
             let (path_str, node_json) = &queue[i];
-            let node: TreeNode = match serde_json::from_str(node_json) {
-                Ok(n) => n,
-                Err(_) => {
-                    i += 1;
-                    continue;
-                }
+            let node: TreeNode = if let Ok(n) = serde_json::from_str(node_json) {
+                n
+            } else {
+                i += 1;
+                continue;
             };
             lines.push(path_str.clone());
             used += 1;
 
             let children_to_add: Vec<(String, String)> = node
                 .children
-                .iter()
-                .map(|(_, child)| {
+                .values()
+                .map(|child| {
                     let child_json = serde_json::to_string(child).unwrap_or_default();
                     (format!("{}/{}", path_str, child.name), child_json)
                 })
@@ -256,7 +301,7 @@ fn search_file(
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct TreeNode {
     name: String,
-    children: BTreeMap<String, TreeNode>,
+    children: BTreeMap<String, Self>,
 }
 
 fn count_nodes(node: &BTreeMap<String, TreeNode>) -> usize {
@@ -270,19 +315,18 @@ fn count_nodes(node: &BTreeMap<String, TreeNode>) -> usize {
 mod glob_match {
     use std::path::Path;
 
-    pub fn glob_match(pattern: &str, path: &Path) -> bool {
+    pub(super) fn glob_match(pattern: &str, path: &Path) -> bool {
         let path_str = path.to_string_lossy();
         let pattern = pattern.trim_start_matches("./");
 
         if pattern.contains('*') {
-            let regex = glob_to_regex(pattern);
-            regex.is_match(&path_str)
+            glob_to_regex(pattern).is_none_or(|regex| regex.is_match(&path_str))
         } else {
             path_str.ends_with(pattern) || path_str.contains(pattern)
         }
     }
 
-    fn glob_to_regex(pattern: &str) -> regex::Regex {
+    fn glob_to_regex(pattern: &str) -> Option<regex::Regex> {
         let mut regex_str = String::from("^.*");
         for c in pattern.chars() {
             match c {
@@ -293,7 +337,7 @@ mod glob_match {
             }
         }
         regex_str.push('$');
-        regex::Regex::new(&regex_str).unwrap_or_else(|_| regex::Regex::new(".*").unwrap())
+        regex::Regex::new(&regex_str).ok()
     }
 }
 
@@ -314,6 +358,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::assert_is_empty,
+        reason = "assertion form matches neighboring assertions"
+    )]
     fn test_files() {
         let result = Ripgrep::files(".", FileSearchOptions::default()).unwrap();
         assert!(!result.is_empty());
@@ -322,6 +370,6 @@ mod tests {
     #[test]
     fn test_tree() {
         let result = Ripgrep::tree(".", Some(10)).unwrap();
-        assert!(!result.is_empty());
+        assert_ne!(result, "");
     }
 }

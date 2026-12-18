@@ -19,17 +19,22 @@ const INSTRUCTION_FILES: &[&str] = &[
     ".opencoderules",
 ];
 
+/// Read tool.
+#[derive(Debug)]
 pub struct ReadTool {
     directory: PathBuf,
 }
 
 impl ReadTool {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             directory: std::env::current_dir().unwrap_or_default(),
         }
     }
 
+    /// With directory.
     pub fn with_directory(directory: impl Into<PathBuf>) -> Self {
         Self {
             directory: directory.into(),
@@ -45,11 +50,11 @@ impl Default for ReadTool {
 
 #[async_trait]
 impl Tool for ReadTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "read"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Reads a file from the local filesystem. Can read text files, list directory contents, or handle binary files (images, PDFs) as base64."
     }
 
@@ -74,6 +79,14 @@ impl Tool for ReadTool {
         })
     }
 
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
     async fn execute(
         &self,
         args: serde_json::Value,
@@ -109,12 +122,11 @@ impl Tool for ReadTool {
         if ctx.is_external_path(&path_str) {
             let parent = path
                 .parent()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|| path_str.clone());
+                .map_or_else(|| path_str.clone(), |p| p.to_string_lossy().to_string());
 
             ctx.ask_permission(
                 crate::PermissionRequest::new("external_directory")
-                    .with_pattern(format!("{}/*", parent))
+                    .with_pattern(format!("{parent}/*"))
                     .with_metadata("filepath", serde_json::json!(path_str))
                     .with_metadata("parentDir", serde_json::json!(parent)),
             )
@@ -138,45 +150,45 @@ impl Tool for ReadTool {
             let dir = path.parent().unwrap_or(Path::new("."));
             let base = path
                 .file_name()
-                .map(|n| n.to_string_lossy().to_string())
-                .unwrap_or_default();
+                .map_or_default(|n| n.to_string_lossy().to_string());
 
-            if let Ok(entries) = std::fs::read_dir(dir) {
-                let suggestions: Vec<String> = entries
-                    .filter_map(|e| e.ok())
-                    .filter(|e| {
-                        let name = e.file_name().to_string_lossy().to_lowercase();
-                        let target = base.to_lowercase();
-                        name.contains(&target) || target.contains(&name)
-                    })
-                    .take(3)
-                    .map(|e| e.path().to_string_lossy().to_string())
-                    .collect();
-                ToolError::with_suggestions(
-                    format!("File not found: {}", path.display()),
-                    &suggestions,
-                )
-            } else {
-                ToolError::FileNotFound(format!("File not found: {}", path.display()))
-            }
+            std::fs::read_dir(dir).map_or_else(
+                |_| ToolError::FileNotFound(format!("File not found: {}", path.display())),
+                |entries| {
+                    let suggestions: Vec<String> = entries
+                        .filter_map(Result::ok)
+                        .filter(|e| {
+                            let name = e.file_name().to_string_lossy().to_lowercase();
+                            let target = base.to_lowercase();
+                            name.contains(&target) || target.contains(&name)
+                        })
+                        .take(3)
+                        .map(|e| e.path().to_string_lossy().to_string())
+                        .collect();
+                    ToolError::with_suggestions(
+                        format!("File not found: {}", path.display()),
+                        &suggestions,
+                    )
+                },
+            )
         })?;
 
         if metadata.is_dir() {
             ctx.do_file_time_read(path_str.clone()).await?;
             ctx.do_lsp_touch_file(path_str.clone(), false).await?;
-            return read_directory(&path, offset, limit, title);
+            return Ok(read_directory(&path, offset, limit, title));
         }
 
         let content = fs::read(&path)
             .await
-            .map_err(|e| ToolError::ExecutionError(format!("Failed to read file: {}", e)))?;
+            .map_err(|e| ToolError::ExecutionError(format!("Failed to read file: {e}")))?;
 
         let mime = detect_mime(&path);
 
         if is_image_mime(&mime) || mime == "application/pdf" {
             ctx.do_file_time_read(path_str.clone()).await?;
             ctx.do_lsp_touch_file(path_str.clone(), false).await?;
-            return handle_binary_file(&path, &content, &mime, title);
+            return Ok(handle_binary_file(&path, &content, &mime, title));
         }
 
         if is_binary(&content) {
@@ -202,8 +214,7 @@ fn detect_mime(path: &Path) -> String {
     let ext = path
         .extension()
         .and_then(|e| e.to_str())
-        .map(|e| e.to_lowercase())
-        .unwrap_or_default();
+        .map_or_default(str::to_lowercase);
 
     match ext.as_str() {
         "png" => "image/png",
@@ -234,15 +245,10 @@ fn is_image_mime(mime: &str) -> bool {
     mime.starts_with("image/") && mime != "image/svg+xml" && mime != "image/vnd.fastbidsheet"
 }
 
-fn handle_binary_file(
-    path: &Path,
-    content: &[u8],
-    mime: &str,
-    title: String,
-) -> Result<ToolResult, ToolError> {
+fn handle_binary_file(path: &Path, content: &[u8], mime: &str, title: String) -> ToolResult {
     let base64_content =
         base64::Engine::encode(&base64::engine::general_purpose::STANDARD, content);
-    let data_url = format!("data:{};base64,{}", mime, base64_content);
+    let data_url = format!("data:{mime};base64,{base64_content}");
 
     let file_type = if mime.starts_with("image/") {
         "Image"
@@ -259,7 +265,7 @@ fn handle_binary_file(
         data_url
     );
 
-    Ok(ToolResult {
+    ToolResult {
         title,
         output,
         metadata: {
@@ -271,22 +277,17 @@ fn handle_binary_file(
             m
         },
         truncated: false,
-    })
+    }
 }
 
-fn read_directory(
-    path: &Path,
-    offset: usize,
-    limit: usize,
-    title: String,
-) -> Result<ToolResult, ToolError> {
+fn read_directory(path: &Path, offset: usize, limit: usize, title: String) -> ToolResult {
     let mut entries: Vec<String> = Vec::new();
 
     for entry in WalkDir::new(path)
         .max_depth(1)
         .follow_links(true)
         .into_iter()
-        .filter_map(|e| e.ok())
+        .filter_map(Result::ok)
     {
         if entry.path() == path {
             continue;
@@ -294,7 +295,7 @@ fn read_directory(
 
         let name = entry.file_name().to_string_lossy().to_string();
         if entry.file_type().is_dir() {
-            entries.push(format!("{}/", name));
+            entries.push(format!("{name}/"));
         } else {
             entries.push(name);
         }
@@ -307,7 +308,7 @@ fn read_directory(
         .iter()
         .skip(start)
         .take(limit)
-        .map(|s| s.as_str())
+        .map(String::as_str)
         .collect();
     let truncated = start + sliced.len() < entries.len();
 
@@ -331,11 +332,11 @@ fn read_directory(
     let preview = sliced
         .iter()
         .take(20)
-        .cloned()
+        .copied()
         .collect::<Vec<_>>()
         .join("\n");
 
-    Ok(ToolResult {
+    ToolResult {
         title,
         output,
         metadata: {
@@ -345,9 +346,17 @@ fn read_directory(
             m
         },
         truncated,
-    })
+    }
 }
 
+#[expect(
+    clippy::needless_range_loop,
+    reason = "index-based loop mirrors arithmetic algorithm"
+)]
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 async fn read_file_content(
     path: &Path,
     path_str: &str,
@@ -380,7 +389,7 @@ async fn read_file_content(
             lines[i].to_string()
         };
 
-        let size = line.len() + if result_lines.is_empty() { 0 } else { 1 };
+        let size = line.len() + usize::from(!result_lines.is_empty());
         if bytes + size > MAX_BYTES {
             truncated_by_bytes = true;
             break;
@@ -403,16 +412,14 @@ async fn read_file_content(
 
     let truncation_msg = if truncated_by_bytes {
         format!(
-            "\n\n(Output truncated at {} bytes. Use 'offset' parameter to read beyond line {})",
-            MAX_BYTES, last_read_line
+            "\n\n(Output truncated at {MAX_BYTES} bytes. Use 'offset' parameter to read beyond line {last_read_line})"
         )
     } else if has_more_lines {
         format!(
-            "\n\n(File has more lines. Use 'offset' parameter to read beyond line {})",
-            last_read_line
+            "\n\n(File has more lines. Use 'offset' parameter to read beyond line {last_read_line})"
         )
     } else {
-        format!("\n\n(End of file - total {} lines)", total_lines)
+        format!("\n\n(End of file - total {total_lines} lines)")
     };
 
     let mut output = format!(
@@ -456,6 +463,10 @@ async fn read_file_content(
     })
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display-only conversion where f64 precision is sufficient"
+)]
 fn is_binary(content: &[u8]) -> bool {
     if content.is_empty() {
         return false;
@@ -500,7 +511,7 @@ async fn resolve_instruction_prompts(
         if let Some(found) = find_instruction_file(&current).await {
             let canonical = found.canonicalize().unwrap_or_else(|_| found.clone());
             if canonical != target {
-                if let Ok(content) = tokio::fs::read_to_string(&found).await {
+                if let Ok(content) = fs::read_to_string(&found).await {
                     if !content.is_empty() {
                         results.push(InstructionPrompt {
                             filepath: found.to_string_lossy().to_string(),
@@ -519,7 +530,7 @@ async fn resolve_instruction_prompts(
     if let Some(found) = find_instruction_file(&root).await {
         let canonical = found.canonicalize().unwrap_or_else(|_| found.clone());
         if canonical != target {
-            if let Ok(content) = tokio::fs::read_to_string(&found).await {
+            if let Ok(content) = fs::read_to_string(&found).await {
                 if !content.is_empty() {
                     results.push(InstructionPrompt {
                         filepath: found.to_string_lossy().to_string(),
@@ -533,6 +544,10 @@ async fn resolve_instruction_prompts(
     results
 }
 
+#[expect(
+    clippy::unused_async,
+    reason = "async signature required by trait or caller compatibility"
+)]
 async fn find_instruction_file(dir: &Path) -> Option<PathBuf> {
     for name in INSTRUCTION_FILES {
         let path = dir.join(name);

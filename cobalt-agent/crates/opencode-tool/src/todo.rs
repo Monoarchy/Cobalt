@@ -1,10 +1,15 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
+use std::fmt::Write as _;
 
 use crate::{TodoItemData, Tool, ToolContext, ToolError, ToolResult};
 
+/// Todo read tool.
+#[derive(Debug)]
 pub struct TodoReadTool;
 
+/// Todo write tool.
+#[derive(Debug)]
 pub struct TodoWriteTool;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -29,11 +34,11 @@ struct TodoWriteItem {
 
 #[async_trait]
 impl Tool for TodoReadTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "todoread"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Read the current todo list for the session. Returns all todo items with their status."
     }
 
@@ -99,11 +104,11 @@ impl Tool for TodoReadTool {
 
 #[async_trait]
 impl Tool for TodoWriteTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "todowrite"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Create or update the todo list for the session. Use this to track tasks and their progress."
     }
 
@@ -134,6 +139,10 @@ impl Tool for TodoWriteTool {
         })
     }
 
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     async fn execute(
         &self,
         args: serde_json::Value,
@@ -164,9 +173,9 @@ impl Tool for TodoWriteTool {
                 _ => "pending".to_string(),
             };
 
-            let _id = item.id.unwrap_or_else(|| {
-                format!("todo_{}", uuid::Uuid::new_v4().to_string()[..8].to_string())
-            });
+            let _id = item
+                .id
+                .unwrap_or_else(|| format!("todo_{}", &uuid::Uuid::new_v4().to_string()[..8]));
 
             new_todos.push(TodoItemData {
                 content: item.content,
@@ -218,26 +227,27 @@ fn format_todos_from_data(todos: &[TodoItemData]) -> String {
             _ => "⬜",
         };
 
-        let priority_str = if !todo.priority.is_empty() {
-            format!(" [{}]", todo.priority)
-        } else {
+        let priority_str = if todo.priority.is_empty() {
             String::new()
+        } else {
+            format!(" [{}]", todo.priority)
         };
 
-        output.push_str(&format!(
+        let _ = write!(
+            output,
             "{} todo_{}{}\n   {}\n\n",
             status_icon, i, priority_str, todo.content
-        ));
+        );
     }
 
     let pending = todos.iter().filter(|t| t.status == "pending").count();
     let in_progress = todos.iter().filter(|t| t.status == "in_progress").count();
     let completed = todos.iter().filter(|t| t.status == "completed").count();
 
-    output.push_str(&format!(
-        "Summary: {} pending, {} in progress, {} completed",
-        pending, in_progress, completed
-    ));
+    let _ = write!(
+        output,
+        "Summary: {pending} pending, {in_progress} in progress, {completed} completed"
+    );
 
     output
 }

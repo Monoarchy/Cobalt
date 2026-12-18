@@ -9,22 +9,27 @@ const PROMPT_CODEX: &str = include_str!("prompt_templates/codex_header.txt");
 const PROMPT_TRINITY: &str = include_str!("prompt_templates/trinity.txt");
 const MAX_MCP_RESOURCE_CHARS: usize = 12_000;
 
+/// System prompt.
+#[derive(Debug)]
 pub struct SystemPrompt;
 
 impl SystemPrompt {
     /// Returns the codex/instructions prompt (used as base instructions).
     /// TS: `SystemPrompt.instructions()` → `PROMPT_CODEX.trim()`
+    #[must_use]
     pub fn instructions() -> &'static str {
         PROMPT_CODEX.trim()
     }
 
     /// Wrap arbitrary text in a `<system-reminder>` block so it is treated as
     /// injected runtime context, not user-authored content.
+    #[must_use]
     pub fn system_reminder(content: &str) -> String {
         format!("<system-reminder>\n{}\n</system-reminder>", content.trim())
     }
 
     /// Build a system-reminder block for MCP resource text content.
+    #[must_use]
     pub fn mcp_resource_reminder(filename: &str, uri: &str, content: &str) -> String {
         let (content, truncated) = trim_for_prompt(content, MAX_MCP_RESOURCE_CHARS);
         let truncation_hint = if truncated {
@@ -32,10 +37,8 @@ impl SystemPrompt {
         } else {
             ""
         };
-        let body = format!(
-            "MCP resource context from {} ({}):\n{}{}",
-            filename, uri, content, truncation_hint
-        );
+        let body =
+            format!("MCP resource context from {filename} ({uri}):\n{content}{truncation_hint}");
         Self::system_reminder(&body)
     }
 
@@ -43,12 +46,13 @@ impl SystemPrompt {
     /// TS: `SystemPrompt.provider(model)` in session/system.ts
     ///
     /// Matching rules (in priority order):
-    ///   - gpt-5       → PROMPT_CODEX
-    ///   - gpt-* / o1 / o3 → PROMPT_BEAST
-    ///   - gemini-*    → PROMPT_GEMINI
-    ///   - claude*     → PROMPT_ANTHROPIC
-    ///   - trinity     → PROMPT_TRINITY
-    ///   - fallback    → PROMPT_QWEN (anthropic without todo)
+    ///   - gpt-5       → `PROMPT_CODEX`
+    ///   - gpt-* / o1 / o3 → `PROMPT_BEAST`
+    ///   - gemini-*    → `PROMPT_GEMINI`
+    ///   - claude*     → `PROMPT_ANTHROPIC`
+    ///   - trinity     → `PROMPT_TRINITY`
+    ///   - fallback    → `PROMPT_QWEN` (anthropic without todo)
+    #[must_use]
     pub fn for_model(model_api_id: &str) -> &'static str {
         let id = model_api_id.to_lowercase();
 
@@ -85,6 +89,7 @@ impl SystemPrompt {
     ///   Today's date: Wed Feb 19 2026
     /// </env>
     /// ```
+    #[must_use]
     pub fn environment(env: &EnvironmentContext) -> String {
         let mut lines = Vec::with_capacity(10);
 
@@ -115,10 +120,15 @@ impl SystemPrompt {
 /// Context needed to build the environment block in the system prompt.
 #[derive(Debug, Clone)]
 pub struct EnvironmentContext {
+    /// Model api id.
     pub model_api_id: String,
+    /// Provider id.
     pub provider_id: String,
+    /// Working directory.
     pub working_directory: String,
+    /// Is git repo.
     pub is_git_repo: bool,
+    /// Platform.
     pub platform: String,
 }
 
@@ -150,9 +160,8 @@ fn trim_for_prompt(input: &str, max_chars: usize) -> (&str, bool) {
     let end = trimmed
         .char_indices()
         .nth(max_chars)
-        .map(|(idx, _)| idx)
-        .unwrap_or(trimmed.len());
-    (&trimmed[..end], true)
+        .map_or(trimmed.len(), |(idx, _)| idx);
+    (trimmed.get(..end).unwrap_or(trimmed), true)
 }
 
 #[cfg(test)]
@@ -230,7 +239,7 @@ mod tests {
     #[test]
     fn test_instructions() {
         let inst = SystemPrompt::instructions();
-        assert!(!inst.is_empty());
+        assert_ne!(inst, "");
         assert!(inst.starts_with("You are Cobalt"));
     }
 

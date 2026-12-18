@@ -14,9 +14,7 @@ use chrono::Utc;
 use opencode_server::events::{
     diff_parts, messages_to_ts_json, PartIndex, EVENT_PART_DELTA, EVENT_PART_UPDATED,
 };
-use opencode_session::{
-    MessagePart, MessageRole, PartType, Session, SessionMessage, SessionTime,
-};
+use opencode_session::{MessagePart, MessageRole, PartType, Session, SessionMessage, SessionTime};
 use serde_json::Value;
 
 // --------------------------------------------------------------------------------------
@@ -92,8 +90,7 @@ fn baseline_event_payload_drops_part_data() {
     assert_eq!(
         count(&events, EVENT_PART_UPDATED),
         1,
-        "first tick must emit exactly one message.part.updated per existing part, got {:?}",
-        events
+        "first tick must emit exactly one message.part.updated per existing part, got {events:?}"
     );
 }
 
@@ -189,8 +186,7 @@ fn n2_deltas_are_monotonic_and_non_repeating() {
     );
     assert!(
         observed.len() >= 2,
-        "expected >= 2 distinct deltas to prove incremental streaming, got {:?}",
-        observed
+        "expected >= 2 distinct deltas to prove incremental streaming, got {observed:?}"
     );
 }
 
@@ -225,8 +221,7 @@ fn s1_new_reasoning_part_emits_part_updated() {
     assert_eq!(
         part.get("type").and_then(Value::as_str),
         Some("reasoning"),
-        "part discriminator must be \"reasoning\", got {:?}",
-        part
+        "part discriminator must be \"reasoning\", got {part:?}"
     );
     assert_eq!(
         part.get("text").and_then(Value::as_str),
@@ -239,6 +234,10 @@ fn s1_new_reasoning_part_emits_part_updated() {
 // --------------------------------------------------------------------------------------
 
 #[test]
+#[expect(
+    clippy::cast_possible_wrap,
+    reason = "value is bounded and fits target signed range; cast is intentional"
+)]
 fn n3_text_and_reasoning_interleave_in_arrival_order() {
     let steps = [text("t1"), reasoning("r1"), text("t2")];
 
@@ -293,6 +292,10 @@ fn s1_tool_call_emits_part_updated() {
 // --------------------------------------------------------------------------------------
 
 #[test]
+#[expect(
+    clippy::cast_possible_wrap,
+    reason = "value is bounded and fits target signed range; cast is intentional"
+)]
 fn n4_long_session_emits_bounded_bytes() {
     let mut session = session_with_assistant_parts(vec![text("seed")]);
 
@@ -345,9 +348,8 @@ fn n4_long_session_emits_bounded_bytes() {
 
     assert!(
         total_bytes < 32 * 1024,
-        "50 deltas against a 200-message session emitted {} bytes; a snapshot echo would \
-         exceed 5 MB and starve every other agent on the cgroup",
-        total_bytes
+        "50 deltas against a 200-message session emitted {total_bytes} bytes; a snapshot echo would \
+         exceed 5 MB and starve every other agent on the cgroup"
     );
 }
 
@@ -356,7 +358,7 @@ fn n4_long_session_emits_bounded_bytes() {
 // --------------------------------------------------------------------------------------
 
 /// The reference server returns `[{ info, parts }]` with camelCase ids. The Rust list
-/// endpoint returned a flat `MessageInfo` with snake_case (`session_id`, `created_at`),
+/// endpoint returned a flat `MessageInfo` with `snake_case` (`session_id`, `created_at`),
 /// which is why a client reading `msg["info"]["role"]` always got an empty object.
 #[test]
 fn s3_message_list_nests_info_and_parts() {
@@ -389,16 +391,20 @@ fn s3_message_list_nests_info_and_parts() {
         assert_eq!(
             keys,
             vec!["info", "parts"],
-            "entry must nest exactly {{info, parts}}, got {:?}",
-            keys
+            "entry must nest exactly {{info, parts}}, got {keys:?}"
         );
         let info = obj.get("info").expect("info missing");
-        assert!(info.get("sessionID").is_some(), "info must use camelCase sessionID");
-        assert!(info.get("createdAt").is_some(), "info must use camelCase createdAt");
+        assert!(
+            info.get("sessionID").is_some(),
+            "info must use camelCase sessionID"
+        );
+        assert!(
+            info.get("createdAt").is_some(),
+            "info must use camelCase createdAt"
+        );
         assert!(
             info.get("session_id").is_none() && info.get("created_at").is_none(),
-            "snake_case ids must not leak onto the wire: {:?}",
-            info
+            "snake_case ids must not leak onto the wire: {info:?}"
         );
         assert!(info.get("role").is_some(), "info.role missing");
         assert!(obj.get("parts").expect("parts missing").is_array());
@@ -407,7 +413,7 @@ fn s3_message_list_nests_info_and_parts() {
 
 /// Three casings existed for the same resource across two endpoints. Every discriminator the
 /// reference server uses must be reachable, and none of the Rust-internal camelCase or
-/// snake_case forms may appear.
+/// `snake_case` forms may appear.
 #[test]
 fn s3_part_discriminators_match_reference_server() {
     let session = session_with_assistant_parts(vec![
@@ -449,12 +455,17 @@ fn s3_part_discriminators_match_reference_server() {
     seen.sort();
     seen.dedup();
 
-    for expected in ["text", "reasoning", "tool", "step-start", "step-finish", "file"] {
+    for expected in [
+        "text",
+        "reasoning",
+        "tool",
+        "step-start",
+        "step-finish",
+        "file",
+    ] {
         assert!(
             seen.iter().any(|s| s == expected),
-            "missing discriminator {:?}; got {:?}",
-            expected,
-            seen
+            "missing discriminator {expected:?}; got {seen:?}"
         );
     }
     for forbidden in [
@@ -469,8 +480,7 @@ fn s3_part_discriminators_match_reference_server() {
     ] {
         assert!(
             !serialized.contains(forbidden),
-            "internal discriminator {:?} leaked onto the wire",
-            forbidden
+            "internal discriminator {forbidden:?} leaked onto the wire"
         );
     }
 }

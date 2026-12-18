@@ -1,0 +1,60 @@
+[graph]
+all-features = true
+targets = [
+    { triple = "x86_64-unknown-linux-gnu" },
+]
+
+[licenses]
+private = { ignore = true }
+allow = [
+    "MIT",
+    "Apache-2.0",
+    "BSD-2-Clause",
+    "BSD-3-Clause",
+    "ISC",
+    "Unicode-3.0",
+    "Zlib",                # foldhash
+    "MPL-2.0",             # option-ext
+    "CDLA-Permissive-2.0", # webpki-roots
+    "CC0-1.0",             # notify
+]
+exceptions = [
+    # Audited direct dependency of opencode-tool for HTML-to-Markdown conversion.
+    { allow = ["GPL-3.0-or-later"], crate = "html2md" },
+]
+
+[bans]
+multiple-versions = "deny"
+wildcards = "deny"
+allow-wildcard-paths = true
+deny = [
+    { name = "cmake" },
+    { name = "bindgen" },
+    # Audited native build deps: banned everywhere except vetted wrappers.
+    { name = "cc", wrappers = ["libsqlite3-sys", "ring", "tree-sitter", "tree-sitter-bash", "onig_sys"] },
+    { name = "pkg-config", wrappers = ["libsqlite3-sys", "onig_sys"] },
+    { name = "vcpkg", wrappers = ["libsqlite3-sys"] },
+]
+# Audited transitive older major versions pinned by upstream crates (multiple-versions remains deny).
+skip = [
+    { name = "base64", version = "=0.22.1" },
+    { name = "bitflags", version = "=1.3.2" },
+    { name = "getrandom", version = "=0.2.17" },
+    { name = "getrandom", version = "=0.3.4" },
+    { name = "hashbrown", version = "=0.14.5" },
+    { name = "hashbrown", version = "=0.15.5" },
+    { name = "mio", version = "=0.8.11" },
+    { name = "rand", version = "=0.8.8" },
+    { name = "rand_chacha", version = "=0.3.1" },
+    { name = "rand_core", version = "=0.6.4" },
+    { name = "syn", version = "=2.0.119" },
+    { name = "thiserror", version = "=1.0.69" },
+    { name = "thiserror-impl", version = "=1.0.69" },
+    { name = "tokio-tungstenite", version = "=0.26.2" },
+    { name = "tungstenite", version = "=0.26.2" },
+    { name = "unicode-width", version = "=0.1.14" },
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"

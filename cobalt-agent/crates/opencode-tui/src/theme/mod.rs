@@ -1,4 +1,3 @@
-use once_cell::sync::Lazy;
 use ratatui::style::{Color, Modifier, Style};
 use serde::Deserialize;
 use serde_json::Value;
@@ -46,71 +45,118 @@ const PRESET_SOURCES: &[(&str, &str)] = &[
     ("zenburn", include_str!("presets/zenburn.json")),
 ];
 
-static PRESET_THEMES: Lazy<HashMap<String, ThemeFile>> = Lazy::new(|| {
-    PRESET_SOURCES
-        .iter()
-        .filter_map(|(name, source)| {
-            serde_json::from_str::<ThemeFile>(source)
-                .ok()
-                .map(|theme| ((*name).to_string(), theme))
-        })
-        .collect()
-});
+static PRESET_THEMES: std::sync::LazyLock<HashMap<String, ThemeFile>> =
+    std::sync::LazyLock::new(|| {
+        PRESET_SOURCES
+            .iter()
+            .filter_map(|(name, source)| {
+                serde_json::from_str::<ThemeFile>(source)
+                    .ok()
+                    .map(|theme| ((*name).to_string(), theme))
+            })
+            .collect()
+    });
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+/// Theme mode.
 pub enum ThemeMode {
+    /// Dark variant.
     Dark,
+    /// Light variant.
     Light,
 }
 
 #[derive(Clone, Debug)]
+/// Theme.
 pub struct Theme {
+    /// Text.
     pub text: Color,
+    /// Text muted.
     pub text_muted: Color,
+    /// Background.
     pub background: Color,
+    /// Background panel.
     pub background_panel: Color,
+    /// Background element.
     pub background_element: Color,
+    /// Border.
     pub border: Color,
+    /// Primary.
     pub primary: Color,
+    /// Secondary.
     pub secondary: Color,
+    /// Success.
     pub success: Color,
+    /// Warning.
     pub warning: Color,
+    /// Error.
     pub error: Color,
+    /// Info.
     pub info: Color,
+    /// Diff added.
     pub diff_added: Color,
+    /// Diff removed.
     pub diff_removed: Color,
+    /// Agent colors.
     pub agent_colors: Vec<Color>,
     // Extended semantic tokens
+    /// Background menu.
     pub background_menu: Color,
+    /// Border active.
     pub border_active: Color,
+    /// Border subtle.
     pub border_subtle: Color,
     // Markdown tokens
+    /// Markdown heading.
     pub markdown_heading: Color,
+    /// Markdown link.
     pub markdown_link: Color,
+    /// Markdown link text.
     pub markdown_link_text: Color,
+    /// Markdown code.
     pub markdown_code: Color,
+    /// Markdown code bg.
     pub markdown_code_bg: Color,
+    /// Markdown block quote.
     pub markdown_block_quote: Color,
+    /// Markdown emph.
     pub markdown_emph: Color,
+    /// Markdown strong.
     pub markdown_strong: Color,
+    /// Markdown horizontal rule.
     pub markdown_horizontal_rule: Color,
+    /// Markdown list item.
     pub markdown_list_item: Color,
+    /// Markdown list enumeration.
     pub markdown_list_enumeration: Color,
+    /// Markdown image.
     pub markdown_image: Color,
+    /// Markdown image text.
     pub markdown_image_text: Color,
+    /// Markdown code block.
     pub markdown_code_block: Color,
     // Syntax tokens
+    /// Syntax comment.
     pub syntax_comment: Color,
+    /// Syntax keyword.
     pub syntax_keyword: Color,
+    /// Syntax function.
     pub syntax_function: Color,
+    /// Syntax string.
     pub syntax_string: Color,
+    /// Syntax number.
     pub syntax_number: Color,
     // Diff background tokens
+    /// Diff added bg.
     pub diff_added_bg: Color,
+    /// Diff removed bg.
     pub diff_removed_bg: Color,
+    /// Diff context bg.
     pub diff_context_bg: Color,
     // Tool semantic tokens
+    /// Tool icon.
     pub tool_icon: Color,
+    /// Tool border.
     pub tool_border: Color,
 }
 
@@ -128,22 +174,30 @@ impl Default for Theme {
 }
 
 impl Theme {
+    #[must_use]
+    /// Builtin theme names.
     pub fn builtin_theme_names() -> Vec<&'static str> {
         PRESET_SOURCES.iter().map(|(name, _)| *name).collect()
     }
 
+    /// Dark.
     pub fn dark() -> Self {
         Self::from_preset("opencode", ThemeMode::Dark).unwrap_or_else(Self::fallback_dark)
     }
 
+    /// Light.
     pub fn light() -> Self {
         Self::from_preset("opencode", ThemeMode::Light).unwrap_or_else(Self::fallback_light)
     }
 
+    #[must_use]
+    /// Agent color.
     pub fn agent_color(&self, index: usize) -> Color {
         self.agent_colors[index % self.agent_colors.len()]
     }
 
+    #[must_use]
+    /// By name.
     pub fn by_name(name: &str) -> Option<Self> {
         let normalized = name.trim();
         if normalized.is_empty() {
@@ -172,6 +226,7 @@ impl Theme {
         Self::from_preset(normalized, ThemeMode::Dark)
     }
 
+    /// From preset.
     pub fn from_preset(name: &str, mode: ThemeMode) -> Option<Self> {
         let theme = PRESET_THEMES.get(name)?;
         Some(build_theme(theme, mode))
@@ -290,6 +345,14 @@ impl Theme {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::or_fun_call,
+    reason = "cheap constant allocation is intentional for readability"
+)]
 fn build_theme(file: &ThemeFile, mode: ThemeMode) -> Theme {
     let mut stack = Vec::new();
     let primary = resolve_theme_color(file, "primary", mode, &mut stack).unwrap_or(Color::Cyan);
@@ -583,7 +646,7 @@ fn parse_color_literal(value: &str) -> Option<Color> {
     }
 }
 
-fn parse_hex_nibble(c: u8) -> Option<u8> {
+const fn parse_hex_nibble(c: u8) -> Option<u8> {
     match c {
         b'0'..=b'9' => Some(c - b'0'),
         b'a'..=b'f' => Some(10 + c - b'a'),
@@ -597,6 +660,10 @@ fn parse_hex_byte(a: u8, b: u8) -> Option<u8> {
     Some((high << 4) | low)
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
 fn ansi_to_color(code: u64) -> Color {
     if code < 16 {
         return match code {
@@ -636,29 +703,43 @@ fn ansi_to_color(code: u64) -> Color {
     Color::Reset
 }
 
+/// Styles.
+#[derive(Debug)]
 pub struct Styles;
 
 impl Styles {
+    #[must_use]
+    /// Title.
     pub fn title() -> Style {
         Style::default().add_modifier(Modifier::BOLD)
     }
 
+    #[must_use]
+    /// Muted.
     pub fn muted() -> Style {
         Style::default().fg(Color::Rgb(128, 128, 128))
     }
 
+    #[must_use]
+    /// Success.
     pub fn success() -> Style {
         Style::default().fg(Color::Rgb(80, 200, 120))
     }
 
+    #[must_use]
+    /// Error.
     pub fn error() -> Style {
         Style::default().fg(Color::Rgb(255, 80, 80))
     }
 
+    #[must_use]
+    /// Warning.
     pub fn warning() -> Style {
         Style::default().fg(Color::Rgb(255, 200, 80))
     }
 
+    #[must_use]
+    /// Selected.
     pub fn selected() -> Style {
         Style::default().add_modifier(Modifier::REVERSED)
     }

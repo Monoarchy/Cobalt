@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 description = "LSP client for opencode"
 
+license.workspace = true
+publish = false
 [dependencies]
 tokio = { workspace = true, features = ["full", "process", "io-util"] }
 serde = { workspace = true, features = ["derive"] }
@@ -15,3 +17,6 @@ futures = { workspace = true }
 tokio-stream = { workspace = true }
 url = "2.5"
 lsp-types = "0.97"
+
+[lints]
+workspace = true

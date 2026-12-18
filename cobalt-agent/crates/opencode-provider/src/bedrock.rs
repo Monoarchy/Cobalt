@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,22 +10,29 @@ use crate::{
 const BEDROCK_RUNTIME_URL: &str = "https://bedrock-runtime.{region}.amazonaws.com";
 
 #[derive(Debug, Clone)]
+/// Bedrock config.
 pub struct BedrockConfig {
+    /// Egion.
     pub region: String,
+    /// Access key id.
     pub access_key_id: String,
+    /// Secret access key.
     pub secret_access_key: String,
+    /// Session token.
     pub session_token: Option<String>,
+    /// Endpoint url.
     pub endpoint_url: Option<String>,
 }
 
 #[derive(Debug)]
+/// Bedrock provider.
 pub struct BedrockProvider {
-    client: Client,
     config: BedrockConfig,
     models: Vec<ModelInfo>,
 }
 
 impl BedrockProvider {
+    /// New.
     pub fn new(
         region: impl Into<String>,
         access_key_id: impl Into<String>,
@@ -41,13 +47,15 @@ impl BedrockProvider {
         })
     }
 
+    #[must_use]
+    /// With config.
     pub fn with_config(config: BedrockConfig) -> Self {
         let models = vec![
             ModelInfo {
                 id: "anthropic.claude-sonnet-4-20250514-v1:0".to_string(),
                 name: "Claude Sonnet 4 (Bedrock)".to_string(),
                 provider: "amazon-bedrock".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 16000,
                 supports_vision: true,
                 supports_tools: true,
@@ -58,7 +66,7 @@ impl BedrockProvider {
                 id: "anthropic.claude-3-5-sonnet-20241022-v2:0".to_string(),
                 name: "Claude 3.5 Sonnet v2 (Bedrock)".to_string(),
                 provider: "amazon-bedrock".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -69,7 +77,7 @@ impl BedrockProvider {
                 id: "anthropic.claude-3-5-haiku-20241022-v1:0".to_string(),
                 name: "Claude 3.5 Haiku (Bedrock)".to_string(),
                 provider: "amazon-bedrock".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -80,7 +88,7 @@ impl BedrockProvider {
                 id: "anthropic.claude-3-opus-20240229-v1:0".to_string(),
                 name: "Claude 3 Opus (Bedrock)".to_string(),
                 provider: "amazon-bedrock".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 4096,
                 supports_vision: true,
                 supports_tools: true,
@@ -91,7 +99,7 @@ impl BedrockProvider {
                 id: "amazon.nova-pro-v1:0".to_string(),
                 name: "Amazon Nova Pro (Bedrock)".to_string(),
                 provider: "amazon-bedrock".to_string(),
-                context_window: 300000,
+                context_window: 300_000,
                 max_output_tokens: 4096,
                 supports_vision: true,
                 supports_tools: true,
@@ -102,7 +110,7 @@ impl BedrockProvider {
                 id: "amazon.nova-lite-v1:0".to_string(),
                 name: "Amazon Nova Lite (Bedrock)".to_string(),
                 provider: "amazon-bedrock".to_string(),
-                context_window: 300000,
+                context_window: 300_000,
                 max_output_tokens: 4096,
                 supports_vision: true,
                 supports_tools: true,
@@ -113,7 +121,7 @@ impl BedrockProvider {
                 id: "amazon.nova-micro-v1:0".to_string(),
                 name: "Amazon Nova Micro (Bedrock)".to_string(),
                 provider: "amazon-bedrock".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 4096,
                 supports_vision: false,
                 supports_tools: true,
@@ -124,7 +132,7 @@ impl BedrockProvider {
                 id: "meta.llama3-3-70b-instruct-v1:0".to_string(),
                 name: "Llama 3.3 70B (Bedrock)".to_string(),
                 provider: "amazon-bedrock".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 8192,
                 supports_vision: false,
                 supports_tools: true,
@@ -133,11 +141,7 @@ impl BedrockProvider {
             },
         ];
 
-        Self {
-            client: Client::new(),
-            config,
-            models,
-        }
+        Self { config, models }
     }
 
     fn get_endpoint(&self) -> String {
@@ -147,7 +151,7 @@ impl BedrockProvider {
         BEDROCK_RUNTIME_URL.replace("{region}", &self.config.region)
     }
 
-    fn convert_request(&self, request: ChatRequest) -> BedrockConverseRequest {
+    fn convert_request(request: ChatRequest) -> BedrockConverseRequest {
         let mut messages = Vec::new();
         let mut system = Vec::new();
 
@@ -202,13 +206,15 @@ impl BedrockProvider {
         }
     }
 
-    async fn sign_request(
+    fn sign_request(
         &self,
         method: &str,
         path: &str,
         body: &[u8],
     ) -> Result<reqwest::header::HeaderMap, ProviderError> {
-        let mut headers = reqwest::header::HeaderMap::new();
+        use reqwest::header::{HeaderMap, HeaderValue};
+
+        let mut headers = HeaderMap::new();
 
         let now = chrono::Utc::now();
         let amz_date = now.format("%Y%m%dT%H%M%SZ").to_string();
@@ -219,66 +225,69 @@ impl BedrockProvider {
 
         let body_hash = hex::encode(sha256(body));
 
-        headers.insert("Content-Type", "application/json".parse().unwrap());
-        headers.insert("X-Amz-Date", amz_date.parse().unwrap());
+        headers.insert("Content-Type", HeaderValue::from_static("application/json"));
+        headers.insert("X-Amz-Date", header_value(&amz_date)?);
         headers.insert(
             "Host",
-            format!("bedrock-runtime.{}.amazonaws.com", region)
-                .parse()
-                .unwrap(),
+            header_value(&format!("bedrock-runtime.{region}.amazonaws.com"))?,
         );
 
         if let Some(ref token) = self.config.session_token {
-            headers.insert("X-Amz-Security-Token", token.parse().unwrap());
+            headers.insert("X-Amz-Security-Token", header_value(token)?);
         }
 
-        let canonical_request =
-            format!(
-            "{}\n{}\n\nhost:bedrock-runtime.{}.amazonaws.com\nx-amz-date:{}\n\nhost;x-amz-date\n{}",
-            method, path, region,
-            headers.get("X-Amz-Date").unwrap().to_str().unwrap(),
-            body_hash
+        let canonical_request = format!(
+            "{method}\n{path}\n\nhost:bedrock-runtime.{region}.amazonaws.com\nx-amz-date:{amz_date}\n\nhost;x-amz-date\n{body_hash}"
         );
 
-        let credential_scope = format!("{}/{}/{}/aws4_request", date_stamp, region, service);
+        let credential_scope = format!("{date_stamp}/{region}/{service}/aws4_request");
 
         let string_to_sign = format!(
-            "AWS4-HMAC-SHA256\n{}\n{}\n{}",
-            headers.get("X-Amz-Date").unwrap().to_str().unwrap(),
-            credential_scope,
+            "AWS4-HMAC-SHA256\n{amz_date}\n{credential_scope}\n{}",
             hex::encode(sha256(canonical_request.as_bytes()))
         );
 
         let signing_key =
-            Self::get_signature_key(&self.config.secret_access_key, &date_stamp, region, service);
+            Self::get_signature_key(&self.config.secret_access_key, &date_stamp, region, service)?;
 
-        let signature = hex::encode(Self::hmac_sha256(&signing_key, string_to_sign.as_bytes()));
+        let signature = hex::encode(Self::hmac_sha256(&signing_key, string_to_sign.as_bytes())?);
 
         let authorization = format!(
             "AWS4-HMAC-SHA256 Credential={}/{}, SignedHeaders=host;x-amz-date, Signature={}",
             self.config.access_key_id, credential_scope, signature
         );
 
-        headers.insert("Authorization", authorization.parse().unwrap());
+        headers.insert("Authorization", header_value(&authorization)?);
 
         Ok(headers)
     }
 
-    fn get_signature_key(key: &str, date: &str, region: &str, service: &str) -> Vec<u8> {
-        let k_date = Self::hmac_sha256(format!("AWS4{}", key).as_bytes(), date.as_bytes());
-        let k_region = Self::hmac_sha256(&k_date, region.as_bytes());
-        let k_service = Self::hmac_sha256(&k_region, service.as_bytes());
+    fn get_signature_key(
+        key: &str,
+        date: &str,
+        region: &str,
+        service: &str,
+    ) -> Result<Vec<u8>, ProviderError> {
+        let k_date = Self::hmac_sha256(format!("AWS4{key}").as_bytes(), date.as_bytes())?;
+        let k_region = Self::hmac_sha256(&k_date, region.as_bytes())?;
+        let k_service = Self::hmac_sha256(&k_region, service.as_bytes())?;
         Self::hmac_sha256(&k_service, b"aws4_request")
     }
 
-    fn hmac_sha256(key: &[u8], data: &[u8]) -> Vec<u8> {
+    fn hmac_sha256(key: &[u8], data: &[u8]) -> Result<Vec<u8>, ProviderError> {
         use hmac::{Hmac, Mac};
         use sha2::Sha256;
 
-        let mut mac = Hmac::<Sha256>::new_from_slice(key).unwrap();
+        let mut mac = Hmac::<Sha256>::new_from_slice(key)
+            .map_err(|e| ProviderError::ApiError(format!("invalid HMAC key: {e}")))?;
         mac.update(data);
-        mac.finalize().into_bytes().to_vec()
+        Ok(mac.finalize().into_bytes().to_vec())
     }
+}
+
+fn header_value(value: &str) -> Result<reqwest::header::HeaderValue, ProviderError> {
+    reqwest::header::HeaderValue::from_str(value)
+        .map_err(|e| ProviderError::ApiError(format!("invalid HTTP header value: {e}")))
 }
 
 fn sha256(data: &[u8]) -> Vec<u8> {
@@ -290,11 +299,11 @@ fn sha256(data: &[u8]) -> Vec<u8> {
 
 #[async_trait]
 impl Provider for BedrockProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "amazon-bedrock"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Amazon Bedrock"
     }
 
@@ -313,19 +322,17 @@ impl Provider for BedrockProvider {
         let model_id = request.model.clone();
         let model_id_encoded = urlencoding::encode(&model_id);
 
-        let bedrock_request = self.convert_request(request);
+        let bedrock_request = Self::convert_request(request);
         let body = serde_json::to_vec(&bedrock_request)
             .map_err(|e| ProviderError::ApiError(e.to_string()))?;
 
-        let headers = self
-            .sign_request(
-                "POST",
-                &format!("/model/{}/converse", model_id_encoded),
-                &body,
-            )
-            .await?;
+        let headers = self.sign_request(
+            "POST",
+            &format!("/model/{model_id_encoded}/converse"),
+            &body,
+        )?;
 
-        let url = format!("{}/model/{}/converse", endpoint, model_id_encoded);
+        let url = format!("{endpoint}/model/{model_id_encoded}/converse");
 
         let response = client
             .post(&url)
@@ -338,7 +345,7 @@ impl Provider for BedrockProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let bedrock_response: BedrockConverseResponse = response
@@ -346,7 +353,7 @@ impl Provider for BedrockProvider {
             .await
             .map_err(|e| ProviderError::ApiError(e.to_string()))?;
 
-        Ok(convert_bedrock_response(bedrock_response))
+        Ok(convert_bedrock_response(&bedrock_response))
     }
 
     async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
@@ -356,19 +363,17 @@ impl Provider for BedrockProvider {
         let model_id = request.model.clone();
         let model_id_encoded = urlencoding::encode(&model_id);
 
-        let bedrock_request = self.convert_request(request);
+        let bedrock_request = Self::convert_request(request);
         let body = serde_json::to_vec(&bedrock_request)
             .map_err(|e| ProviderError::ApiError(e.to_string()))?;
 
-        let headers = self
-            .sign_request(
-                "POST",
-                &format!("/model/{}/converse-stream", model_id_encoded),
-                &body,
-            )
-            .await?;
+        let headers = self.sign_request(
+            "POST",
+            &format!("/model/{model_id_encoded}/converse-stream"),
+            &body,
+        )?;
 
-        let url = format!("{}/model/{}/converse-stream", endpoint, model_id_encoded);
+        let url = format!("{endpoint}/model/{model_id_encoded}/converse-stream");
 
         let response = client
             .post(&url)
@@ -382,7 +387,7 @@ impl Provider for BedrockProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let stream = response
@@ -390,7 +395,7 @@ impl Provider for BedrockProvider {
             .map(move |chunk_result| match chunk_result {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
-                    parse_bedrock_stream(&text)
+                    Ok(parse_bedrock_stream(&text))
                 }
                 Err(e) => Err(ProviderError::StreamError(e.to_string())),
             });
@@ -458,20 +463,23 @@ struct BedrockResponseMessage {
 }
 
 #[derive(Debug, Deserialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names mirror the Bedrock wire format"
+)]
 struct BedrockUsage {
     input_tokens: u64,
     output_tokens: u64,
     total_tokens: Option<u64>,
 }
 
-fn convert_bedrock_response(response: BedrockConverseResponse) -> ChatResponse {
+fn convert_bedrock_response(response: &BedrockConverseResponse) -> ChatResponse {
     let content = response
         .output
         .message
         .content
         .first()
-        .map(|c| c.text.clone())
-        .unwrap_or_default();
+        .map_or_default(|c| c.text.clone());
 
     ChatResponse {
         id: format!("bedrock_{}", uuid::Uuid::new_v4()),
@@ -494,25 +502,23 @@ fn convert_bedrock_response(response: BedrockConverseResponse) -> ChatResponse {
     }
 }
 
-fn parse_bedrock_stream(text: &str) -> Result<StreamEvent, ProviderError> {
+fn parse_bedrock_stream(text: &str) -> StreamEvent {
     if text.contains("\"contentBlockDelta\"") {
-        if let Some(start) = text.find("\"text\":") {
-            let rest = &text[start + 8..];
-            if let Some(end) = rest.find("\"") {
-                let text_content = &rest[..end];
-                if let Ok(decoded) =
-                    serde_json::from_str::<String>(&format!("\"{}\"", text_content))
-                {
-                    return Ok(StreamEvent::TextDelta(decoded));
-                }
-                return Ok(StreamEvent::TextDelta(text_content.to_string()));
+        let text_content = text
+            .find("\"text\":")
+            .and_then(|start| text.get(start + 8..))
+            .and_then(|rest| rest.find('"').and_then(|end| rest.get(..end)));
+        if let Some(text_content) = text_content {
+            if let Ok(decoded) = serde_json::from_str::<String>(&format!("\"{text_content}\"")) {
+                return StreamEvent::TextDelta(decoded);
             }
+            return StreamEvent::TextDelta(text_content.to_string());
         }
     }
 
     if text.contains("\"messageStop\"") {
-        return Ok(StreamEvent::Done);
+        return StreamEvent::Done;
     }
 
-    Ok(StreamEvent::TextDelta(String::new()))
+    StreamEvent::TextDelta(String::new())
 }

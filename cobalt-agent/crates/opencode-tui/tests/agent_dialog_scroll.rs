@@ -23,11 +23,15 @@ fn dialog_with(n: usize) -> AgentSelectDialog {
     dlg
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 fn selected_visible(dlg: &AgentSelectDialog, term: &mut Terminal<TestBackend>) -> bool {
     term.draw(|frame| dlg.render(frame, frame.size(), &opencode_tui::theme::Theme::default()))
         .unwrap();
     let buf = term.backend().buffer();
-    let want = dlg.selected_agent().map(|a| a.name.clone()).unwrap_or_default();
+    let want = dlg.selected_agent().map_or_default(|a| a.name.clone());
     (0..H).any(|y| {
         let row: String = (0..W).map(|x| buf.get(x, y).symbol()).collect();
         row.contains(&want)

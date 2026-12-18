@@ -1,0 +1,41 @@
+services:
+  # Online service ONLY for updating Cargo.lock, vendoring crates, and checking advisories.
+  fetch:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.rust-gate
+    image: rust-safety-gate:latest
+    working_dir: /workspace
+    user: "${UID:-1000}:${GID:-1000}"
+    volumes:
+      - .:/workspace:rw
+    environment:
+      HOME: /tmp
+      CARGO_HOME: /tmp/cargo-home
+    tmpfs:
+      - /tmp:mode=1777
+
+  # Offline verification container: read-only source, no network, no capabilities.
+  gate:
+    build:
+      context: .
+      dockerfile: docker/Dockerfile.rust-gate
+    image: rust-safety-gate:latest
+    working_dir: /workspace
+    user: "${UID:-1000}:${GID:-1000}"
+    network_mode: none
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    volumes:
+      - .:/workspace:ro
+      - ./target:/workspace/target:rw
+      - ./cobalt-server/target:/workspace/cobalt-server/target:rw
+      - ./cobalt-agent/target:/workspace/cobalt-agent/target:rw
+    tmpfs:
+      - /tmp:mode=1777
+    environment:
+      HOME: /tmp
+      CARGO_HOME: /tmp/cargo-home
+      CARGO_NET_OFFLINE: "true"

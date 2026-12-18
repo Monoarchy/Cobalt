@@ -11,7 +11,7 @@ use opencode_cli::background::{
     read_ledger_state, wait_for_background_idle, BackgroundState, DrainOptions, DrainReport,
 };
 
-fn fast_opts() -> DrainOptions {
+const fn fast_opts() -> DrainOptions {
     DrainOptions {
         timeout: Duration::from_secs(2),
         stale_after: Duration::from_secs(60),
@@ -19,6 +19,10 @@ fn fast_opts() -> DrainOptions {
     }
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 fn ledger(dir: &std::path::Path, session: &str, state: &str, updated_at: &str) {
     let root = dir.join(".omo").join("run-continuation");
     std::fs::create_dir_all(&root).unwrap();

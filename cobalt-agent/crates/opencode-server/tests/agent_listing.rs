@@ -27,6 +27,10 @@ fn app() -> App {
     routes::router().with_state(Arc::new(ServerState::new()))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 async fn get_json(app: &App, path: &str) -> (StatusCode, Value) {
     let request = Request::builder()
         .method("GET")
@@ -46,9 +50,13 @@ async fn get_json(app: &App, path: &str) -> (StatusCode, Value) {
     (status, parsed)
 }
 
+#[expect(
+    clippy::panic,
+    reason = "unreachable state guarded by prior validation"
+)]
 fn ids(body: &Value) -> Vec<String> {
     body.as_array()
-        .unwrap_or_else(|| panic!("/agent must answer an array, got {}", body))
+        .unwrap_or_else(|| panic!("/agent must answer an array, got {body}"))
         .iter()
         .filter_map(|entry| entry["id"].as_str().map(str::to_string))
         .collect()
@@ -64,13 +72,12 @@ fn ids(body: &Value) -> Vec<String> {
 async fn agent_route_includes_subagents() {
     let app = app();
     let (status, body) = get_json(&app, "/agent").await;
-    assert_eq!(status, StatusCode::OK, "GET /agent failed: {}", body);
+    assert_eq!(status, StatusCode::OK, "GET /agent failed: {body}");
 
     let ids = ids(&body);
     assert!(
         !ids.is_empty(),
-        "GET /agent must not answer an empty roster, got {}",
-        body
+        "GET /agent must not answer an empty roster, got {body}"
     );
 
     // Cross-check against the registry the route builds from, rather than
@@ -93,9 +100,7 @@ async fn agent_route_includes_subagents() {
     for subagent in &subagents {
         assert!(
             ids.iter().any(|id| id == subagent),
-            "GET /agent hid the subagent `{}`; roster was {:?}",
-            subagent,
-            ids
+            "GET /agent hid the subagent `{subagent}`; roster was {ids:?}"
         );
     }
 }
@@ -107,15 +112,13 @@ async fn agent_route_includes_subagents() {
 async fn agent_route_still_lists_primary_agents() {
     let app = app();
     let (status, body) = get_json(&app, "/agent").await;
-    assert_eq!(status, StatusCode::OK, "GET /agent failed: {}", body);
+    assert_eq!(status, StatusCode::OK, "GET /agent failed: {body}");
 
     let ids = ids(&body);
     for primary in ["build", "plan", "general"] {
         assert!(
             ids.iter().any(|id| id == primary),
-            "GET /agent lost the primary agent `{}`; roster was {:?}",
-            primary,
-            ids
+            "GET /agent lost the primary agent `{primary}`; roster was {ids:?}"
         );
     }
 }
@@ -127,24 +130,20 @@ async fn agent_route_still_lists_primary_agents() {
 async fn agent_entries_keep_their_shape() {
     let app = app();
     let (status, body) = get_json(&app, "/agent").await;
-    assert_eq!(status, StatusCode::OK, "GET /agent failed: {}", body);
+    assert_eq!(status, StatusCode::OK, "GET /agent failed: {body}");
 
     let entries = body
         .as_array()
-        .unwrap_or_else(|| panic!("/agent must answer an array, got {}", body));
+        .unwrap_or_else(|| panic!("/agent must answer an array, got {body}"));
 
     assert!(!entries.is_empty(), "roster must not be empty");
     for entry in entries {
         let id = entry["id"].as_str().unwrap_or_else(|| {
-            panic!("each agent needs a string id, got {}", entry);
+            panic!("each agent needs a string id, got {entry}");
         });
         let name = entry["name"].as_str().unwrap_or_else(|| {
-            panic!("each agent needs a string name, got {}", entry);
+            panic!("each agent needs a string name, got {entry}");
         });
-        assert_eq!(
-            id, name,
-            "name must still mirror id, got {}",
-            entry
-        );
+        assert_eq!(id, name, "name must still mirror id, got {entry}");
     }
 }

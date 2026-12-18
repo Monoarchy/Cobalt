@@ -1,9 +1,9 @@
 use ratatui::{backend::CrosstermBackend, Terminal};
 use std::io::{self, Stdout};
 
-pub type Tui = Terminal<CrosstermBackend<Stdout>>;
+pub(super) type Tui = Terminal<CrosstermBackend<Stdout>>;
 
-pub fn init() -> io::Result<Tui> {
+pub(super) fn init() -> io::Result<Tui> {
     crossterm::terminal::enable_raw_mode()?;
     crossterm::execute!(
         io::stdout(),
@@ -15,7 +15,7 @@ pub fn init() -> io::Result<Tui> {
     Terminal::new(backend)
 }
 
-pub fn restore() -> io::Result<()> {
+pub(super) fn restore() -> io::Result<()> {
     crossterm::execute!(
         io::stdout(),
         crossterm::terminal::LeaveAlternateScreen,

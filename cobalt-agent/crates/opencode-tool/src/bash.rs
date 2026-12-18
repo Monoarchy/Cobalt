@@ -1,5 +1,6 @@
 use async_trait::async_trait;
 use std::collections::HashSet;
+use std::fmt::Write as _;
 use std::process::Stdio;
 use tokio::io::{AsyncBufReadExt, BufReader};
 use tokio::time::{timeout, Duration};
@@ -13,16 +14,16 @@ const MAX_OUTPUT_BYTES: usize = 50 * 1024;
 
 #[cfg(unix)]
 async fn kill_process_tree(pid: u32) {
-    let _ = tokio::process::Command::new("pkill")
+    let _unused = tokio::process::Command::new("pkill")
         .arg("-TERM")
         .arg("-P")
         .arg(pid.to_string())
         .status()
         .await;
 
-    tokio::time::sleep(std::time::Duration::from_millis(100)).await;
+    tokio::time::sleep(Duration::from_millis(100)).await;
 
-    let _ = tokio::process::Command::new("pkill")
+    let _unused = tokio::process::Command::new("pkill")
         .arg("-KILL")
         .arg("-P")
         .arg(pid.to_string())
@@ -30,10 +31,14 @@ async fn kill_process_tree(pid: u32) {
         .await;
 }
 
+/// Bash tool.
+#[derive(Debug)]
 pub struct BashTool;
 
 impl BashTool {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self
     }
 }
@@ -46,11 +51,11 @@ impl Default for BashTool {
 
 #[async_trait]
 impl Tool for BashTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "bash"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Executes a bash command in the specified working directory."
     }
 
@@ -93,8 +98,7 @@ impl Tool for BashTool {
 
         let workdir: String = args["workdir"]
             .as_str()
-            .map(|s| s.to_string())
-            .unwrap_or_else(|| ctx.directory.clone());
+            .map_or_else(|| ctx.directory.clone(), ToString::to_string);
 
         let description: String = args["description"]
             .as_str()
@@ -154,12 +158,11 @@ impl Tool for BashTool {
             if ctx.is_external_path(path) {
                 let parent = std::path::Path::new(path)
                     .parent()
-                    .map(|p| p.to_string_lossy().to_string())
-                    .unwrap_or_else(|| path.clone());
+                    .map_or_else(|| path.clone(), |p| p.to_string_lossy().to_string());
 
                 ctx.ask_permission(
                     crate::PermissionRequest::new("external_directory")
-                        .with_pattern(format!("{}/*", parent))
+                        .with_pattern(format!("{parent}/*"))
                         .with_metadata("filepath", serde_json::json!(path))
                         .with_metadata("parentDir", serde_json::json!(parent)),
                 )
@@ -167,7 +170,12 @@ impl Tool for BashTool {
             }
         }
 
-        if !parsed.patterns.is_empty() {
+        if parsed.patterns.is_empty() {
+            // No pattern could be extracted from the command, so the gate above was
+            // skipped entirely and the shell ran unchecked. Judge it on its name alone.
+            ctx.ask_permission(crate::PermissionRequest::new("bash"))
+                .await?;
+        } else {
             let patterns: Vec<String> = parsed.patterns.into_iter().collect();
             let always: Vec<String> = parsed.always.into_iter().collect();
             let mut req = crate::PermissionRequest::new("bash")
@@ -177,10 +185,6 @@ impl Tool for BashTool {
                 req = req.with_always(a);
             }
             ctx.ask_permission(req).await?;
-        } else {
-            // No pattern could be extracted from the command, so the gate above was
-            // skipped entirely and the shell ran unchecked. Judge it on its name alone.
-            ctx.ask_permission(crate::PermissionRequest::new("bash")).await?;
         }
 
         let shell = if cfg!(target_os = "windows") {
@@ -205,12 +209,16 @@ impl Tool for BashTool {
 
         let mut child = cmd
             .spawn()
-            .map_err(|e| ToolError::ExecutionError(format!("Failed to spawn process: {}", e)))?;
+            .map_err(|e| ToolError::ExecutionError(format!("Failed to spawn process: {e}")))?;
 
         let child_pid = child.id();
 
-        let stdout = child.stdout.take().unwrap();
-        let stderr = child.stderr.take().unwrap();
+        let stdout = child.stdout.take().ok_or_else(|| {
+            ToolError::ExecutionError("Failed to capture child process stdout".to_string())
+        })?;
+        let stderr = child.stderr.take().ok_or_else(|| {
+            ToolError::ExecutionError("Failed to capture child process stderr".to_string())
+        })?;
 
         let mut stdout_reader = BufReader::new(stdout).lines();
         let mut stderr_reader = BufReader::new(stderr).lines();
@@ -223,14 +231,14 @@ impl Tool for BashTool {
         let result = timeout(Duration::from_millis(timeout_ms), async {
             loop {
                 tokio::select! {
-                    _ = abort_token.cancelled() => {
+                    () = abort_token.cancelled() => {
                         #[cfg(unix)]
                         {
                             if let Some(pid) = child_pid {
                                 kill_process_tree(pid).await;
                             }
                         }
-                        let _ = child.kill().await;
+                        let _unused = child.kill().await;
                         return Err(ToolError::Cancelled);
                     }
                     line = stdout_reader.next_line() => {
@@ -245,7 +253,7 @@ impl Tool for BashTool {
                             }
                             Ok(None) => break,
                             Err(e) => {
-                                output.push_str(&format!("Error reading stdout: {}\n", e));
+                                let _ = writeln!(output, "Error reading stdout: {e}");
                             }
                         }
                     }
@@ -261,7 +269,7 @@ impl Tool for BashTool {
                             }
                             Ok(None) => break,
                             Err(e) => {
-                                output.push_str(&format!("Error reading stderr: {}\n", e));
+                                let _ = writeln!(output, "Error reading stderr: {e}");
                             }
                         }
                     }
@@ -281,10 +289,9 @@ impl Tool for BashTool {
                         kill_process_tree(pid).await;
                     }
                 }
-                let _ = child.kill().await;
+                let _unused = child.kill().await;
                 return Err(ToolError::Timeout(format!(
-                    "Command timed out after {}ms",
-                    timeout_ms
+                    "Command timed out after {timeout_ms}ms"
                 )));
             }
         }
@@ -292,19 +299,16 @@ impl Tool for BashTool {
         let status = child
             .wait()
             .await
-            .map_err(|e| ToolError::ExecutionError(format!("Failed to wait for process: {}", e)))?;
+            .map_err(|e| ToolError::ExecutionError(format!("Failed to wait for process: {e}")))?;
 
         let exit_code = status.code().unwrap_or(-1);
 
         if !status.success() {
-            output.push_str(&format!("\nCommand exited with code: {}", exit_code));
+            let _ = write!(output, "\nCommand exited with code: {exit_code}");
         }
 
         if truncated {
-            output.push_str(&format!(
-                "\n\n(Output truncated at {} bytes)",
-                MAX_OUTPUT_BYTES
-            ));
+            let _ = write!(output, "\n\n(Output truncated at {MAX_OUTPUT_BYTES} bytes)");
         }
 
         Ok(ToolResult {
@@ -379,7 +383,7 @@ fn parse_bash_command(command: &str) -> ParsedCommand {
     result
 }
 
-fn collect_commands(node: tree_sitter::Node, source: &[u8], result: &mut ParsedCommand) {
+fn collect_commands(node: tree_sitter::Node<'_>, source: &[u8], result: &mut ParsedCommand) {
     if node.kind() == "command" {
         process_command_node(node, source, result);
         return;
@@ -392,16 +396,13 @@ fn collect_commands(node: tree_sitter::Node, source: &[u8], result: &mut ParsedC
     }
 }
 
-fn process_command_node(node: tree_sitter::Node, source: &[u8], result: &mut ParsedCommand) {
+fn process_command_node(node: tree_sitter::Node<'_>, source: &[u8], result: &mut ParsedCommand) {
     // Get full command text, including redirects if parent is redirected_statement
-    let command_text = if node.parent().map(|p| p.kind()) == Some("redirected_statement") {
-        node.parent()
-            .unwrap()
-            .utf8_text(source)
-            .unwrap_or_default()
-            .to_string()
-    } else {
-        node.utf8_text(source).unwrap_or_default().to_string()
+    let command_text = match node.parent() {
+        Some(parent) if parent.kind() == "redirected_statement" => {
+            parent.utf8_text(source).unwrap_or_default().to_string()
+        }
+        _ => node.utf8_text(source).unwrap_or_default().to_string(),
     };
 
     // Extract tokens: command_name + word/string/raw_string/concatenation children
@@ -431,11 +432,8 @@ fn process_command_node(node: tree_sitter::Node, source: &[u8], result: &mut Par
             let path = if std::path::Path::new(arg).is_absolute() {
                 arg.clone()
             } else if arg.starts_with('~') {
-                if let Ok(home) = std::env::var("HOME") {
-                    arg.replacen('~', &home, 1)
-                } else {
-                    arg.clone()
-                }
+                std::env::var("HOME")
+                    .map_or_else(|_| arg.clone(), |home| arg.replacen('~', &home, 1))
             } else {
                 // Relative path — can't resolve without cwd context here,
                 // but the caller checks is_external_path which handles this

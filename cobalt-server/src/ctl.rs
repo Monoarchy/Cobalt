@@ -7,7 +7,7 @@ use std::time::{Duration, Instant};
 use crate::config::{EngineCategory, EngineKind, KvCacheType, NgramStorageMode};
 
 #[derive(Args, Debug)]
-pub struct CtlArgs {
+pub(crate) struct CtlArgs {
     /// Base URL of the running Cobalt Server (overrides --category default port)
     #[arg(long)]
     pub url: Option<String>,
@@ -16,7 +16,7 @@ pub struct CtlArgs {
     #[arg(long, default_value = "llm")]
     pub category: String,
 
-    /// Optional Bearer API key (falls back to COBALT_API_KEY env var)
+    /// Optional Bearer API key (falls back to `COBALT_API_KEY` env var)
     #[arg(long)]
     pub api_key: Option<String>,
 
@@ -29,7 +29,7 @@ pub struct CtlArgs {
 }
 
 #[derive(Subcommand, Debug)]
-pub enum CtlCommand {
+pub(crate) enum CtlCommand {
     /// Show server status, all 3 concurrent engine slots, PIDs, and GPU/RAM metrics
     Status,
     /// Check /health for the target category slot
@@ -40,7 +40,7 @@ pub enum CtlCommand {
     Load {
         /// Model ID to load
         model_id: String,
-        /// Optional engine override (pxa | scream | llama | llama-vulkan | llama-rocm | ik_llama | mlx | whisper | higgs | xtts | audiocpp)
+        /// Optional engine override (pxa | scream | llama | llama-vulkan | llama-rocm | `ik_llama` | mlx | whisper | higgs | xtts | audiocpp)
         #[arg(long)]
         engine: Option<String>,
         /// Wait until the engine passes /health (up to 120s)
@@ -56,7 +56,7 @@ pub enum CtlCommand {
         #[arg(long)]
         target: Option<String>,
     },
-    /// Print the saved SavedModelConfig for a model ID
+    /// Print the saved `SavedModelConfig` for a model ID
     GetConfig {
         /// Model ID
         model_id: String,
@@ -90,7 +90,7 @@ pub enum CtlCommand {
         /// Global CPU thread count
         #[arg(long)]
         threads: Option<u32>,
-        /// Replace extra_args using whitespace-separated tokens (e.g. --set-args "-b 4096 -ub 4096 -fa on")
+        /// Replace `extra_args` using whitespace-separated tokens (e.g. --set-args "-b 4096 -ub 4096 -fa on")
         #[arg(long, allow_hyphen_values = true)]
         set_args: Option<String>,
         /// Append a single extra CLI arg (repeatable, e.g. --add-arg=-fa --add-arg=on)
@@ -99,13 +99,13 @@ pub enum CtlCommand {
         /// Remove a matching extra CLI arg (repeatable)
         #[arg(long = "remove-arg", allow_hyphen_values = true)]
         remove_args: Vec<String>,
-        /// Clear all extra_args
+        /// Clear all `extra_args`
         #[arg(long)]
         clear_args: bool,
-        /// Replace LoRA adapter paths (repeatable)
+        /// Replace `LoRA` adapter paths (repeatable)
         #[arg(long = "lora")]
         loras: Vec<PathBuf>,
-        /// Clear all LoRA adapters
+        /// Clear all `LoRA` adapters
         #[arg(long)]
         clear_loras: bool,
         /// Reload/start the model after saving flags
@@ -267,7 +267,7 @@ pub(crate) fn parse_kv(s: &str) -> Result<KvCacheType> {
         "fp16" | "f16" => Ok(KvCacheType::Fp16),
         "q8" | "q8_0" => Ok(KvCacheType::Q8),
         "q4" | "q4_0" => Ok(KvCacheType::Q4),
-        other => bail!("Invalid kv-cache '{}'. Expected: fp16 | q8 | q4", other),
+        other => bail!("Invalid kv-cache '{other}'. Expected: fp16 | q8 | q4"),
     }
 }
 
@@ -275,7 +275,7 @@ pub(crate) fn parse_ngram(s: &str) -> Result<NgramStorageMode> {
     match s.trim().to_ascii_lowercase().as_str() {
         "nvme" | "ssd" | "disk" => Ok(NgramStorageMode::Nvme),
         "ram" | "mem" | "memory" => Ok(NgramStorageMode::Ram),
-        other => bail!("Invalid ngram mode '{}'. Expected: nvme | ram", other),
+        other => bail!("Invalid ngram mode '{other}'. Expected: nvme | ram"),
     }
 }
 
@@ -283,14 +283,11 @@ fn print_json(val: &Value, compact: bool) {
     if compact {
         println!("{}", serde_json::to_string(val).unwrap_or_default());
     } else {
-        println!(
-            "{}",
-            serde_json::to_string_pretty(val).unwrap_or_default()
-        );
+        println!("{}", serde_json::to_string_pretty(val).unwrap_or_default());
     }
 }
 
-fn with_auth(req: reqwest::RequestBuilder, api_key: &Option<String>) -> reqwest::RequestBuilder {
+fn with_auth(req: reqwest::RequestBuilder, api_key: Option<&str>) -> reqwest::RequestBuilder {
     if let Some(k) = api_key {
         if !k.trim().is_empty() {
             return req.bearer_auth(k.trim());
@@ -299,10 +296,17 @@ fn with_auth(req: reqwest::RequestBuilder, api_key: &Option<String>) -> reqwest:
     req
 }
 
-#[allow(clippy::too_many_arguments)]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "benchmark runner accepts independent CLI tuning parameters"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive benchmark loop with warmup, timing, and summary aggregation"
+)]
 async fn run_bench(
     base: &str,
-    api_key: &Option<String>,
+    api_key: Option<&str>,
     model: Option<String>,
     prompt_tokens: usize,
     max_tokens: u32,
@@ -314,10 +318,10 @@ async fn run_bench(
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(timeout))
         .build()?;
-    let st: Value = with_auth(client.get(format!("{}/api/v1/cobalt/status", base)), api_key)
+    let st: Value = with_auth(client.get(format!("{base}/api/v1/cobalt/status")), api_key)
         .send()
         .await
-        .with_context(|| format!("Failed to reach Cobalt Server at {}", base))?
+        .with_context(|| format!("Failed to reach Cobalt Server at {base}"))?
         .json()
         .await?;
     let model_id = model.unwrap_or_else(|| {
@@ -334,12 +338,11 @@ async fn run_bench(
     let vram_used_mib: u64 = st
         .pointer("/metrics/gpus")
         .and_then(|g| g.as_array())
-        .map(|arr| {
+        .map_or(0, |arr| {
             arr.iter()
-                .filter_map(|x| x.get("vram_used_mib").and_then(|v| v.as_u64()))
+                .filter_map(|x| x.get("vram_used_mib").and_then(Value::as_u64))
                 .sum()
-        })
-        .unwrap_or(0);
+        });
 
     // Build neutral filler prompt (~1 token per word/piece)
     let chunk = "The quick brown fox jumps over the lazy dog while benchmarking local inference throughput. ";
@@ -351,7 +354,7 @@ async fn run_bench(
     prompt.push_str("Now summarize the text above in one short paragraph.");
 
     // 1 tiny warmup
-    let _ = with_auth(client.post(format!("{}/v1/chat/completions", base)), api_key)
+    let _unused = with_auth(client.post(format!("{base}/v1/chat/completions")), api_key)
         .json(&json!({
             "model": model_id,
             "messages": [{"role": "user", "content": "Hi"}],
@@ -366,11 +369,11 @@ async fn run_bench(
     let mut pp_vals = Vec::new();
     let mut tg_vals = Vec::new();
     for i in 0..runs.max(1) {
-        let _ = with_auth(client.post(format!("{}/v1/context/clear", base)), api_key)
+        let _unused = with_auth(client.post(format!("{base}/v1/context/clear")), api_key)
             .send()
             .await;
         let t0 = Instant::now();
-        let resp = with_auth(client.post(format!("{}/v1/chat/completions", base)), api_key)
+        let resp = with_auth(client.post(format!("{base}/v1/chat/completions")), api_key)
             .json(&json!({
                 "model": model_id,
                 "messages": [{"role": "user", "content": prompt}],
@@ -387,28 +390,62 @@ async fn run_bench(
             bail!(
                 "benchmark request failed (HTTP {}): {}",
                 http_status,
-                v.get("error").cloned().unwrap_or(v.clone())
+                v.get("error").cloned().unwrap_or(v)
             );
         }
-        let p_tok = v.pointer("/usage/prompt_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
-        let c_tok = v.pointer("/usage/completion_tokens").and_then(|x| x.as_u64()).unwrap_or(0);
+        let p_tok = v
+            .pointer("/usage/prompt_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        let c_tok = v
+            .pointer("/usage/completion_tokens")
+            .and_then(Value::as_u64)
+            .unwrap_or(0);
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "token counts fit well within f64 mantissa for tok/s metrics"
+        )]
+        let p_tok_f64 = p_tok as f64;
+        #[expect(
+            clippy::cast_precision_loss,
+            reason = "token counts fit well within f64 mantissa for tok/s metrics"
+        )]
+        let c_tok_f64 = c_tok as f64;
         let pp_tps = v
             .pointer("/timings/prompt_per_second")
-            .and_then(|x| x.as_f64())
+            .and_then(Value::as_f64)
             .or_else(|| {
-                let ms = v.pointer("/timings/prompt_ms").and_then(|x| x.as_f64())?;
-                if ms > 0.0 { Some((p_tok as f64) / (ms / 1000.0)) } else { None }
+                let ms = v.pointer("/timings/prompt_ms").and_then(Value::as_f64)?;
+                if ms > 0.0 {
+                    Some(p_tok_f64 / (ms / 1000.0))
+                } else {
+                    None
+                }
             });
         let tg_tps = v
             .pointer("/timings/predicted_per_second")
-            .and_then(|x| x.as_f64())
+            .and_then(Value::as_f64)
             .or_else(|| {
-                let ms = v.pointer("/timings/predicted_ms").and_then(|x| x.as_f64())?;
-                if ms > 0.0 { Some((c_tok as f64) / (ms / 1000.0)) } else { None }
+                let ms = v.pointer("/timings/predicted_ms").and_then(Value::as_f64)?;
+                if ms > 0.0 {
+                    Some(c_tok_f64 / (ms / 1000.0))
+                } else {
+                    None
+                }
             })
-            .or_else(|| if elapsed > 0.0 { Some((c_tok as f64) / elapsed) } else { None });
-        if let Some(x) = pp_tps { pp_vals.push(x); }
-        if let Some(x) = tg_tps { tg_vals.push(x); }
+            .or_else(|| {
+                if elapsed > 0.0 {
+                    Some(c_tok_f64 / elapsed)
+                } else {
+                    None
+                }
+            });
+        if let Some(x) = pp_tps {
+            pp_vals.push(x);
+        }
+        if let Some(x) = tg_tps {
+            tg_vals.push(x);
+        }
         run_results.push(json!({
             "run": i + 1,
             "prompt_tokens": p_tok,
@@ -420,7 +457,9 @@ async fn run_bench(
     }
 
     let median = |mut xs: Vec<f64>| -> Option<f64> {
-        if xs.is_empty() { return None; }
+        if xs.is_empty() {
+            return None;
+        }
         xs.sort_by(|a, b| a.partial_cmp(b).unwrap_or(std::cmp::Ordering::Equal));
         let m = xs[xs.len() / 2];
         Some((m * 100.0).round() / 100.0)
@@ -429,8 +468,7 @@ async fn run_bench(
     let extra_args = cfg
         .as_ref()
         .and_then(|c| c.models.get(&model_id))
-        .map(|m| m.extra_args.clone())
-        .unwrap_or_default();
+        .map_or_default(|m| m.extra_args.clone());
 
     Ok(json!({
         "model": model_id,
@@ -453,14 +491,17 @@ async fn run_bench(
 async fn post_modelconfig(
     client: &reqwest::Client,
     base: &str,
-    api_key: &Option<String>,
+    api_key: Option<&str>,
     payload: &Value,
 ) -> Result<Value> {
-    let resp = with_auth(client.post(format!("{}/api/v1/cobalt/modelconfig", base)), api_key)
-        .json(payload)
-        .send()
-        .await
-        .with_context(|| format!("Failed to reach Cobalt Server at {}", base))?;
+    let resp = with_auth(
+        client.post(format!("{base}/api/v1/cobalt/modelconfig")),
+        api_key,
+    )
+    .json(payload)
+    .send()
+    .await
+    .with_context(|| format!("Failed to reach Cobalt Server at {base}"))?;
     let status = resp.status();
     let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
     if !status.is_success() {
@@ -477,10 +518,15 @@ pub(crate) fn parse_variant(spec: &str) -> Result<Value> {
         if let Some(kv) = tok.strip_prefix('@') {
             let (k, v) = kv
                 .split_once('=')
-                .with_context(|| format!("Invalid variant setting '{}', expected @key=value", tok))?;
+                .with_context(|| format!("Invalid variant setting '{tok}', expected @key=value"))?;
             match k.to_ascii_lowercase().as_str() {
                 "ctx" => {
-                    out.insert("ctx_size".into(), json!(v.parse::<u32>().with_context(|| format!("bad @ctx '{}'", v))?));
+                    out.insert(
+                        "ctx_size".into(),
+                        json!(v
+                            .parse::<u32>()
+                            .with_context(|| format!("bad @ctx '{v}'"))?),
+                    );
                 }
                 "kv" | "kv-cache" => {
                     out.insert("kv_cache_type".into(), serde_json::to_value(parse_kv(v)?)?);
@@ -489,20 +535,34 @@ pub(crate) fn parse_variant(spec: &str) -> Result<Value> {
                     out.insert("n_gpu_layers".into(), json!(v));
                 }
                 "threads" => {
-                    out.insert("threads".into(), json!(v.parse::<u32>().with_context(|| format!("bad @threads '{}'", v))?));
+                    out.insert(
+                        "threads".into(),
+                        json!(v
+                            .parse::<u32>()
+                            .with_context(|| format!("bad @threads '{v}'"))?),
+                    );
                 }
                 "kv-offload" | "kv_offload" => {
-                    out.insert("kv_offload_ram".into(), json!(matches!(v.to_ascii_lowercase().as_str(), "1" | "true" | "on" | "yes")));
+                    out.insert(
+                        "kv_offload_ram".into(),
+                        json!(matches!(
+                            v.to_ascii_lowercase().as_str(),
+                            "1" | "true" | "on" | "yes"
+                        )),
+                    );
                 }
                 "ngram" => {
-                    out.insert("ngram_storage".into(), serde_json::to_value(parse_ngram(v)?)?);
+                    out.insert(
+                        "ngram_storage".into(),
+                        serde_json::to_value(parse_ngram(v)?)?,
+                    );
                 }
                 "engine" => {
                     let e = EngineKind::from_str_loose(v)
-                        .with_context(|| format!("Unknown engine '{}'", v))?;
+                        .with_context(|| format!("Unknown engine '{v}'"))?;
                     out.insert("engine".into(), serde_json::to_value(e)?);
                 }
-                other => bail!("Unknown variant setting '@{}'", other),
+                other => bail!("Unknown variant setting '@{other}'"),
             }
         } else {
             args.push(tok.to_string());
@@ -516,8 +576,7 @@ pub(crate) fn parse_variant(spec: &str) -> Result<Value> {
 fn chrono_like_now() -> String {
     let secs = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
-        .map(|d| d.as_secs() as i64)
-        .unwrap_or(0);
+        .map_or(0, |d| i64::try_from(d.as_secs()).unwrap_or(i64::MAX));
     let days = secs.div_euclid(86_400);
     let rem = secs.rem_euclid(86_400);
     // Howard Hinnant's civil_from_days
@@ -533,7 +592,12 @@ fn chrono_like_now() -> String {
     let y = if m <= 2 { y + 1 } else { y };
     format!(
         "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}Z",
-        y, m, d, rem / 3600, (rem % 3600) / 60, rem % 60
+        y,
+        m,
+        d,
+        rem / 3600,
+        (rem % 3600) / 60,
+        rem % 60
     )
 }
 
@@ -563,19 +627,27 @@ pub(crate) fn hardware_slug(hw: &crate::hwdb::HardwareProfile) -> String {
         return format!("cpu-{}", slugify(&cpu));
     }
     let first = hw.gpu_names[0].replace("NVIDIA", "");
-    let n = hw.gpu_names.iter().filter(|g| **g == hw.gpu_names[0]).count();
+    let n = hw
+        .gpu_names
+        .iter()
+        .filter(|g| **g == hw.gpu_names[0])
+        .count();
     if n == hw.gpu_names.len() {
         format!("{}x-{}", n, slugify(&first))
     } else {
-        let mut parts: Vec<String> = hw.gpu_names.iter().map(|g| slugify(&g.replace("NVIDIA", ""))).collect();
+        let mut parts: Vec<String> = hw
+            .gpu_names
+            .iter()
+            .map(|g| slugify(&g.replace("NVIDIA", "")))
+            .collect();
         parts.dedup();
         format!("mixed-{}", parts.join("+"))
     }
 }
 
 fn score(v: &Value, objective: &str) -> Option<f64> {
-    let pp = v.get("median_pp_tok_s").and_then(|x| x.as_f64());
-    let tg = v.get("median_tg_tok_s").and_then(|x| x.as_f64());
+    let pp = v.get("median_pp_tok_s").and_then(Value::as_f64);
+    let tg = v.get("median_tg_tok_s").and_then(Value::as_f64);
     match objective {
         "tg" => tg,
         "pp" => pp,
@@ -589,65 +661,72 @@ fn score(v: &Value, objective: &str) -> Option<f64> {
 fn emit_line(val: &Value, out: &mut Option<std::fs::File>) {
     use std::io::Write;
     let line = serde_json::to_string(val).unwrap_or_default();
-    println!("{}", line);
+    println!("{line}");
     if let Some(f) = out.as_mut() {
-        let _ = writeln!(f, "{}", line);
+        let _unused = writeln!(f, "{line}");
     }
 }
 
-pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
+#[expect(
+    clippy::too_many_lines,
+    reason = "central CLI subcommand dispatcher for cobalt ctl"
+)]
+pub(crate) async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
     if args.api_key.is_none() {
         args.api_key = std::env::var("COBALT_API_KEY")
             .ok()
             .filter(|v| !v.trim().is_empty());
     }
+    let api_key = args.api_key.as_deref();
     let cat = EngineCategory::from_str_loose(&args.category).unwrap_or(EngineCategory::Llm);
-    let base = match args.url {
-        Some(u) => u.trim_end_matches('/').to_string(),
-        None => {
+    let base = args.url.map_or_else(
+        || {
             let port = if cat == EngineCategory::Llm {
                 default_llm_port
             } else {
                 cat.default_port()
             };
-            format!("http://127.0.0.1:{}", port)
-        }
-    };
+            format!("http://127.0.0.1:{port}")
+        },
+        |u| u.trim_end_matches('/').to_string(),
+    );
 
     let client = reqwest::Client::builder()
         .connect_timeout(Duration::from_secs(5))
         .timeout(Duration::from_secs(300))
         .build()?;
 
-    let send_get = |url: &str| {
-        with_auth(client.get(url), &args.api_key).send()
-    };
+    let send_get = |url: &str| with_auth(client.get(url), api_key).send();
 
     match args.command {
         CtlCommand::Status => {
-            let v: Value = send_get(&format!("{}/api/v1/cobalt/status", base))
+            let v: Value = send_get(&format!("{base}/api/v1/cobalt/status"))
                 .await
-                .with_context(|| format!("Failed to reach Cobalt Server at {}", base))?
+                .with_context(|| format!("Failed to reach Cobalt Server at {base}"))?
                 .json()
                 .await?;
             print_json(&v, args.compact);
         }
         CtlCommand::Health => {
-            let resp = send_get(&format!("{}/health", base))
+            let resp = send_get(&format!("{base}/health"))
                 .await
-                .with_context(|| format!("Failed to reach Cobalt Server at {}", base))?;
+                .with_context(|| format!("Failed to reach Cobalt Server at {base}"))?;
             let status = resp.status().as_u16();
             let text = resp.text().await.unwrap_or_default();
-            let body: Value = serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
-            print_json(&json!({ "http_status": status, "health": body }), args.compact);
+            let body: Value =
+                serde_json::from_str(&text).unwrap_or_else(|_| json!({ "raw": text }));
+            print_json(
+                &json!({ "http_status": status, "health": body }),
+                args.compact,
+            );
             if status >= 400 {
-                std::process::exit(1);
+                anyhow::bail!("Health check failed with HTTP {status}");
             }
         }
         CtlCommand::Models => {
-            let v: Value = send_get(&format!("{}/api/v1/cobalt/models", base))
+            let v: Value = send_get(&format!("{base}/api/v1/cobalt/models"))
                 .await
-                .with_context(|| format!("Failed to reach Cobalt Server at {}", base))?
+                .with_context(|| format!("Failed to reach Cobalt Server at {base}"))?
                 .json()
                 .await?;
             print_json(&v, args.compact);
@@ -660,7 +739,7 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             let eng = match engine {
                 Some(ref s) => Some(
                     EngineKind::from_str_loose(s)
-                        .with_context(|| format!("Unknown engine '{}'", s))?,
+                        .with_context(|| format!("Unknown engine '{s}'"))?,
                 ),
                 None => None,
             };
@@ -669,53 +748,40 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                 "engine": eng,
                 "wait_healthy": wait,
             });
-            let resp = with_auth(
-                client.post(format!("{}/api/v1/cobalt/switch", base)),
-                &args.api_key,
-            )
-            .json(&payload)
-            .send()
-            .await?;
+            let resp = with_auth(client.post(format!("{base}/api/v1/cobalt/switch")), api_key)
+                .json(&payload)
+                .send()
+                .await?;
             let ok = resp.status().is_success();
             let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
             print_json(&v, args.compact);
             if !ok {
-                std::process::exit(1);
+                anyhow::bail!("Failed to switch model");
             }
         }
         CtlCommand::Stop { all, target } => {
-            let cat_val = if all {
-                Some("all".to_string())
-            } else {
-                target
-            };
+            let cat_val = if all { Some("all".to_string()) } else { target };
             let payload = json!({ "category": cat_val });
-            let v: Value = with_auth(
-                client.post(format!("{}/api/v1/cobalt/stop", base)),
-                &args.api_key,
-            )
-            .json(&payload)
-            .send()
-            .await?
-            .json()
-            .await?;
-            print_json(&v, args.compact);
-        }
-        CtlCommand::GetConfig { model_id } => {
-            let v: Value = send_get(&format!("{}/api/v1/cobalt/models", base))
+            let v: Value = with_auth(client.post(format!("{base}/api/v1/cobalt/stop")), api_key)
+                .json(&payload)
+                .send()
                 .await?
                 .json()
                 .await?;
-            let found = v
-                .get("models")
-                .and_then(|m| m.as_array())
-                .and_then(|arr| {
-                    arr.iter().find(|item| {
-                        item.get("id")
-                            .and_then(|s| s.as_str())
-                            .is_some_and(|s| s.eq_ignore_ascii_case(&model_id))
-                    })
-                });
+            print_json(&v, args.compact);
+        }
+        CtlCommand::GetConfig { model_id } => {
+            let v: Value = send_get(&format!("{base}/api/v1/cobalt/models"))
+                .await?
+                .json()
+                .await?;
+            let found = v.get("models").and_then(|m| m.as_array()).and_then(|arr| {
+                arr.iter().find(|item| {
+                    item.get("id")
+                        .and_then(|s| s.as_str())
+                        .is_some_and(|s| s.eq_ignore_ascii_case(&model_id))
+                })
+            });
             if let Some(m) = found {
                 print_json(m.get("config").unwrap_or(m), args.compact);
             } else {
@@ -724,7 +790,7 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                 if let Some(saved) = cfg.models.get(&model_id) {
                     print_json(&serde_json::to_value(saved)?, args.compact);
                 } else {
-                    bail!("Model '{}' not found", model_id);
+                    bail!("Model '{model_id}' not found");
                 }
             }
         }
@@ -751,7 +817,7 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             let eng = match engine {
                 Some(ref s) => Some(
                     EngineKind::from_str_loose(s)
-                        .with_context(|| format!("Unknown engine '{}'", s))?,
+                        .with_context(|| format!("Unknown engine '{s}'"))?,
                 ),
                 None => None,
             };
@@ -763,9 +829,8 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                 Some(ref s) => Some(parse_ngram(s)?),
                 None => None,
             };
-            let extra_args: Option<Vec<String>> = set_args.map(|s| {
-                s.split_whitespace().map(|t| t.to_string()).collect()
-            });
+            let extra_args: Option<Vec<String>> =
+                set_args.map(|s| s.split_whitespace().map(ToString::to_string).collect());
             let payload = json!({
                 "id": model_id,
                 "engine": eng,
@@ -787,8 +852,8 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                 "wait_healthy": wait,
             });
             let resp = with_auth(
-                client.post(format!("{}/api/v1/cobalt/modelconfig", base)),
-                &args.api_key,
+                client.post(format!("{base}/api/v1/cobalt/modelconfig")),
+                api_key,
             )
             .json(&payload)
             .send()
@@ -797,11 +862,11 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
             print_json(&v, args.compact);
             if !ok || v.get("reload_error").is_some_and(|e| !e.is_null()) {
-                std::process::exit(1);
+                anyhow::bail!("Model config update or reload failed");
             }
         }
         CtlCommand::Logs { lines, filter } => {
-            let mut v: Value = send_get(&format!("{}/api/v1/cobalt/logs?lines={}", base, lines))
+            let mut v: Value = send_get(&format!("{base}/api/v1/cobalt/logs?lines={lines}"))
                 .await?
                 .json()
                 .await?;
@@ -822,21 +887,18 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             print_json(&v, args.compact);
         }
         CtlCommand::Errors { limit } => {
-            let v: Value = send_get(&format!("{}/api/v1/cobalt/errors?limit={}", base, limit))
+            let v: Value = send_get(&format!("{base}/api/v1/cobalt/errors?limit={limit}"))
                 .await?
                 .json()
                 .await?;
             print_json(&v, args.compact);
         }
         CtlCommand::ClearContext => {
-            let v: Value = with_auth(
-                client.post(format!("{}/v1/context/clear", base)),
-                &args.api_key,
-            )
-            .send()
-            .await?
-            .json()
-            .await?;
+            let v: Value = with_auth(client.post(format!("{base}/v1/context/clear")), api_key)
+                .send()
+                .await?
+                .json()
+                .await?;
             print_json(&v, args.compact);
         }
         CtlCommand::Chat {
@@ -846,18 +908,17 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             effort,
             temperature,
         } => {
-            let model_id = match model {
-                Some(m) => m,
-                None => {
-                    let st: Value = send_get(&format!("{}/api/v1/cobalt/status", base))
-                        .await?
-                        .json()
-                        .await?;
-                    st.pointer("/backend/model_id")
-                        .and_then(|s| s.as_str())
-                        .unwrap_or("default")
-                        .to_string()
-                }
+            let model_id = if let Some(m) = model {
+                m
+            } else {
+                let st: Value = send_get(&format!("{base}/api/v1/cobalt/status"))
+                    .await?
+                    .json()
+                    .await?;
+                st.pointer("/backend/model_id")
+                    .and_then(|s| s.as_str())
+                    .unwrap_or("default")
+                    .to_string()
             };
             let mut payload = json!({
                 "model": model_id,
@@ -869,18 +930,15 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                 payload["reasoning_effort"] = Value::String(eff);
             }
             let t0 = Instant::now();
-            let resp = with_auth(
-                client.post(format!("{}/v1/chat/completions", base)),
-                &args.api_key,
-            )
-            .json(&payload)
-            .send()
-            .await?;
+            let resp = with_auth(client.post(format!("{base}/v1/chat/completions")), api_key)
+                .json(&payload)
+                .send()
+                .await?;
             let status = resp.status().as_u16();
             let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
             let out = json!({
                 "http_status": status,
-                "elapsed_ms": t0.elapsed().as_millis() as u64,
+                "elapsed_ms": u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX),
                 "message": v.pointer("/choices/0/message"),
                 "usage": v.get("usage"),
                 "timings": v.get("timings"),
@@ -888,7 +946,7 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             });
             print_json(&out, args.compact);
             if status >= 400 {
-                std::process::exit(1);
+                anyhow::bail!("Chat request failed with HTTP {status}");
             }
         }
         CtlCommand::Bench {
@@ -899,21 +957,41 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             effort,
             timeout,
         } => {
-            let v = run_bench(&base, &args.api_key, model, prompt_tokens, max_tokens, runs, &effort, timeout).await?;
+            let v = run_bench(
+                &base,
+                api_key,
+                model,
+                prompt_tokens,
+                max_tokens,
+                runs,
+                &effort,
+                timeout,
+            )
+            .await?;
             print_json(&v, args.compact);
         }
-        CtlCommand::Watch { interval_ms, logs, duration } => {
+        CtlCommand::Watch {
+            interval_ms,
+            logs,
+            duration,
+        } => {
             let started = Instant::now();
-            let mut seen_errors: std::collections::HashSet<String> = std::collections::HashSet::new();
+            let mut seen_errors: std::collections::HashSet<String> =
+                std::collections::HashSet::new();
             let mut prev_logs: Vec<String> = Vec::new();
             let mut first = true;
             let mut none: Option<std::fs::File> = None;
-            emit_line(&json!({"type": "watch_started", "url": base, "logs": logs}), &mut none);
+            emit_line(
+                &json!({"type": "watch_started", "url": base, "logs": logs}),
+                &mut none,
+            );
             loop {
                 if let Some(d) = duration {
-                    if started.elapsed().as_secs() >= d { break; }
+                    if started.elapsed().as_secs() >= d {
+                        break;
+                    }
                 }
-                match send_get(&format!("{}/api/v1/cobalt/errors?limit=200", base)).await {
+                match send_get(&format!("{base}/api/v1/cobalt/errors?limit=200")).await {
                     Ok(resp) => {
                         let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
                         if let Some(arr) = v.get("errors").and_then(|e| e.as_array()) {
@@ -925,16 +1003,24 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                             }
                         }
                     }
-                    Err(e) => emit_line(&json!({"type": "unreachable", "error": e.to_string()}), &mut none),
+                    Err(e) => emit_line(
+                        &json!({"type": "unreachable", "error": e.to_string()}),
+                        &mut none,
+                    ),
                 }
                 if logs {
-                    if let Ok(resp) = send_get(&format!("{}/api/v1/cobalt/logs?lines=500", base)).await {
+                    if let Ok(resp) =
+                        send_get(&format!("{base}/api/v1/cobalt/logs?lines=500")).await
+                    {
                         let v: Value = resp.json().await.unwrap_or_else(|_| json!({}));
                         let cur: Vec<String> = v
                             .get("logs")
                             .and_then(|l| l.as_array())
-                            .map(|a| a.iter().filter_map(|s| s.as_str().map(String::from)).collect())
-                            .unwrap_or_default();
+                            .map_or_default(|a| {
+                                a.iter()
+                                    .filter_map(|s| s.as_str().map(String::from))
+                                    .collect()
+                            });
                         // Find the overlap between the tail of prev and the head of cur.
                         let mut overlap = 0;
                         for ov in (0..=prev_logs.len().min(cur.len())).rev() {
@@ -953,7 +1039,7 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                 }
                 first = false;
                 tokio::select! {
-                    _ = tokio::time::sleep(Duration::from_millis(interval_ms.max(100))) => {},
+                    () = tokio::time::sleep(Duration::from_millis(interval_ms.max(100))) => {},
                     _ = tokio::signal::ctrl_c() => break,
                 }
             }
@@ -998,8 +1084,8 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             };
 
             // Snapshot the original flags (POST with only the id is a no-op read of the saved config).
-            let snap = post_modelconfig(&client, &base, &args.api_key, &json!({ "id": model })).await?;
-            let orig = snap.get("model").cloned().unwrap_or(json!({}));
+            let snap = post_modelconfig(&client, &base, api_key, &json!({ "id": model })).await?;
+            let orig = snap.get("model").cloned().unwrap_or_else(|| json!({}));
             let orig_threads = snap.get("threads").cloned().unwrap_or(Value::Null);
             let restore_payload = json!({
                 "id": model,
@@ -1015,8 +1101,12 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             let baseline_spec = orig
                 .get("extra_args")
                 .and_then(|a| a.as_array())
-                .map(|a| a.iter().filter_map(|s| s.as_str()).collect::<Vec<_>>().join(" "))
-                .unwrap_or_default();
+                .map_or_default(|a| {
+                    a.iter()
+                        .filter_map(|s| s.as_str())
+                        .collect::<Vec<_>>()
+                        .join(" ")
+                });
 
             let mut plan: Vec<(String, Value)> = Vec::new();
             if !no_baseline {
@@ -1028,14 +1118,17 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                 plan.push((format!("v{}: {}", i + 1, spec), p));
             }
 
-            emit_line(&json!({
-                "type": "sweep_started",
-                "model": model,
-                "objective": objective,
-                "variants": plan.len(),
-                "baseline_args": baseline_spec,
-                "original": restore_payload,
-            }), &mut out_file);
+            emit_line(
+                &json!({
+                    "type": "sweep_started",
+                    "model": model,
+                    "objective": objective,
+                    "variants": plan.len(),
+                    "baseline_args": baseline_spec,
+                    "original": restore_payload,
+                }),
+                &mut out_file,
+            );
 
             let mut best: Option<(f64, String, Value, Value)> = None;
             for (label, payload) in &plan {
@@ -1043,48 +1136,80 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                 p["reload"] = json!(true);
                 p["wait_healthy"] = json!(true);
                 let t0 = Instant::now();
-                let applied = post_modelconfig(&client, &base, &args.api_key, &p).await;
+                let applied = post_modelconfig(&client, &base, api_key, &p).await;
                 let load_s = (t0.elapsed().as_secs_f64() * 100.0).round() / 100.0;
                 let reload_err = match &applied {
-                    Ok(v) => v.get("reload_error").and_then(|e| e.as_str()).map(String::from),
+                    Ok(v) => v
+                        .get("reload_error")
+                        .and_then(|e| e.as_str())
+                        .map(String::from),
                     Err(e) => Some(e.to_string()),
                 };
                 if let Some(err) = reload_err {
-                    let recent_errors: Value = match send_get(&format!("{}/api/v1/cobalt/errors?limit=5", base)).await {
-                        Ok(r) => r.json::<Value>().await.ok().and_then(|v| v.get("errors").cloned()).unwrap_or(Value::Null),
-                        Err(_) => Value::Null,
-                    };
-                    let log_tail: Value = match send_get(&format!("{}/api/v1/cobalt/logs?lines=25", base)).await {
-                        Ok(r) => r.json::<Value>().await.ok().and_then(|v| v.get("logs").cloned()).unwrap_or(Value::Null),
-                        Err(_) => Value::Null,
-                    };
-                    emit_line(&json!({
-                        "type": "variant_result",
-                        "variant": label,
-                        "status": "load_failed",
-                        "load_s": load_s,
-                        "error": err,
-                        "recent_errors": recent_errors,
-                        "log_tail": log_tail,
-                        "applied": payload,
-                    }), &mut out_file);
-                    continue;
-                }
-                match run_bench(&base, &args.api_key, Some(model.clone()), prompt_tokens, max_tokens, runs, &effort, timeout).await {
-                    Ok(b) => {
-                        let s = score(&b, &objective);
-                        emit_line(&json!({
+                    let recent_errors: Value =
+                        match send_get(&format!("{base}/api/v1/cobalt/errors?limit=5")).await {
+                            Ok(r) => r
+                                .json::<Value>()
+                                .await
+                                .ok()
+                                .and_then(|v| v.get("errors").cloned())
+                                .unwrap_or(Value::Null),
+                            Err(_) => Value::Null,
+                        };
+                    let log_tail: Value =
+                        match send_get(&format!("{base}/api/v1/cobalt/logs?lines=25")).await {
+                            Ok(r) => r
+                                .json::<Value>()
+                                .await
+                                .ok()
+                                .and_then(|v| v.get("logs").cloned())
+                                .unwrap_or(Value::Null),
+                            Err(_) => Value::Null,
+                        };
+                    emit_line(
+                        &json!({
                             "type": "variant_result",
                             "variant": label,
-                            "status": "ok",
+                            "status": "load_failed",
                             "load_s": load_s,
-                            "score": s.map(|x| (x * 100.0).round() / 100.0),
-                            "median_pp_tok_s": b.get("median_pp_tok_s"),
-                            "median_tg_tok_s": b.get("median_tg_tok_s"),
-                            "vram_used_mib": b.get("vram_used_mib"),
+                            "error": err,
+                            "recent_errors": recent_errors,
+                            "log_tail": log_tail,
                             "applied": payload,
-                            "bench": b,
-                        }), &mut out_file);
+                        }),
+                        &mut out_file,
+                    );
+                    continue;
+                }
+                match run_bench(
+                    &base,
+                    api_key,
+                    Some(model.clone()),
+                    prompt_tokens,
+                    max_tokens,
+                    runs,
+                    &effort,
+                    timeout,
+                )
+                .await
+                {
+                    Ok(b) => {
+                        let s = score(&b, &objective);
+                        emit_line(
+                            &json!({
+                                "type": "variant_result",
+                                "variant": label,
+                                "status": "ok",
+                                "load_s": load_s,
+                                "score": s.map(|x| (x * 100.0).round() / 100.0),
+                                "median_pp_tok_s": b.get("median_pp_tok_s"),
+                                "median_tg_tok_s": b.get("median_tg_tok_s"),
+                                "vram_used_mib": b.get("vram_used_mib"),
+                                "applied": payload,
+                                "bench": b,
+                            }),
+                            &mut out_file,
+                        );
                         if let Some(sc) = s {
                             if best.as_ref().is_none_or(|(bs, ..)| sc > *bs) {
                                 best = Some((sc, label.clone(), payload.clone(), b));
@@ -1092,14 +1217,17 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                         }
                     }
                     Err(e) => {
-                        emit_line(&json!({
-                            "type": "variant_result",
-                            "variant": label,
-                            "status": "bench_failed",
-                            "load_s": load_s,
-                            "error": e.to_string(),
-                            "applied": payload,
-                        }), &mut out_file);
+                        emit_line(
+                            &json!({
+                                "type": "variant_result",
+                                "variant": label,
+                                "status": "bench_failed",
+                                "load_s": load_s,
+                                "error": e.to_string(),
+                                "applied": payload,
+                            }),
+                            &mut out_file,
+                        );
                     }
                 }
             }
@@ -1112,20 +1240,23 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             let mut fp = final_payload.clone();
             fp["reload"] = json!(true);
             fp["wait_healthy"] = json!(true);
-            let final_res = post_modelconfig(&client, &base, &args.api_key, &fp).await;
-            emit_line(&json!({
-                "type": "sweep_finished",
-                "objective": objective,
-                "best_variant": best.as_ref().map(|b| b.1.clone()),
-                "best_score": best.as_ref().map(|b| (b.0 * 100.0).round() / 100.0),
-                "best_applied": best.as_ref().map(|b| b.2.clone()),
-                "best_bench": best.as_ref().map(|b| b.3.clone()),
-                "left_applied": if apply_best && best.is_some() { "best" } else { "original" },
-                "final_reload_error": match final_res {
-                    Ok(v) => v.get("reload_error").cloned().unwrap_or(Value::Null),
-                    Err(e) => json!(e.to_string()),
-                },
-            }), &mut out_file);
+            let final_res = post_modelconfig(&client, &base, api_key, &fp).await;
+            emit_line(
+                &json!({
+                    "type": "sweep_finished",
+                    "objective": objective,
+                    "best_variant": best.as_ref().map(|b| b.1.clone()),
+                    "best_score": best.as_ref().map(|b| (b.0 * 100.0).round() / 100.0),
+                    "best_applied": best.as_ref().map(|b| b.2.clone()),
+                    "best_bench": best.as_ref().map(|b| b.3.clone()),
+                    "left_applied": if apply_best && best.is_some() { "best" } else { "original" },
+                    "final_reload_error": match final_res {
+                        Ok(v) => v.get("reload_error").cloned().unwrap_or(Value::Null),
+                        Err(e) => json!(e.to_string()),
+                    },
+                }),
+                &mut out_file,
+            );
         }
         CtlCommand::Hw => {
             let hw = crate::hwdb::load_or_scan_hardware();
@@ -1145,9 +1276,9 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             max_tokens,
             runs,
         } => {
-            let st: Value = send_get(&format!("{}/api/v1/cobalt/status", base))
+            let st: Value = send_get(&format!("{base}/api/v1/cobalt/status"))
                 .await
-                .with_context(|| format!("Failed to reach Cobalt Server at {}", base))?
+                .with_context(|| format!("Failed to reach Cobalt Server at {base}"))?
                 .json()
                 .await?;
             let model_id = match model {
@@ -1160,35 +1291,55 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
             };
             let bench = match bench_file {
                 Some(p) => serde_json::from_str::<Value>(
-                    &std::fs::read_to_string(&p).with_context(|| format!("Failed to read {}", p.display()))?,
+                    &std::fs::read_to_string(&p)
+                        .with_context(|| format!("Failed to read {}", p.display()))?,
                 )?,
-                None => run_bench(&base, &args.api_key, Some(model_id.clone()), prompt_tokens, max_tokens, runs, "off", 300).await?,
+                None => {
+                    run_bench(
+                        &base,
+                        api_key,
+                        Some(model_id.clone()),
+                        prompt_tokens,
+                        max_tokens,
+                        runs,
+                        "off",
+                        300,
+                    )
+                    .await?
+                }
             };
-            let snap = post_modelconfig(&client, &base, &args.api_key, &json!({ "id": model_id })).await?;
-            let m = snap.get("model").cloned().unwrap_or(json!({}));
+            let snap =
+                post_modelconfig(&client, &base, api_key, &json!({ "id": model_id })).await?;
+            let m = snap.get("model").cloned().unwrap_or_else(|| json!({}));
             let hw = crate::hwdb::load_or_scan_hardware();
             let engine = m
                 .get("engine")
                 .and_then(|e| e.as_str())
                 .map(String::from)
-                .or_else(|| st.pointer("/backend/engine").and_then(|e| e.as_str()).map(String::from))
+                .or_else(|| {
+                    st.pointer("/backend/engine")
+                        .and_then(|e| e.as_str())
+                        .map(String::from)
+                })
                 .unwrap_or_else(|| "unknown".into());
             let model_file = m.get("model_file").and_then(|f| f.as_str()).unwrap_or("");
             let file_name = std::path::Path::new(model_file)
                 .file_name()
-                .map(|s| s.to_string_lossy().to_string())
-                .unwrap_or_default();
+                .map_or_default(|s| s.to_string_lossy().to_string());
             let size_bytes = std::fs::metadata(model_file).map(|md| md.len()).ok();
             let loras: Vec<String> = m
                 .get("lora_adapters")
                 .and_then(|a| a.as_array())
-                .map(|a| {
+                .map_or_default(|a| {
                     a.iter()
                         .filter_map(|p| p.as_str())
-                        .filter_map(|p| std::path::Path::new(p).file_name().map(|s| s.to_string_lossy().to_string()))
+                        .filter_map(|p| {
+                            std::path::Path::new(p)
+                                .file_name()
+                                .map(|s| s.to_string_lossy().to_string())
+                        })
                         .collect()
-                })
-                .unwrap_or_default();
+                });
             let hw_slug = hardware_slug(&hw);
             let profile = json!({
                 "schema": "cobalt-tuning-profile/v1",
@@ -1233,23 +1384,39 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                 std::fs::create_dir_all(&dir)?;
                 let path = dir.join(format!("{}.json", slugify(&model_id)));
                 std::fs::write(&path, serde_json::to_string_pretty(&profile)? + "\n")?;
-                print_json(&json!({ "written": path.display().to_string(), "profile": profile }), args.compact);
+                print_json(
+                    &json!({ "written": path.display().to_string(), "profile": profile }),
+                    args.compact,
+                );
             }
         }
-        CtlCommand::ApplyProfile { file, model, reload, wait } => {
+        CtlCommand::ApplyProfile {
+            file,
+            model,
+            reload,
+            wait,
+        } => {
             let prof: Value = serde_json::from_str(
-                &std::fs::read_to_string(&file).with_context(|| format!("Failed to read {}", file.display()))?,
+                &std::fs::read_to_string(&file)
+                    .with_context(|| format!("Failed to read {}", file.display()))?,
             )?;
             if prof.get("schema").and_then(|s| s.as_str()) != Some("cobalt-tuning-profile/v1") {
                 bail!("{} is not a cobalt-tuning-profile/v1 file", file.display());
             }
             let model_id = model
-                .or_else(|| prof.pointer("/model/id").and_then(|s| s.as_str()).map(String::from))
+                .or_else(|| {
+                    prof.pointer("/model/id")
+                        .and_then(|s| s.as_str())
+                        .map(String::from)
+                })
                 .context("Profile has no model.id; pass --model <id>")?;
-            let flags = prof.get("flags").cloned().unwrap_or(json!({}));
+            let flags = prof.get("flags").cloned().unwrap_or_else(|| json!({}));
             let hw = crate::hwdb::load_or_scan_hardware();
             let local_slug = hardware_slug(&hw);
-            let prof_slug = prof.get("hardware_slug").and_then(|s| s.as_str()).unwrap_or("");
+            let prof_slug = prof
+                .get("hardware_slug")
+                .and_then(|s| s.as_str())
+                .unwrap_or("");
             let payload = json!({
                 "id": model_id,
                 "engine": prof.get("engine").filter(|e| e.as_str() != Some("unknown")),
@@ -1263,17 +1430,20 @@ pub async fn run_ctl(mut args: CtlArgs, default_llm_port: u16) -> Result<()> {
                 "reload": reload || wait,
                 "wait_healthy": wait,
             });
-            let v = post_modelconfig(&client, &base, &args.api_key, &payload).await?;
-            print_json(&json!({
-                "applied_to": model_id,
-                "profile": file.display().to_string(),
-                "hardware_match": local_slug == prof_slug,
-                "local_hardware_slug": local_slug,
-                "profile_hardware_slug": prof_slug,
-                "result": v,
-            }), args.compact);
+            let v = post_modelconfig(&client, &base, api_key, &payload).await?;
+            print_json(
+                &json!({
+                    "applied_to": model_id,
+                    "profile": file.display().to_string(),
+                    "hardware_match": local_slug == prof_slug,
+                    "local_hardware_slug": local_slug,
+                    "profile_hardware_slug": prof_slug,
+                    "result": v,
+                }),
+                args.compact,
+            );
             if v.get("reload_error").is_some_and(|e| !e.is_null()) {
-                std::process::exit(1);
+                anyhow::bail!("Profile applied with reload error");
             }
         }
     }
@@ -1286,7 +1456,9 @@ mod tests {
 
     #[test]
     fn parse_variant_mixes_args_and_settings() {
-        let v = parse_variant("-fa on -b 2048 @kv=q8 @ctx=16384 @ngl=999 @threads=14 @kv-offload=true").unwrap();
+        let v =
+            parse_variant("-fa on -b 2048 @kv=q8 @ctx=16384 @ngl=999 @threads=14 @kv-offload=true")
+                .unwrap();
         assert_eq!(v["extra_args"], json!(["-fa", "on", "-b", "2048"]));
         assert_eq!(v["kv_cache_type"], json!("q8"));
         assert_eq!(v["ctx_size"], json!(16384));

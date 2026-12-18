@@ -6,21 +6,33 @@ use tokio::sync::RwLock;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
+/// Auth info.
 pub enum AuthInfo {
     #[serde(rename = "api")]
-    Api { key: String },
+    /// Api variant.
+    Api {
+        /// Provider API key.
+        key: String,
+    },
     #[serde(rename = "oauth")]
+    /// O auth variant.
     OAuth {
+        /// Access.
         access: String,
         #[serde(default)]
+        /// Efresh.
         refresh: String,
+        /// Expires.
         expires: Option<i64>,
         #[serde(alias = "accountId")]
+        /// Account id.
         account_id: Option<String>,
         #[serde(alias = "enterpriseUrl")]
+        /// Enterprise url.
         enterprise_url: Option<String>,
     },
     #[serde(rename = "wellknown")]
+    /// Well known variant.
     WellKnown {
         /// Environment variable name to set with the token
         key: String,
@@ -30,36 +42,61 @@ pub enum AuthInfo {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Auth method.
 pub struct AuthMethod {
+    /// Auth type.
     pub auth_type: AuthType,
+    /// Label.
     pub label: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Auth type.
 pub enum AuthType {
+    /// O auth variant.
     OAuth,
+    /// Api variant.
     Api,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Authorization.
 pub struct Authorization {
+    /// Url.
     pub url: String,
+    /// Method.
     pub method: AuthMethodType,
+    /// Instructions.
     pub instructions: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Auth method type.
 pub enum AuthMethodType {
+    /// Auto variant.
     Auto,
+    /// Code variant.
     Code,
 }
 
+/// Auth manager.
 pub struct AuthManager {
     credentials: Arc<RwLock<HashMap<String, AuthInfo>>>,
     filepath: Option<PathBuf>,
 }
 
+impl std::fmt::Debug for AuthManager {
+    /// Formats the manager without revealing stored secrets.
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("AuthManager")
+            .field("filepath", &self.filepath)
+            .finish_non_exhaustive()
+    }
+}
+
 impl AuthManager {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             credentials: Arc::new(RwLock::new(HashMap::new())),
@@ -67,6 +104,8 @@ impl AuthManager {
         }
     }
 
+    #[must_use]
+    /// With filepath.
     pub fn with_filepath(filepath: PathBuf) -> Self {
         Self {
             credentials: Arc::new(RwLock::new(HashMap::new())),
@@ -74,6 +113,7 @@ impl AuthManager {
         }
     }
 
+    /// Load from file.
     pub async fn load_from_file(data_dir: &Path) -> Self {
         let filepath = data_dir.join("auth.json");
         let manager = Self::with_filepath(filepath.clone());
@@ -86,11 +126,13 @@ impl AuthManager {
         manager
     }
 
+    /// Get.
     pub async fn get(&self, provider_id: &str) -> Option<AuthInfo> {
         let creds = self.credentials.read().await;
         creds.get(provider_id).cloned()
     }
 
+    /// Set.
     pub async fn set(&self, provider_id: &str, auth: AuthInfo) {
         {
             let mut creds = self.credentials.write().await;
@@ -101,6 +143,7 @@ impl AuthManager {
         }
     }
 
+    /// Emove.
     pub async fn remove(&self, provider_id: &str) {
         {
             let mut creds = self.credentials.write().await;
@@ -111,11 +154,13 @@ impl AuthManager {
         }
     }
 
+    /// Has auth.
     pub async fn has_auth(&self, provider_id: &str) -> bool {
         let creds = self.credentials.read().await;
         creds.contains_key(provider_id)
     }
 
+    /// Get api key.
     pub async fn get_api_key(&self, provider_id: &str) -> Option<String> {
         let creds = self.credentials.read().await;
         match creds.get(provider_id) {
@@ -124,6 +169,7 @@ impl AuthManager {
         }
     }
 
+    /// Get oauth token.
     pub async fn get_oauth_token(&self, provider_id: &str) -> Option<String> {
         let creds = self.credentials.read().await;
         match creds.get(provider_id) {
@@ -132,6 +178,7 @@ impl AuthManager {
         }
     }
 
+    /// List.
     pub async fn list(&self) -> HashMap<String, AuthInfo> {
         let creds = self.credentials.read().await;
         creds.clone()
@@ -146,8 +193,10 @@ impl AuthManager {
             tokio::fs::create_dir_all(parent).await?;
         }
 
-        let creds = self.credentials.read().await;
-        let json = serde_json::to_vec_pretty(&*creds)?;
+        let json = {
+            let creds = self.credentials.read().await;
+            serde_json::to_vec_pretty(&*creds)?
+        };
         tokio::fs::write(path, json).await?;
 
         #[cfg(unix)]
@@ -167,25 +216,34 @@ impl Default for AuthManager {
 }
 
 #[derive(Debug, thiserror::Error)]
+/// Auth error.
 pub enum AuthError {
     #[error("OAuth pending request not found for provider: {0}")]
+    /// Oauth missing variant.
     OauthMissing(String),
 
     #[error("OAuth authorization code missing for provider: {0}")]
+    /// Oauth code missing variant.
     OauthCodeMissing(String),
 
     #[error("OAuth callback failed")]
+    /// Oauth callback failed variant.
     OauthCallbackFailed,
 
     #[error("API key not set for provider: {0}")]
+    /// Api key not set variant.
     ApiKeyNotSet(String),
 }
 
+#[must_use]
+/// Get env key.
 pub fn get_env_key(provider_id: &str) -> Option<String> {
-    let env_var = format!("{}_API_KEY", provider_id.to_uppercase().replace("-", "_"));
+    let env_var = format!("{}_API_KEY", provider_id.to_uppercase().replace('-', "_"));
     std::env::var(&env_var).ok()
 }
 
+#[must_use]
+/// Get env key or.
 pub fn get_env_key_or(provider_id: &str, default: &str) -> String {
     get_env_key(provider_id).unwrap_or_else(|| default.to_string())
 }
@@ -254,7 +312,7 @@ mod tests {
             other => panic!("unexpected api entry: {other:?}"),
         }
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _unused = std::fs::remove_dir_all(&dir);
     }
 
     #[tokio::test]
@@ -274,6 +332,6 @@ mod tests {
         let reloaded = AuthManager::load_from_file(&dir).await;
         assert!(reloaded.get("openai").await.is_none());
 
-        let _ = std::fs::remove_dir_all(&dir);
+        let _unused = std::fs::remove_dir_all(&dir);
     }
 }

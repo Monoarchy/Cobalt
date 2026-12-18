@@ -3,14 +3,25 @@ use base64::{engine::general_purpose::STANDARD, Engine};
 use std::io::Write;
 use std::process::{Command, Stdio};
 
+/// Clipboard content.
+#[derive(Debug)]
 pub struct ClipboardContent {
+    /// Data.
     pub data: String,
+    /// Mime.
     pub mime: String,
 }
 
+/// Clipboard.
+#[derive(Debug)]
 pub struct Clipboard;
 
 impl Clipboard {
+    /// Ead.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn read() -> anyhow::Result<ClipboardContent> {
         if let Ok(image_data) = read_image_from_clipboard() {
             return Ok(ClipboardContent {
@@ -26,6 +37,11 @@ impl Clipboard {
         })
     }
 
+    /// Ead text.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn read_text() -> anyhow::Result<String> {
         if cfg!(target_os = "macos") {
             return read_with_command("pbpaste", &[]);
@@ -51,6 +67,11 @@ impl Clipboard {
         read_with_command("xsel", &["--clipboard", "--output"])
     }
 
+    /// Write text.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn write_text(text: &str) -> anyhow::Result<()> {
         // Always attempt OSC 52 first — works over SSH when the terminal
         // emulator supports it, even without native clipboard tools.
@@ -73,10 +94,10 @@ impl Clipboard {
         }
 
         // Linux: try native clipboard tools, fall back to OSC 52 only.
-        if std::env::var("WAYLAND_DISPLAY").is_ok() {
-            if write_with_command("wl-copy", &[], text).is_ok() {
-                return Ok(());
-            }
+        if std::env::var("WAYLAND_DISPLAY").is_ok()
+            && write_with_command("wl-copy", &[], text).is_ok()
+        {
+            return Ok(());
         }
 
         if write_with_command("xclip", &["-selection", "clipboard"], text).is_ok() {
@@ -94,7 +115,7 @@ impl Clipboard {
 }
 
 fn write_osc52(text: &str) {
-    let encoded = base64::engine::general_purpose::STANDARD.encode(text.as_bytes());
+    let encoded = STANDARD.encode(text.as_bytes());
     let osc52 = format!("\x1b]52;c;{encoded}\x07");
 
     let sequence = if std::env::var("TMUX").is_ok() || std::env::var("STY").is_ok() {
@@ -103,9 +124,9 @@ fn write_osc52(text: &str) {
         osc52
     };
 
-    let _ = std::io::stdout()
+    let _unused = std::io::stdout()
         .write_all(sequence.as_bytes())
-        .and_then(|_| std::io::stdout().flush());
+        .and_then(|()| std::io::stdout().flush());
 }
 
 fn read_with_command(program: &str, args: &[&str]) -> anyhow::Result<String> {
@@ -144,11 +165,7 @@ fn write_with_command(program: &str, args: &[&str], text: &str) -> anyhow::Resul
         .wait()
         .with_context(|| format!("failed waiting for clipboard command: {program}"))?;
     if !status.success() {
-        anyhow::bail!(
-            "clipboard write command `{}` failed with status {}",
-            program,
-            status
-        );
+        anyhow::bail!("clipboard write command `{program}` failed with status {status}");
     }
     Ok(())
 }
@@ -168,10 +185,7 @@ fn read_raw_with_command(program: &str, args: &[&str]) -> anyhow::Result<Vec<u8>
     }
 
     if output.stdout.is_empty() {
-        anyhow::bail!(
-            "clipboard image read command `{}` returned empty output",
-            program
-        );
+        anyhow::bail!("clipboard image read command `{program}` returned empty output");
     }
 
     Ok(output.stdout)
@@ -231,7 +245,7 @@ fn read_image_macos() -> anyhow::Result<String> {
 
     let png_bytes =
         std::fs::read(&temp_path).context("failed to read clipboard image temp file")?;
-    let _ = std::fs::remove_file(&temp_path);
+    let _unused = std::fs::remove_file(&temp_path);
 
     if png_bytes.is_empty() {
         anyhow::bail!("clipboard image temp file was empty");
@@ -251,7 +265,7 @@ fn read_image_windows() -> anyhow::Result<String> {
     );
 
     let output = Command::new("powershell")
-        .args(&["-NoProfile", "-Command", ps_script])
+        .args(["-NoProfile", "-Command", ps_script])
         .output()
         .context("failed to execute PowerShell for clipboard image")?;
 

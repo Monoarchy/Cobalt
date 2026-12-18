@@ -1,4 +1,4 @@
-//! Auth bridge — connects TS plugin auth hooks to the Rust AuthManager
+//! Auth bridge — connects TS plugin auth hooks to the Rust `AuthManager`
 //! and provides HTTP fetch proxying for plugins with custom `fetch`.
 
 use std::collections::HashMap;
@@ -15,17 +15,27 @@ use super::client::{AuthMeta, AuthMethodMeta, PluginSubprocess, PluginSubprocess
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, thiserror::Error)]
+/// Plugin auth error.
 pub enum PluginAuthError {
     #[error("plugin subprocess error: {0}")]
+    /// Subprocess variant.
     Subprocess(#[from] PluginSubprocessError),
 
     #[error("plugin {0} does not provide auth")]
+    /// No auth variant.
     NoAuth(String),
 
     #[error("invalid auth method index {index} for plugin {plugin}")]
-    InvalidMethodIndex { plugin: String, index: usize },
+    /// Invalid method index variant.
+    InvalidMethodIndex {
+        /// plugin.
+        plugin: String,
+        /// index.
+        index: usize,
+    },
 
     #[error("no custom fetch available for plugin {0}")]
+    /// No custom fetch variant.
     NoCustomFetch(String),
 }
 
@@ -38,6 +48,7 @@ pub enum PluginAuthError {
 /// Each plugin that declares `auth` in its initialize response gets one of
 /// these. It wraps the subprocess RPC calls and tracks whether the plugin
 /// provides a custom fetch proxy.
+#[derive(Debug)]
 pub struct PluginAuthBridge {
     client: Arc<PluginSubprocess>,
     meta: AuthMeta,
@@ -47,6 +58,7 @@ pub struct PluginAuthBridge {
 }
 
 impl PluginAuthBridge {
+    /// New.
     pub fn new(client: Arc<PluginSubprocess>, meta: AuthMeta) -> Self {
         Self {
             client,
@@ -84,6 +96,10 @@ impl PluginAuthBridge {
     /// Start an OAuth authorization flow for the given method index.
     ///
     /// Returns the authorization URL and instructions for the user.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn authorize(
         &self,
         method_index: usize,
@@ -110,6 +126,10 @@ impl PluginAuthBridge {
     }
 
     /// Complete the OAuth callback with an optional authorization code.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn callback(&self, code: Option<&str>) -> Result<Value, PluginAuthError> {
         let result = self.client.auth_callback(code).await?;
         Ok(result)
@@ -119,13 +139,17 @@ impl PluginAuthBridge {
     ///
     /// This calls `auth.load` on the plugin, which may return an API key
     /// and/or indicate that a custom fetch proxy is available.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn load(&self) -> Result<PluginAuthLoadResult, PluginAuthError> {
         let result = self.client.auth_load(self.provider()).await?;
 
         // Cache the API key
         {
             let mut cached = self.cached_api_key.write().await;
-            *cached = result.api_key.clone();
+            (*cached).clone_from(&result.api_key);
         }
 
         // Track custom fetch availability
@@ -145,6 +169,10 @@ impl PluginAuthBridge {
     /// Proxy an HTTP request through the plugin's custom fetch.
     ///
     /// Only valid when `has_custom_fetch()` is true (after a successful `load()`).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn fetch_proxy(
         &self,
         request: PluginFetchRequest,
@@ -173,6 +201,10 @@ impl PluginAuthBridge {
     }
 
     /// Proxy an HTTP request through plugin custom fetch as a real-time stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn fetch_proxy_stream(
         &self,
         request: PluginFetchRequest,
@@ -206,40 +238,58 @@ impl PluginAuthBridge {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Plugin authorize result.
 pub struct PluginAuthorizeResult {
+    /// Url.
     pub url: Option<String>,
+    /// Instructions.
     pub instructions: Option<String>,
+    /// Method.
     pub method: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Plugin auth load result.
 pub struct PluginAuthLoadResult {
     #[serde(rename = "apiKey")]
+    /// Api key.
     pub api_key: Option<String>,
     #[serde(rename = "hasCustomFetch")]
+    /// Has custom fetch.
     pub has_custom_fetch: bool,
 }
 
 /// An HTTP request to be proxied through the plugin's custom fetch.
 #[derive(Debug, Clone)]
 pub struct PluginFetchRequest {
+    /// Url.
     pub url: String,
+    /// Method.
     pub method: String,
+    /// Headers.
     pub headers: HashMap<String, String>,
+    /// Body.
     pub body: Option<String>,
 }
 
 /// The response from a proxied HTTP request.
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct PluginFetchResponse {
+    /// Status.
     pub status: u16,
+    /// Headers.
     pub headers: HashMap<String, String>,
+    /// Body.
     pub body: String,
 }
 
 /// Real-time streamed response from plugin custom fetch.
+#[derive(Debug)]
 pub struct PluginFetchStreamResponse {
+    /// Status.
     pub status: u16,
+    /// Headers.
     pub headers: HashMap<String, String>,
+    /// Chunks.
     pub chunks: mpsc::Receiver<Result<String, PluginSubprocessError>>,
 }

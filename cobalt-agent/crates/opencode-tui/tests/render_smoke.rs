@@ -5,6 +5,7 @@
 //! route branch, every overlay render call and the screen-line snapshot used
 //! for text selection.
 
+use opencode_tui::context::TokenUsage;
 use opencode_tui::{App, Route};
 use ratatui::{backend::TestBackend, Terminal};
 
@@ -38,7 +39,7 @@ fn render_paints_the_home_route_and_snapshots_screen_lines() {
         "the frame should not be blank, got:\n{rendered}"
     );
     assert!(
-        rendered.contains("A Rusted OpenCode Version"),
+        rendered.contains("Cobalt 0.1"),
         "the home route should paint the tagline, got:\n{rendered}"
     );
     assert!(
@@ -89,7 +90,9 @@ fn render_never_emits_the_alternate_screen_escape() {
         "a raw terminal control escape leaked into the frame buffer"
     );
     assert!(
-        app.screen_lines().iter().all(|line| !line.contains('\u{1b}')),
+        app.screen_lines()
+            .iter()
+            .all(|line| !line.contains('\u{1b}')),
         "a raw escape byte leaked into the selection snapshot"
     );
 }
@@ -134,7 +137,7 @@ fn session_messages_never_bleed_into_sidebar_and_prompt_is_bottom_docked() {
             error: None,
             completed_at: None,
             cost: 0.0,
-            tokens: Default::default(),
+            tokens: TokenUsage::default(),
             parts: vec![MessagePart::Text {
                 text: "BLEEDCHECK ".repeat(20),
             }],

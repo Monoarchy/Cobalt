@@ -9,6 +9,7 @@ const REFRESH_INTERVAL: Duration = Duration::from_secs(5);
 const DEFAULT_MAX_DEPTH: usize = 8;
 
 #[derive(Debug)]
+/// File index.
 pub struct FileIndex {
     entries: Vec<String>,
     last_refresh: Option<Instant>,
@@ -28,6 +29,7 @@ impl Default for FileIndex {
 }
 
 impl FileIndex {
+    /// Efresh.
     pub fn refresh(&mut self, root: &Path, max_depth: usize) {
         let depth = max_depth.max(1);
         let root_buf = root.to_path_buf();
@@ -66,6 +68,8 @@ impl FileIndex {
         self.last_refresh = Some(now);
     }
 
+    #[must_use]
+    /// Search.
     pub fn search(&self, query: &str, limit: usize) -> Vec<(String, u32)> {
         if limit == 0 || self.entries.is_empty() {
             return Vec::new();
@@ -148,6 +152,6 @@ mod tests {
         assert!(results.iter().any(|(path, _)| path == "src/main.rs"));
         assert!(!results.iter().any(|(path, _)| path == "target/ignored.rs"));
 
-        let _ = std::fs::remove_dir_all(root);
+        let _unused = std::fs::remove_dir_all(root);
     }
 }

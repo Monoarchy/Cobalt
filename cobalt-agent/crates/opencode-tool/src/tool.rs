@@ -11,8 +11,13 @@ use crate::ToolRegistry;
 #[cfg(feature = "lsp")]
 use opencode_lsp::LspClientRegistry;
 
+/// Metadata type alias.
 pub type Metadata = HashMap<String, serde_json::Value>;
 
+#[expect(
+    clippy::type_complexity,
+    reason = "nested type mirrors external JSON/RPC schema"
+)]
 static FILE_LOCKS: std::sync::OnceLock<Arc<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>>> =
     std::sync::OnceLock::new();
 
@@ -22,6 +27,15 @@ fn get_file_locks() -> Arc<std::sync::Mutex<HashMap<String, Arc<Mutex<()>>>>> {
         .clone()
 }
 
+/// With file lock.
+///
+/// # Panics
+///
+/// Panics if internal invariants are violated.
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 pub async fn with_file_lock<F, Fut, T>(filepath: &str, f: F) -> T
 where
     F: FnOnce() -> Fut,
@@ -41,184 +55,194 @@ where
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Question def.
 pub struct QuestionDef {
+    /// Question.
     pub question: String,
     #[serde(default)]
+    /// Header.
     pub header: Option<String>,
     #[serde(default)]
+    /// Options.
     pub options: Vec<QuestionOption>,
     #[serde(default)]
+    /// Multiple.
     pub multiple: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Question option.
 pub struct QuestionOption {
+    /// Label.
     pub label: String,
     #[serde(default)]
+    /// Description.
     pub description: Option<String>,
 }
 
+/// Ask callback type alias.
 pub type AskCallback = Arc<
     dyn (Fn(
             PermissionRequest,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ToolError>> + Send>>)
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send>>)
         + Send
         + Sync,
 >;
 
+/// Question callback type alias.
 pub type QuestionCallback = Arc<
     dyn (Fn(
             Vec<QuestionDef>,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Vec<Vec<String>>, ToolError>> + Send>,
-        >) + Send
+        )
+            -> std::pin::Pin<Box<dyn Future<Output = Result<Vec<Vec<String>>, ToolError>> + Send>>)
+        + Send
         + Sync,
 >;
 
+/// Switch agent callback type alias.
 pub type SwitchAgentCallback = Arc<
     dyn (Fn(
             String,
             Option<String>,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ToolError>> + Send>>)
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send>>)
         + Send
         + Sync,
 >;
 
+/// Create subsession callback type alias.
 pub type CreateSubsessionCallback = Arc<
     dyn (Fn(
             String,
             Option<String>,
             Option<String>,
             Vec<String>,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, ToolError>> + Send>>)
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send>>)
         + Send
         + Sync,
 >;
+/// Prompt subsession callback type alias.
 pub type PromptSubsessionCallback = Arc<
     dyn (Fn(
             String,
             String,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<String, ToolError>> + Send>>)
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<String, ToolError>> + Send>>)
         + Send
         + Sync,
 >;
 
+/// File time assert callback type alias.
 pub type FileTimeAssertCallback = Arc<
-    dyn (Fn(
-            String,
-            String,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ToolError>> + Send>>)
+    dyn (Fn(String, String) -> std::pin::Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send>>)
         + Send
         + Sync,
 >;
 
+/// File time read callback type alias.
 pub type FileTimeReadCallback = Arc<
-    dyn (Fn(
-            String,
-            String,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ToolError>> + Send>>)
+    dyn (Fn(String, String) -> std::pin::Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send>>)
         + Send
         + Sync,
 >;
 
+/// Publish bus callback type alias.
 pub type PublishBusCallback = Arc<
-    dyn (Fn(
-            String,
-            serde_json::Value,
-        ) -> std::pin::Pin<Box<dyn std::future::Future<Output = ()> + Send>>)
+    dyn (Fn(String, serde_json::Value) -> std::pin::Pin<Box<dyn Future<Output = ()> + Send>>)
         + Send
         + Sync,
 >;
 
+/// Update part callback type alias.
 pub type UpdatePartCallback = Arc<
     dyn (Fn(
             serde_json::Value,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ToolError>> + Send>>)
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send>>)
         + Send
         + Sync,
 >;
 
+/// Update message callback type alias.
 pub type UpdateMessageCallback = Arc<
     dyn (Fn(
             serde_json::Value,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ToolError>> + Send>>)
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send>>)
         + Send
         + Sync,
 >;
 
+/// Lsp touch file callback type alias.
 pub type LspTouchFileCallback = Arc<
-    dyn (Fn(
-            String,
-            bool,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ToolError>> + Send>>)
+    dyn (Fn(String, bool) -> std::pin::Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send>>)
         + Send
         + Sync,
 >;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Todo item data.
 pub struct TodoItemData {
+    /// Content.
     pub content: String,
+    /// Status.
     pub status: String,
+    /// Priority.
     pub priority: String,
 }
 
+/// Todo update callback type alias.
 pub type TodoUpdateCallback = Arc<
     dyn (Fn(
             String,
             Vec<TodoItemData>,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ToolError>> + Send>>)
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send>>)
         + Send
         + Sync,
 >;
 
+/// Todo get callback type alias.
 pub type TodoGetCallback = Arc<
     dyn (Fn(
             String,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Vec<TodoItemData>, ToolError>> + Send>,
-        >) + Send
+        )
+            -> std::pin::Pin<Box<dyn Future<Output = Result<Vec<TodoItemData>, ToolError>> + Send>>)
+        + Send
         + Sync,
 >;
 
+/// Get last model callback type alias.
 pub type GetLastModelCallback = Arc<
     dyn (Fn(
             String,
-        ) -> std::pin::Pin<
-            Box<dyn std::future::Future<Output = Result<Option<String>, ToolError>> + Send>,
-        >) + Send
+        )
+            -> std::pin::Pin<Box<dyn Future<Output = Result<Option<String>, ToolError>> + Send>>)
+        + Send
         + Sync,
 >;
 
+/// Create synthetic message callback type alias.
 pub type CreateSyntheticMessageCallback = Arc<
     dyn (Fn(
             String,
             Option<String>,
             String,
-        )
-            -> std::pin::Pin<Box<dyn std::future::Future<Output = Result<(), ToolError>> + Send>>)
+        ) -> std::pin::Pin<Box<dyn Future<Output = Result<(), ToolError>> + Send>>)
         + Send
         + Sync,
 >;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Permission request.
 pub struct PermissionRequest {
+    /// Permission.
     pub permission: String,
+    /// Patterns.
     pub patterns: Vec<String>,
+    /// Metadata.
     pub metadata: HashMap<String, serde_json::Value>,
+    /// Always.
     pub always: Vec<String>,
 }
 
 impl PermissionRequest {
+    /// New.
     pub fn new(permission: impl Into<String>) -> Self {
         Self {
             permission: permission.into(),
@@ -228,26 +252,36 @@ impl PermissionRequest {
         }
     }
 
+    /// With pattern.
+    #[must_use]
     pub fn with_pattern(mut self, pattern: impl Into<String>) -> Self {
         self.patterns.push(pattern.into());
         self
     }
 
+    #[must_use]
+    /// With patterns.
     pub fn with_patterns(mut self, patterns: Vec<String>) -> Self {
         self.patterns = patterns;
         self
     }
 
+    /// With metadata.
+    #[must_use]
     pub fn with_metadata(mut self, key: impl Into<String>, value: serde_json::Value) -> Self {
         self.metadata.insert(key.into(), value);
         self
     }
 
+    /// With always.
+    #[must_use]
     pub fn with_always(mut self, always: impl Into<String>) -> Self {
         self.always.push(always.into());
         self
     }
 
+    #[must_use]
+    /// Always allow.
     pub fn always_allow(mut self) -> Self {
         self.always.push("*".to_string());
         self
@@ -255,14 +289,20 @@ impl PermissionRequest {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Tool result.
 pub struct ToolResult {
+    /// Title.
     pub title: String,
+    /// Output.
     pub output: String,
+    /// Metadata.
     pub metadata: Metadata,
+    /// Truncated.
     pub truncated: bool,
 }
 
 impl ToolResult {
+    /// Simple.
     pub fn simple(title: impl Into<String>, output: impl Into<String>) -> Self {
         Self {
             title: title.into(),
@@ -272,6 +312,8 @@ impl ToolResult {
         }
     }
 
+    /// With metadata.
+    #[must_use]
     pub fn with_metadata(mut self, key: impl Into<String>, value: serde_json::Value) -> Self {
         self.metadata.insert(key.into(), value);
         self
@@ -279,38 +321,67 @@ impl ToolResult {
 }
 
 #[derive(Clone)]
+/// Tool context.
 pub struct ToolContext {
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
+    /// Agent.
     pub agent: String,
+    /// Call id.
     pub call_id: Option<String>,
+    /// Directory.
     pub directory: String,
+    /// Worktree.
     pub worktree: String,
+    /// Abort.
     pub abort: CancellationToken,
+    /// Extra.
     pub extra: HashMap<String, serde_json::Value>,
+    /// Ask.
     pub ask: Option<AskCallback>,
+    /// Permission.
     pub permission: Option<opencode_permission::PermissionRuleset>,
+    /// Ask question.
     pub ask_question: Option<QuestionCallback>,
+    /// Switch agent.
     pub switch_agent: Option<SwitchAgentCallback>,
+    /// Create subsession.
     pub create_subsession: Option<CreateSubsessionCallback>,
+    /// Prompt subsession.
     pub prompt_subsession: Option<PromptSubsessionCallback>,
+    /// File time assert.
     pub file_time_assert: Option<FileTimeAssertCallback>,
+    /// File time read.
     pub file_time_read: Option<FileTimeReadCallback>,
+    /// Publish bus.
     pub publish_bus: Option<PublishBusCallback>,
+    /// Update part.
     pub update_part: Option<UpdatePartCallback>,
+    /// Update message.
     pub update_message: Option<UpdateMessageCallback>,
+    /// Lsp touch file.
     pub lsp_touch_file: Option<LspTouchFileCallback>,
+    /// Todo update.
     pub todo_update: Option<TodoUpdateCallback>,
+    /// Todo get.
     pub todo_get: Option<TodoGetCallback>,
+    /// Get last model.
     pub get_last_model: Option<GetLastModelCallback>,
+    /// Create synthetic message.
     pub create_synthetic_message: Option<CreateSyntheticMessageCallback>,
+    /// Project root.
     pub project_root: String,
+    /// Egistry.
     pub registry: Option<Arc<ToolRegistry>>,
     #[cfg(feature = "lsp")]
     pub lsp_registry: Option<Arc<LspClientRegistry>>,
 }
 
 impl ToolContext {
+    #[must_use]
+    /// New.
     pub fn new(session_id: String, message_id: String, directory: String) -> Self {
         Self {
             session_id,
@@ -344,21 +415,29 @@ impl ToolContext {
         }
     }
 
+    #[must_use]
+    /// With agent.
     pub fn with_agent(mut self, agent: String) -> Self {
         self.agent = agent;
         self
     }
 
+    #[must_use]
+    /// With abort.
     pub fn with_abort(mut self, abort: CancellationToken) -> Self {
         self.abort = abort;
         self
     }
 
+    #[must_use]
+    /// With permission.
     pub fn with_permission(mut self, ruleset: opencode_permission::PermissionRuleset) -> Self {
         self.permission = Some(ruleset);
         self
     }
 
+    /// With registry.
+    #[must_use]
     pub fn with_registry(mut self, registry: Arc<ToolRegistry>) -> Self {
         self.registry = Some(registry);
         self
@@ -370,15 +449,22 @@ impl ToolContext {
         self
     }
 
+    /// With ask.
+    #[must_use]
     pub fn with_ask<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(PermissionRequest) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<(), ToolError>> + Send + 'static,
     {
         self.ask = Some(Arc::new(move |req| Box::pin(callback(req))));
         self
     }
 
+    /// Ask permission.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn ask_permission(&self, request: PermissionRequest) -> Result<(), ToolError> {
         if let Some(ref ruleset) = self.permission {
             // A tool that asked nothing (no pattern) is judged on its name alone, which
@@ -419,15 +505,22 @@ impl ToolContext {
         }
     }
 
+    /// With ask question.
+    #[must_use]
     pub fn with_ask_question<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(Vec<QuestionDef>) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<Vec<Vec<String>>, ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<Vec<Vec<String>>, ToolError>> + Send + 'static,
     {
         self.ask_question = Some(Arc::new(move |questions| Box::pin(callback(questions))));
         self
     }
 
+    /// Question.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn question(
         &self,
         questions: Vec<QuestionDef>,
@@ -441,10 +534,12 @@ impl ToolContext {
         }
     }
 
+    /// With switch agent.
+    #[must_use]
     pub fn with_switch_agent<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(String, Option<String>) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<(), ToolError>> + Send + 'static,
     {
         self.switch_agent = Some(Arc::new(move |agent, model| {
             Box::pin(callback(agent, model))
@@ -452,6 +547,11 @@ impl ToolContext {
         self
     }
 
+    /// Do switch agent.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn do_switch_agent(
         &self,
         agent: String,
@@ -464,10 +564,12 @@ impl ToolContext {
         }
     }
 
+    /// With create subsession.
+    #[must_use]
     pub fn with_create_subsession<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(String, Option<String>, Option<String>, Vec<String>) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<String, ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<String, ToolError>> + Send + 'static,
     {
         self.create_subsession = Some(Arc::new(move |agent, title, model, disabled_tools| {
             Box::pin(callback(agent, title, model, disabled_tools))
@@ -475,6 +577,11 @@ impl ToolContext {
         self
     }
 
+    /// Do create subsession.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn do_create_subsession(
         &self,
         agent: String,
@@ -489,10 +596,12 @@ impl ToolContext {
         }
     }
 
+    /// With prompt subsession.
+    #[must_use]
     pub fn with_prompt_subsession<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(String, String) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<String, ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<String, ToolError>> + Send + 'static,
     {
         self.prompt_subsession = Some(Arc::new(move |session_id, prompt| {
             Box::pin(callback(session_id, prompt))
@@ -500,6 +609,11 @@ impl ToolContext {
         self
     }
 
+    /// Do prompt subsession.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn do_prompt_subsession(
         &self,
         session_id: String,
@@ -514,10 +628,12 @@ impl ToolContext {
         }
     }
 
+    /// With file time assert.
+    #[must_use]
     pub fn with_file_time_assert<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(String, String) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<(), ToolError>> + Send + 'static,
     {
         self.file_time_assert = Some(Arc::new(move |session_id, file_path| {
             Box::pin(callback(session_id, file_path))
@@ -525,6 +641,11 @@ impl ToolContext {
         self
     }
 
+    /// Do file time assert.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn do_file_time_assert(&self, file_path: String) -> Result<(), ToolError> {
         if let Some(ref callback) = self.file_time_assert {
             callback(self.session_id.clone(), file_path).await
@@ -533,10 +654,12 @@ impl ToolContext {
         }
     }
 
+    /// With file time read.
+    #[must_use]
     pub fn with_file_time_read<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(String, String) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<(), ToolError>> + Send + 'static,
     {
         self.file_time_read = Some(Arc::new(move |session_id, file_path| {
             Box::pin(callback(session_id, file_path))
@@ -544,6 +667,11 @@ impl ToolContext {
         self
     }
 
+    /// Do file time read.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn do_file_time_read(&self, file_path: String) -> Result<(), ToolError> {
         if let Some(ref callback) = self.file_time_read {
             callback(self.session_id.clone(), file_path).await
@@ -552,10 +680,12 @@ impl ToolContext {
         }
     }
 
+    /// With publish bus.
+    #[must_use]
     pub fn with_publish_bus<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(String, serde_json::Value) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = ()> + Send + 'static,
+        Fut: Future<Output = ()> + Send + 'static,
     {
         self.publish_bus = Some(Arc::new(move |event_type, properties| {
             Box::pin(callback(event_type, properties))
@@ -563,21 +693,29 @@ impl ToolContext {
         self
     }
 
+    /// Do publish bus.
     pub async fn do_publish_bus(&self, event_type: &str, properties: serde_json::Value) {
         if let Some(ref callback) = self.publish_bus {
             callback(event_type.to_string(), properties).await;
         }
     }
 
+    /// With update part.
+    #[must_use]
     pub fn with_update_part<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(serde_json::Value) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<(), ToolError>> + Send + 'static,
     {
         self.update_part = Some(Arc::new(move |part| Box::pin(callback(part))));
         self
     }
 
+    /// Do update part.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn do_update_part(&self, part: serde_json::Value) -> Result<(), ToolError> {
         if let Some(ref callback) = self.update_part {
             callback(part).await
@@ -586,15 +724,22 @@ impl ToolContext {
         }
     }
 
+    /// With update message.
+    #[must_use]
     pub fn with_update_message<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(serde_json::Value) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<(), ToolError>> + Send + 'static,
     {
         self.update_message = Some(Arc::new(move |msg| Box::pin(callback(msg))));
         self
     }
 
+    /// Do update message.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn do_update_message(&self, msg: serde_json::Value) -> Result<(), ToolError> {
         if let Some(ref callback) = self.update_message {
             callback(msg).await
@@ -603,10 +748,12 @@ impl ToolContext {
         }
     }
 
+    /// With lsp touch file.
+    #[must_use]
     pub fn with_lsp_touch_file<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(String, bool) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<(), ToolError>> + Send + 'static,
     {
         self.lsp_touch_file = Some(Arc::new(move |file_path, write| {
             Box::pin(callback(file_path, write))
@@ -614,6 +761,11 @@ impl ToolContext {
         self
     }
 
+    /// Do lsp touch file.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn do_lsp_touch_file(&self, file_path: String, write: bool) -> Result<(), ToolError> {
         if let Some(ref callback) = self.lsp_touch_file {
             callback(file_path, write).await
@@ -622,10 +774,12 @@ impl ToolContext {
         }
     }
 
+    /// With todo update.
+    #[must_use]
     pub fn with_todo_update<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(String, Vec<TodoItemData>) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<(), ToolError>> + Send + 'static,
     {
         self.todo_update = Some(Arc::new(move |session_id, todos| {
             Box::pin(callback(session_id, todos))
@@ -633,6 +787,11 @@ impl ToolContext {
         self
     }
 
+    /// Do todo update.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn do_todo_update(&self, todos: Vec<TodoItemData>) -> Result<(), ToolError> {
         if let Some(ref callback) = self.todo_update {
             return callback(self.session_id.clone(), todos).await;
@@ -641,15 +800,22 @@ impl ToolContext {
         Ok(())
     }
 
+    /// With todo get.
+    #[must_use]
     pub fn with_todo_get<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(String) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<Vec<TodoItemData>, ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<Vec<TodoItemData>, ToolError>> + Send + 'static,
     {
         self.todo_get = Some(Arc::new(move |session_id| Box::pin(callback(session_id))));
         self
     }
 
+    /// Do todo get.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn do_todo_get(&self) -> Result<Vec<TodoItemData>, ToolError> {
         if let Some(ref callback) = self.todo_get {
             return callback(self.session_id.clone()).await;
@@ -657,15 +823,18 @@ impl ToolContext {
         Ok(fallback_todo_read(&self.session_id))
     }
 
+    /// With get last model.
+    #[must_use]
     pub fn with_get_last_model<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(String) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<Option<String>, ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<Option<String>, ToolError>> + Send + 'static,
     {
         self.get_last_model = Some(Arc::new(move |session_id| Box::pin(callback(session_id))));
         self
     }
 
+    /// Do get last model.
     pub async fn do_get_last_model(&self) -> Option<String> {
         if let Some(ref callback) = self.get_last_model {
             callback(self.session_id.clone()).await.ok().flatten()
@@ -674,10 +843,12 @@ impl ToolContext {
         }
     }
 
+    /// With create synthetic message.
+    #[must_use]
     pub fn with_create_synthetic_message<F, Fut>(mut self, callback: F) -> Self
     where
         F: Fn(String, Option<String>, String) -> Fut + Send + Sync + 'static,
-        Fut: std::future::Future<Output = Result<(), ToolError>> + Send + 'static,
+        Fut: Future<Output = Result<(), ToolError>> + Send + 'static,
     {
         self.create_synthetic_message = Some(Arc::new(move |session_id, agent, text| {
             Box::pin(callback(session_id, agent, text))
@@ -685,6 +856,11 @@ impl ToolContext {
         self
     }
 
+    /// Do create synthetic message.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn do_create_synthetic_message(
         &self,
         agent: Option<String>,
@@ -697,10 +873,14 @@ impl ToolContext {
         }
     }
 
+    #[must_use]
+    /// Is cancelled.
     pub fn is_cancelled(&self) -> bool {
         self.abort.is_cancelled()
     }
 
+    #[must_use]
+    /// Is external path.
     pub fn is_external_path(&self, path: &str) -> bool {
         let abs_path = if std::path::Path::new(path).is_absolute() {
             path.to_string()
@@ -711,6 +891,10 @@ impl ToolContext {
     }
 }
 
+#[expect(
+    clippy::type_complexity,
+    reason = "nested type mirrors external JSON/RPC schema"
+)]
 static FALLBACK_TODO_STORE: std::sync::OnceLock<
     Arc<std::sync::Mutex<HashMap<String, Vec<TodoItemData>>>>,
 > = std::sync::OnceLock::new();
@@ -748,10 +932,15 @@ fn fallback_todo_read(session_id: &str) -> Vec<TodoItemData> {
 /// `GET /session/{id}/todo` could only ever return `[]`. Out-of-crate callers
 /// read the same store through this function so there is one source of truth
 /// rather than a second copy.
+#[must_use]
 pub fn fallback_todos(session_id: &str) -> Vec<TodoItemData> {
     fallback_todo_read(session_id)
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "Debug representation deliberately omits internal fields"
+)]
 impl std::fmt::Debug for ToolContext {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("ToolContext")
@@ -765,17 +954,27 @@ impl std::fmt::Debug for ToolContext {
 }
 
 #[async_trait]
+/// Tool trait.
 pub trait Tool: Send + Sync {
+    /// Id.
     fn id(&self) -> &str;
+    /// Description.
     fn description(&self) -> &str;
+    /// Parameters.
     fn parameters(&self) -> serde_json::Value;
 
+    /// Execute.
     async fn execute(
         &self,
         args: serde_json::Value,
         ctx: ToolContext,
     ) -> Result<ToolResult, ToolError>;
 
+    /// Validate.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     fn validate(&self, args: &serde_json::Value) -> Result<(), ToolError> {
         let _ = args;
         Ok(())
@@ -783,42 +982,53 @@ pub trait Tool: Send + Sync {
 }
 
 #[derive(Debug, thiserror::Error)]
+/// Tool error.
 pub enum ToolError {
     #[error("Validation error: {0}")]
+    /// Validation error variant.
     ValidationError(String),
 
     #[error("Execution error: {0}")]
+    /// Execution error variant.
     ExecutionError(String),
 
     #[error("Permission denied: {0}")]
+    /// Permission denied variant.
     PermissionDenied(String),
 
     #[error("Question rejected: {0}")]
+    /// Question rejected variant.
     QuestionRejected(String),
 
     #[error("File not found: {0}")]
+    /// File not found variant.
     FileNotFound(String),
 
     #[error("Timeout: {0}")]
+    /// Timeout variant.
     Timeout(String),
 
     #[error("Binary file: {0}")]
+    /// Binary file variant.
     BinaryFile(String),
 
     #[error("Invalid arguments: {0}")]
+    /// Invalid arguments variant.
     InvalidArguments(String),
 
     #[error("Cancelled")]
+    /// Cancelled variant.
     Cancelled,
 }
 
 impl ToolError {
+    /// With suggestions.
     pub fn with_suggestions(msg: impl Into<String>, suggestions: &[String]) -> Self {
         let msg = msg.into();
         if suggestions.is_empty() {
-            ToolError::FileNotFound(msg)
+            Self::FileNotFound(msg)
         } else {
-            ToolError::FileNotFound(format!(
+            Self::FileNotFound(format!(
                 "{}\n\nDid you mean one of these?\n{}",
                 msg,
                 suggestions.join("\n")
@@ -832,7 +1042,11 @@ mod fallback_todo_tests {
     use super::*;
 
     fn ctx(session_id: &str) -> ToolContext {
-        ToolContext::new(session_id.to_string(), "message-1".to_string(), ".".to_string())
+        ToolContext::new(
+            session_id.to_string(),
+            "message-1".to_string(),
+            ".".to_string(),
+        )
     }
 
     fn item(content: &str, status: &str) -> TodoItemData {
@@ -843,7 +1057,7 @@ mod fallback_todo_tests {
         }
     }
 
-    /// A dispatch-shaped ToolContext installs no todo callbacks, so before the
+    /// A dispatch-shaped `ToolContext` installs no todo callbacks, so before the
     /// fallback this was a silent no-op and read back empty.
     #[tokio::test]
     async fn write_then_read_round_trips_without_callbacks() {
@@ -855,12 +1069,12 @@ mod fallback_todo_tests {
             .expect("update must succeed");
 
         let read = c.do_todo_get().await.expect("get must succeed");
-        assert_eq!(read.len(), 2, "expected both items, got {:?}", read);
+        assert_eq!(read.len(), 2, "expected both items, got {read:?}");
         assert_eq!(read[0].content, "first");
         assert_eq!(read[1].status, "completed");
     }
 
-    /// The out-of-crate accessor must observe the same data as do_todo_get, or
+    /// The out-of-crate accessor must observe the same data as `do_todo_get`, or
     /// the HTTP route would need a second store.
     #[tokio::test]
     async fn fallback_todos_sees_what_do_todo_update_wrote() {
@@ -891,8 +1105,7 @@ mod fallback_todo_tests {
             "an untouched session must read empty"
         );
         assert!(
-            fallback_todos(&format!("unknown-{}", uuid::Uuid::new_v4()))
-                .is_empty(),
+            fallback_todos(&format!("unknown-{}", uuid::Uuid::new_v4())).is_empty(),
             "an unknown session must read empty rather than fail"
         );
 

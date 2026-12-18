@@ -22,23 +22,35 @@ use super::runtime::JsRuntime;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, thiserror::Error)]
+/// Plugin subprocess error.
 pub enum PluginSubprocessError {
     #[error("subprocess I/O error: {0}")]
+    /// Io variant.
     Io(#[from] std::io::Error),
 
     #[error("JSON serialization error: {0}")]
+    /// Json variant.
     Json(#[from] serde_json::Error),
 
     #[error("plugin RPC error ({code}): {message}")]
-    Rpc { code: i64, message: String },
+    /// Rpc variant.
+    Rpc {
+        /// code.
+        code: i64,
+        /// message.
+        message: String,
+    },
 
     #[error("plugin subprocess not running")]
+    /// Not running variant.
     NotRunning,
 
     #[error("plugin response timeout")]
+    /// Timeout variant.
     Timeout,
 
     #[error("protocol error: {0}")]
+    /// Protocol variant.
     Protocol(String),
 }
 
@@ -56,56 +68,82 @@ impl From<RpcError> for PluginSubprocessError {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Deserialize)]
+/// Initialize result.
 pub struct InitializeResult {
+    /// Name.
     pub name: String,
+    /// Hooks.
     pub hooks: Vec<String>,
     /// Tool definitions contributed by the plugin, keyed by tool name.
     ///
     /// Without this field the host's forwarded definitions were dropped during
     /// deserialization, so a plugin could register tools that were then unreachable.
     #[serde(default)]
-    pub tools: std::collections::HashMap<String, serde_json::Value>,
+    pub tools: std::collections::HashMap<String, Value>,
+    /// Auth.
     pub auth: Option<AuthMeta>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+/// Auth meta.
 pub struct AuthMeta {
+    /// Provider.
     pub provider: String,
+    /// Methods.
     pub methods: Vec<AuthMethodMeta>,
 }
 
 #[derive(Debug, Clone, Deserialize, Serialize)]
+/// Auth method meta.
 pub struct AuthMethodMeta {
     #[serde(rename = "type")]
+    /// Method type.
     pub method_type: String,
+    /// Label.
     pub label: String,
 }
 
 #[derive(Debug, Deserialize)]
+/// Authorize result.
 pub struct AuthorizeResult {
+    /// Url.
     pub url: Option<String>,
+    /// Instructions.
     pub instructions: Option<String>,
+    /// Method.
     pub method: Option<String>,
 }
 
 #[derive(Debug, Deserialize)]
+/// Auth load result.
 pub struct AuthLoadResult {
     #[serde(rename = "apiKey")]
+    /// Api key.
     pub api_key: Option<String>,
     #[serde(rename = "hasCustomFetch")]
+    /// Has custom fetch.
     pub has_custom_fetch: bool,
 }
 
 #[derive(Debug, Deserialize)]
+/// Auth fetch result.
 pub struct AuthFetchResult {
+    /// Status.
     pub status: u16,
+    /// Headers.
     pub headers: std::collections::HashMap<String, String>,
+    /// Body.
     pub body: String,
 }
 
+/// Auth fetch stream result.
+#[derive(Debug)]
 pub struct AuthFetchStreamResult {
+    /// Status.
     pub status: u16,
+    /// Headers.
     pub headers: std::collections::HashMap<String, String>,
+    /// Chunks.
     pub chunks: mpsc::Receiver<Result<String, PluginSubprocessError>>,
 }
 
@@ -114,10 +152,14 @@ pub struct AuthFetchStreamResult {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize)]
+/// Plugin context.
 pub struct PluginContext {
+    /// Worktree.
     pub worktree: String,
+    /// Directory.
     pub directory: String,
     #[serde(rename = "serverUrl")]
+    /// Server url.
     pub server_url: String,
 }
 
@@ -125,6 +167,8 @@ pub struct PluginContext {
 // PluginSubprocess
 // ---------------------------------------------------------------------------
 
+/// Plugin subprocess.
+#[derive(Debug)]
 pub struct PluginSubprocess {
     /// Human-readable plugin name (from initialize response).
     name: String,
@@ -136,7 +180,7 @@ pub struct PluginSubprocess {
     /// Hook names this plugin registered.
     hooks: Vec<String>,
     /// Tool definitions this plugin contributed, keyed by tool name.
-    tools: std::collections::HashMap<String, serde_json::Value>,
+    tools: std::collections::HashMap<String, Value>,
     /// Auth metadata, if the plugin provides auth.
     auth_meta: Option<AuthMeta>,
     /// RPC call timeout.
@@ -156,6 +200,10 @@ impl PluginSubprocess {
     ///
     /// `cwd` sets the working directory for the subprocess so that bare-specifier
     /// `import("pkg")` calls resolve against the correct `node_modules/`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn spawn(
         runtime: JsRuntime,
         host_script: &str,
@@ -226,20 +274,27 @@ impl PluginSubprocess {
 
     // -- Accessors ----------------------------------------------------------
 
+    /// Name.
     pub fn name(&self) -> &str {
         &self.name
     }
 
-    pub fn tools(&self) -> &std::collections::HashMap<String, serde_json::Value> {
+    /// Tools.
+    pub const fn tools(&self) -> &std::collections::HashMap<String, Value> {
         &self.tools
     }
 
+    /// Tool execute.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn tool_execute(
         &self,
         tool: &str,
-        args: serde_json::Value,
-        context: serde_json::Value,
-    ) -> Result<serde_json::Value, PluginSubprocessError> {
+        args: Value,
+        context: Value,
+    ) -> Result<Value, PluginSubprocessError> {
         let params = serde_json::json!({
             "tool": tool,
             "args": args,
@@ -248,17 +303,23 @@ impl PluginSubprocess {
         self.call("tool.execute", Some(params)).await
     }
 
+    /// Hooks.
     pub fn hooks(&self) -> &[String] {
         &self.hooks
     }
 
-    pub fn auth_meta(&self) -> Option<&AuthMeta> {
+    /// Auth meta.
+    pub const fn auth_meta(&self) -> Option<&AuthMeta> {
         self.auth_meta.as_ref()
     }
 
     // -- RPC methods --------------------------------------------------------
 
     /// Invoke a hook on the plugin.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn invoke_hook(
         &self,
         hook: &str,
@@ -275,6 +336,10 @@ impl PluginSubprocess {
     }
 
     /// Trigger OAuth authorization flow.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn auth_authorize(
         &self,
         method_index: usize,
@@ -288,18 +353,30 @@ impl PluginSubprocess {
     }
 
     /// Complete OAuth callback.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn auth_callback(&self, code: Option<&str>) -> Result<Value, PluginSubprocessError> {
         let params = serde_json::json!({ "code": code });
         self.call("auth.callback", Some(params)).await
     }
 
     /// Load auth provider configuration.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn auth_load(&self, provider: &str) -> Result<AuthLoadResult, PluginSubprocessError> {
         let params = serde_json::json!({ "provider": provider });
         self.call("auth.load", Some(params)).await
     }
 
     /// Proxy an HTTP request through the plugin's custom fetch.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn auth_fetch(
         &self,
         url: &str,
@@ -317,6 +394,18 @@ impl PluginSubprocess {
     }
 
     /// Proxy an HTTP request through the plugin's custom fetch as a real-time stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
     pub async fn auth_fetch_stream(
         &self,
         url: &str,
@@ -352,9 +441,9 @@ impl PluginSubprocess {
                     Ok(raw) => raw,
                     Err(err) => {
                         if let Some(tx) = start_tx.take() {
-                            let _ = tx.send(Err(err));
+                            let _unused = tx.send(Err(err));
                         } else {
-                            let _ = chunk_tx.send(Err(err)).await;
+                            let _unused = chunk_tx.send(Err(err)).await;
                         }
                         break;
                     }
@@ -366,9 +455,9 @@ impl PluginSubprocess {
                         Err(err) => {
                             let send_err = PluginSubprocessError::Json(err);
                             if let Some(tx) = start_tx.take() {
-                                let _ = tx.send(Err(send_err));
+                                let _unused = tx.send(Err(send_err));
                             } else {
-                                let _ = chunk_tx.send(Err(send_err)).await;
+                                let _unused = chunk_tx.send(Err(send_err)).await;
                             }
                             break;
                         }
@@ -377,9 +466,9 @@ impl PluginSubprocess {
                     if let Some(error) = response.error {
                         let send_err = PluginSubprocessError::from(error);
                         if let Some(tx) = start_tx.take() {
-                            let _ = tx.send(Err(send_err));
+                            let _unused = tx.send(Err(send_err));
                         } else {
-                            let _ = chunk_tx.send(Err(send_err)).await;
+                            let _unused = chunk_tx.send(Err(send_err)).await;
                         }
                         break;
                     }
@@ -396,7 +485,7 @@ impl PluginSubprocess {
                         .and_then(|v| serde_json::from_value(v).ok())
                         .unwrap_or_default();
                     if let Some(tx) = start_tx.take() {
-                        let _ = tx.send(Ok((status, headers)));
+                        let _unused = tx.send(Ok((status, headers)));
                     }
                     continue;
                 }
@@ -424,9 +513,9 @@ impl PluginSubprocess {
                             .to_string();
                         let error = PluginSubprocessError::Protocol(message);
                         if let Some(tx) = start_tx.take() {
-                            let _ = tx.send(Err(error));
+                            let _unused = tx.send(Err(error));
                         } else {
-                            let _ = chunk_tx.send(Err(error)).await;
+                            let _unused = chunk_tx.send(Err(error)).await;
                         }
                         break;
                     }
@@ -451,12 +540,17 @@ impl PluginSubprocess {
     }
 
     /// Gracefully shut down the plugin subprocess.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn shutdown(&self) -> Result<(), PluginSubprocessError> {
-        let _: Value = self.call("shutdown", None).await?;
+        let _unused: Value = self.call("shutdown", None).await?;
         // Give the process a moment to exit, then kill if needed
         let mut proc = self.process.lock().await;
-        let _ = tokio::time::timeout(Duration::from_secs(2), proc.wait()).await;
-        let _ = proc.kill().await;
+        let _unused = tokio::time::timeout(Duration::from_secs(2), proc.wait()).await;
+        let _unused = proc.kill().await;
+        drop(proc);
         Ok(())
     }
 
@@ -467,6 +561,10 @@ impl PluginSubprocess {
     }
 
     /// Send a JSON-RPC request and wait for the response.
+    #[expect(
+        clippy::manual_let_else,
+        reason = "explicit branch provides clearer control flow here"
+    )]
     async fn call<T: serde::de::DeserializeOwned>(
         &self,
         method: &str,
@@ -522,10 +620,10 @@ impl PluginSubprocess {
             stdin.write_all(frame.as_bytes()).await?;
             stdin.flush().await
         };
-        match tokio::time::timeout(budget, written).await {
-            Ok(result) => result.map_err(PluginSubprocessError::from),
-            Err(_) => Err(self.mark_wedged(method, "stdin write", budget)),
-        }
+        tokio::time::timeout(budget, written).await.map_or_else(
+            |_| Err(self.mark_wedged(method, "stdin write", budget)),
+            |result| result.map_err(PluginSubprocessError::from),
+        )
     }
 
     /// Latch the transport off after a missed deadline and report why, once.
@@ -533,6 +631,10 @@ impl PluginSubprocess {
     /// The host is a separate process that cannot be recovered from here, and a busy one
     /// keeps missing every deadline — so it is taken out of rotation instead of being
     /// retried on every hook. Callers see a timeout and carry on.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
     fn mark_wedged(&self, method: &str, stage: &str, budget: Duration) -> PluginSubprocessError {
         if !self.wedged.swap(true, Ordering::Relaxed) {
             tracing::warn!(
@@ -546,6 +648,10 @@ impl PluginSubprocess {
         PluginSubprocessError::Timeout
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
     async fn read_response_for_id(
         &self,
         expected_id: u64,

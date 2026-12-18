@@ -10,7 +10,7 @@ use unicode_width::UnicodeWidthStr;
 use crate::theme::Theme;
 
 #[derive(Clone, Copy)]
-pub enum ToolState {
+pub(super) enum ToolState {
     Pending,
     Running,
     Completed,
@@ -25,19 +25,16 @@ const BLOCK_RESULT_THRESHOLD: usize = 3;
 const TOOL_PREVIEW_INDENT: usize = 4;
 
 /// Map tool name to a semantic glyph
-pub fn tool_glyph(name: &str) -> &'static str {
+pub(super) fn tool_glyph(name: &str) -> &'static str {
     match name {
         "bash" | "shell" => "$",
-        "read" | "readFile" | "read_file" => "→",
-        "write" | "writeFile" | "write_file" => "←",
-        "edit" | "editFile" | "edit_file" => "←",
+        "read" | "readFile" | "read_file" | "list" | "ls" | "listDir" | "list_dir" => "→",
+        "write" | "writeFile" | "write_file" | "edit" | "editFile" | "edit_file" => "←",
         "glob" | "grep" | "search" | "ripgrep" => "✱",
-        "list" | "ls" | "listDir" | "list_dir" => "→",
-        "webfetch" | "web_fetch" | "fetch" => "%",
+        "webfetch" | "web_fetch" | "fetch" | "apply_patch" | "applyPatch" => "%",
         "codesearch" | "code_search" => "◇",
         "websearch" | "web_search" => "◈",
         "task" | "subagent" => "#",
-        "apply_patch" | "applyPatch" => "%",
         "todowrite" | "todo_write" | "todoRead" | "todo_read" => "☐",
         _ => "⚙",
     }
@@ -60,7 +57,15 @@ fn is_block_tool(name: &str, result: Option<&(String, bool)>) -> bool {
 }
 
 /// Render a single tool call as lines (inline or block style)
-pub fn render_tool_call(
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors external API/CLI signature"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+pub(super) fn render_tool_call(
     id: &str,
     name: &str,
     arguments: &str,
@@ -92,13 +97,12 @@ pub fn render_tool_call(
         let bg = theme.background_panel;
         let mut main_spans = vec![
             block_prefix(theme, bg),
-            Span::styled(format!("{} ", state_icon), icon_style.bg(bg)),
-            Span::styled(format!("{} ", glyph), icon_style.bg(bg)),
+            Span::styled(format!("{state_icon} "), icon_style.bg(bg)),
+            Span::styled(format!("{glyph} "), icon_style.bg(bg)),
             Span::styled(name.to_string(), name_style.bg(bg)),
         ];
 
-        if let Some(argument_preview) =
-            tool_argument_preview(&normalized, arguments, preview_width)
+        if let Some(argument_preview) = tool_argument_preview(&normalized, arguments, preview_width)
         {
             let used = 2
                 + state_icon.width()
@@ -108,10 +112,7 @@ pub fn render_tool_call(
             main_spans.push(Span::styled(
                 format!(
                     "  {}",
-                    format_preview_line(
-                        &argument_preview,
-                        width.saturating_sub(used).max(8)
-                    )
+                    format_preview_line(&argument_preview, width.saturating_sub(used).max(8))
                 ),
                 Style::default().fg(theme.text_muted).bg(bg),
             ));
@@ -163,7 +164,7 @@ pub fn render_tool_call(
                 };
 
                 lines.push(block_content_line(
-                    format!("({} lines of output)", line_count),
+                    format!("({line_count} lines of output)"),
                     Style::default().fg(theme.text_muted),
                     theme,
                     bg,
@@ -196,14 +197,11 @@ pub fn render_tool_call(
     }
 
     // Inline mode
-    let inline_used = 2
-        + state_icon.width()
-        + glyph.width()
-        + UnicodeWidthStr::width(name);
+    let inline_used = 2 + state_icon.width() + glyph.width() + UnicodeWidthStr::width(name);
     let summary_budget = width.saturating_sub(inline_used + TOOL_PREVIEW_INDENT);
     let mut main_spans = vec![
-        Span::styled(format!("{} ", state_icon), icon_style),
-        Span::styled(format!("{} ", glyph), Style::default().fg(theme.tool_icon)),
+        Span::styled(format!("{state_icon} "), icon_style),
+        Span::styled(format!("{glyph} "), Style::default().fg(theme.tool_icon)),
         Span::styled(name.to_string(), name_style),
     ];
 
@@ -232,7 +230,7 @@ pub fn render_tool_call(
                 let summary = result_text.trim();
                 if !summary.is_empty() && summary.len() <= 80 {
                     main_spans.push(Span::styled(
-                        format!(" — {}", summary),
+                        format!(" — {summary}"),
                         Style::default().fg(theme.text_muted),
                     ));
                 }
@@ -243,11 +241,10 @@ pub fn render_tool_call(
     lines.push(Line::from(main_spans));
 
     if show_tool_details {
-        if let Some(argument_preview) =
-            tool_argument_preview(&normalized, arguments, preview_width)
+        if let Some(argument_preview) = tool_argument_preview(&normalized, arguments, preview_width)
         {
             lines.push(Line::from(Span::styled(
-                format!("    {}", argument_preview),
+                format!("    {argument_preview}"),
                 Style::default().fg(theme.text_muted),
             )));
         }
@@ -325,11 +322,7 @@ fn normalize_tool_name(name: &str) -> String {
     name.trim().to_ascii_lowercase().replace('-', "_")
 }
 
-fn tool_argument_preview(
-    normalized_name: &str,
-    arguments: &str,
-    width: usize,
-) -> Option<String> {
+fn tool_argument_preview(normalized_name: &str, arguments: &str, width: usize) -> Option<String> {
     let raw = arguments.trim();
     let parsed = serde_json::from_str::<Value>(raw).ok();
 
@@ -343,7 +336,7 @@ fn tool_argument_preview(
 
     if matches!(normalized_name, "read" | "readfile" | "read_file") {
         if let Some(path) = parsed.as_ref().and_then(extract_path) {
-            return Some(format_preview_line(&format!("→ {}", path), width));
+            return Some(format_preview_line(&format!("→ {path}"), width));
         }
     }
 
@@ -352,7 +345,7 @@ fn tool_argument_preview(
         "write" | "writefile" | "write_file" | "edit" | "editfile" | "edit_file"
     ) {
         if let Some(path) = parsed.as_ref().and_then(extract_path) {
-            return Some(format_preview_line(&format!("← {}", path), width));
+            return Some(format_preview_line(&format!("← {path}"), width));
         }
     }
 
@@ -417,7 +410,7 @@ fn format_preview_line(line: &str, max_chars: usize) -> String {
         return trimmed.to_string();
     }
     let truncated: String = trimmed.chars().take(max_chars.saturating_sub(1)).collect();
-    format!("{}…", truncated)
+    format!("{truncated}…")
 }
 
 #[cfg(test)]
@@ -459,7 +452,10 @@ mod tests {
         let width = 60;
         let lines = render(
             width,
-            &format!("{{\"command\":\"{}\"}}", "rm -rf /tmp/scratch && ".repeat(10)),
+            &format!(
+                "{{\"command\":\"{}\"}}",
+                "rm -rf /tmp/scratch && ".repeat(10)
+            ),
             &format!("MARKA {}", "tail ".repeat(100)),
             true,
         );

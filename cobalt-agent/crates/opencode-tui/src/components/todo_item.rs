@@ -8,12 +8,18 @@ use ratatui::{
 
 use crate::context::TodoStatus;
 
+/// Todo item.
+#[derive(Debug)]
 pub struct TodoItem {
+    /// Content.
     pub content: String,
+    /// Status.
     pub status: TodoStatus,
 }
 
 impl TodoItem {
+    #[must_use]
+    /// New.
     pub fn new(content: &str, status: TodoStatus) -> Self {
         Self {
             content: content.to_string(),
@@ -21,7 +27,8 @@ impl TodoItem {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let (icon, color) = match &self.status {
             TodoStatus::Pending => ("○", ratatui::style::Color::Gray),
             TodoStatus::InProgress => ("◐", ratatui::style::Color::Yellow),

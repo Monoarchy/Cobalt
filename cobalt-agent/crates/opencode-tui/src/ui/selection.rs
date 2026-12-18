@@ -8,7 +8,7 @@ use unicode_width::UnicodeWidthChar;
 /// - Middle rows: entire line
 /// - Last row: from start of line to end column
 /// - Single row: from start column to end column
-
+#[derive(Debug)]
 pub struct Selection {
     /// Anchor point (where mouse-down happened).
     anchor: Option<(u16, u16)>,
@@ -19,7 +19,9 @@ pub struct Selection {
 }
 
 impl Selection {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self {
             anchor: None,
             cursor: None,
@@ -28,43 +30,45 @@ impl Selection {
     }
 
     /// Begin a new selection at (row, col).
-    pub fn start(&mut self, row: u16, col: u16) {
+    pub const fn start(&mut self, row: u16, col: u16) {
         self.anchor = Some((row, col));
         self.cursor = Some((row, col));
         self.dragging = true;
     }
 
     /// Update the drag endpoint.
-    pub fn update(&mut self, row: u16, col: u16) {
+    pub const fn update(&mut self, row: u16, col: u16) {
         if self.dragging {
             self.cursor = Some((row, col));
         }
     }
 
     /// Mouse button released — keep the selection visible but stop tracking.
-    pub fn finalize(&mut self) {
+    pub const fn finalize(&mut self) {
         self.dragging = false;
     }
 
     /// Dismiss the selection entirely.
-    pub fn clear(&mut self) {
+    pub const fn clear(&mut self) {
         self.anchor = None;
         self.cursor = None;
         self.dragging = false;
     }
 
     /// True if there is a visible selection (dragging or finalized).
-    pub fn is_active(&self) -> bool {
+    #[must_use]
+    pub const fn is_active(&self) -> bool {
         self.anchor.is_some() && self.cursor.is_some()
     }
 
     /// True if the user is currently dragging.
-    pub fn is_selecting(&self) -> bool {
+    #[must_use]
+    pub const fn is_selecting(&self) -> bool {
         self.dragging
     }
 
     /// Returns the normalized range: (top-left, bottom-right) in reading order.
-    fn range(&self) -> Option<((u16, u16), (u16, u16))> {
+    const fn range(&self) -> Option<((u16, u16), (u16, u16))> {
         match (self.anchor, self.cursor) {
             (Some(a), Some(b)) => {
                 if a.0 < b.0 || (a.0 == b.0 && a.1 <= b.1) {
@@ -78,10 +82,10 @@ impl Selection {
     }
 
     /// Test whether a specific cell is inside the selection.
-    pub fn is_selected(&self, row: u16, col: u16) -> bool {
-        let ((r0, c0), (r1, c1)) = match self.range() {
-            Some(r) => r,
-            None => return false,
+    #[must_use]
+    pub const fn is_selected(&self, row: u16, col: u16) -> bool {
+        let Some(((r0, c0), (r1, c1))) = self.range() else {
+            return false;
         };
 
         if row < r0 || row > r1 {
@@ -113,17 +117,15 @@ impl Selection {
     where
         F: Fn(u16) -> Option<String>,
     {
-        let ((r0, c0), (r1, c1)) = match self.range() {
-            Some(r) => r,
-            None => return String::new(),
+        let Some(((r0, c0), (r1, c1))) = self.range() else {
+            return String::new();
         };
 
         let mut result = String::new();
 
         for row in r0..=r1 {
-            let line = match get_line(row) {
-                Some(l) => l,
-                None => continue,
+            let Some(line) = get_line(row) else {
+                continue;
             };
 
             let selected = if r0 == r1 {
@@ -159,7 +161,7 @@ fn slice_by_columns(line: &str, start_col: usize, end_col_exclusive: usize) -> S
     if start >= end || start >= line.len() {
         return String::new();
     }
-    line[start..end].to_string()
+    line.get(start..end).map_or_else(String::new, str::to_owned)
 }
 
 fn slice_from_column(line: &str, start_col: usize) -> String {
@@ -167,7 +169,7 @@ fn slice_from_column(line: &str, start_col: usize) -> String {
     if start >= line.len() {
         return String::new();
     }
-    line[start..].to_string()
+    line.get(start..).map_or_else(String::new, str::to_owned)
 }
 
 fn slice_to_column(line: &str, end_col_exclusive: usize) -> String {
@@ -175,7 +177,7 @@ fn slice_to_column(line: &str, end_col_exclusive: usize) -> String {
     if end == 0 {
         return String::new();
     }
-    line[..end].to_string()
+    line.get(..end).map_or_else(String::new, str::to_owned)
 }
 
 fn byte_index_for_column_start(line: &str, target_col: usize) -> usize {

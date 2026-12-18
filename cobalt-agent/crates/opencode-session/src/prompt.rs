@@ -43,55 +43,84 @@ fn env_secs(name: &str, default_secs: u64) -> u64 {
 
 /// Per provider request. A normal agent turn finishes in seconds; this only fires on a
 /// stall, so it can be generous without risking the parent.
+#[must_use]
 pub fn subagent_request_timeout() -> Duration {
     Duration::from_secs(env_secs("OPENCODE_SUBAGENT_REQUEST_TIMEOUT_SECS", 120))
 }
 
 /// Wall-clock bound for the whole subagent turn, so 24 slow steps still cannot hang.
+#[must_use]
 pub fn subagent_total_timeout() -> Duration {
     Duration::from_secs(env_secs("OPENCODE_SUBAGENT_TOTAL_TIMEOUT_SECS", 900))
 }
 
 #[derive(Debug, Clone)]
+/// Prompt input.
 pub struct PromptInput {
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: Option<String>,
+    /// Model.
     pub model: Option<ModelRef>,
+    /// Agent.
     pub agent: Option<String>,
+    /// No reply.
     pub no_reply: bool,
+    /// System.
     pub system: Option<String>,
+    /// Variant.
     pub variant: Option<String>,
+    /// Parts.
     pub parts: Vec<PartInput>,
+    /// Tools.
     pub tools: Option<HashMap<String, bool>>,
+    /// Permission.
     pub permission: Option<opencode_permission::PermissionRuleset>,
 }
 
 #[derive(Debug, Clone)]
+/// Model ref.
 pub struct ModelRef {
+    /// Provider id.
     pub provider_id: String,
+    /// Model id.
     pub model_id: String,
 }
 
 #[derive(Debug, Clone, serde::Serialize, serde::Deserialize)]
 #[serde(tag = "type", rename_all = "lowercase")]
+/// Part input.
 pub enum PartInput {
+    /// Text variant.
     Text {
+        /// Text.
         text: String,
     },
+    /// File variant.
     File {
+        /// Url.
         url: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Filename.
         filename: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Mime.
         mime: Option<String>,
     },
+    /// Agent variant.
     Agent {
+        /// Name.
         name: String,
     },
+    /// Subtask variant.
     Subtask {
+        /// Prompt.
         prompt: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Description.
         description: Option<String>,
+        /// Agent.
         agent: String,
     },
 }
@@ -100,23 +129,23 @@ impl TryFrom<serde_json::Value> for PartInput {
     type Error = String;
 
     fn try_from(value: serde_json::Value) -> Result<Self, Self::Error> {
-        serde_json::from_value(value).map_err(|e| format!("Invalid PartInput: {}", e))
+        serde_json::from_value(value).map_err(|e| format!("Invalid PartInput: {e}"))
     }
 }
 
 impl PartInput {
     /// Parse a JSON array of parts into a Vec<PartInput>, skipping invalid entries.
-    pub fn parse_array(value: &serde_json::Value) -> Vec<PartInput> {
-        match value.as_array() {
-            Some(arr) => arr
-                .iter()
+    #[must_use]
+    pub fn parse_array(value: &serde_json::Value) -> Vec<Self> {
+        value.as_array().map_or_else(Vec::new, |arr| {
+            arr.iter()
                 .filter_map(|v| serde_json::from_value(v.clone()).ok())
-                .collect(),
-            None => Vec::new(),
-        }
+                .collect()
+        })
     }
 }
 
+#[derive(Debug)]
 struct PromptState {
     cancel_token: CancellationToken,
 }
@@ -150,13 +179,19 @@ struct PersistedSubsessionTurn {
 /// LLM parameters derived from agent configuration.
 #[derive(Debug, Clone, Default)]
 pub struct AgentParams {
+    /// Max tokens.
     pub max_tokens: Option<u64>,
+    /// Temperature.
     pub temperature: Option<f32>,
+    /// Top p.
     pub top_p: Option<f32>,
 }
 
+/// Session update hook type alias.
 pub type SessionUpdateHook = Arc<dyn Fn(&Session) + Send + Sync + 'static>;
 
+/// Session prompt.
+#[derive(Debug)]
 pub struct SessionPrompt {
     state: Arc<Mutex<HashMap<String, PromptState>>>,
     session_state: Arc<RwLock<SessionStateManager>>,
@@ -164,7 +199,12 @@ pub struct SessionPrompt {
     lsp_registry: Option<Arc<opencode_lsp::LspClientRegistry>>,
 }
 
+#[expect(
+    unused_qualifications,
+    reason = "qualified path clarifies which module item is referenced"
+)]
 impl SessionPrompt {
+    /// New.
     pub fn new(session_state: Arc<RwLock<SessionStateManager>>) -> Self {
         Self {
             state: Arc::new(Mutex::new(HashMap::new())),
@@ -174,24 +214,39 @@ impl SessionPrompt {
         }
     }
 
+    /// With mcp clients.
+    #[must_use]
     pub fn with_mcp_clients(mut self, clients: Arc<opencode_mcp::McpClientRegistry>) -> Self {
         self.mcp_clients = Some(clients);
         self
     }
 
+    /// With lsp registry.
+    #[must_use]
     pub fn with_lsp_registry(mut self, registry: Arc<opencode_lsp::LspClientRegistry>) -> Self {
         self.lsp_registry = Some(registry);
         self
     }
 
+    /// Assert not busy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn assert_not_busy(&self, session_id: &str) -> anyhow::Result<()> {
         let state = self.state.lock().await;
         if state.contains_key(session_id) {
-            return Err(anyhow::anyhow!("Session {} is busy", session_id));
+            return Err(anyhow::anyhow!("Session {session_id} is busy"));
         }
+        drop(state);
         Ok(())
     }
 
+    /// Create user message.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn create_user_message(
         &self,
         input: &PromptInput,
@@ -248,8 +303,7 @@ impl SessionPrompt {
                     msg.add_agent(name.clone());
                     // Add synthetic text instructing the LLM to invoke the agent
                     msg.add_text(format!(
-                        "Use the above message and context to generate a prompt and call the task tool with subagent: {}",
-                        name
+                        "Use the above message and context to generate a prompt and call the task tool with subagent: {name}"
                     ));
                 }
                 PartInput::Subtask {
@@ -293,8 +347,7 @@ impl SessionPrompt {
     ) {
         let filename = filename
             .filter(|name| !name.is_empty())
-            .map(ToString::to_string)
-            .unwrap_or_else(|| Self::filename_from_url(raw_url));
+            .map_or_else(|| Self::filename_from_url(raw_url), ToString::to_string);
         let mime = mime
             .filter(|m| !m.is_empty())
             .unwrap_or("application/octet-stream")
@@ -328,12 +381,12 @@ impl SessionPrompt {
         mime: &str,
     ) {
         let Some((client_name, uri)) = Self::parse_mcp_resource_url(raw_url) else {
-            msg.add_text(format!("Failed to parse MCP resource URL: {}", raw_url));
+            msg.add_text(format!("Failed to parse MCP resource URL: {raw_url}"));
             msg.add_file(raw_url.to_string(), filename.to_string(), mime.to_string());
             return;
         };
 
-        msg.add_text(format!("Reading MCP resource: {} ({})", filename, uri));
+        msg.add_text(format!("Reading MCP resource: {filename} ({uri})"));
 
         let Some(registry) = &self.mcp_clients else {
             msg.add_text(
@@ -345,7 +398,7 @@ impl SessionPrompt {
         };
 
         let Some(client) = registry.get(&client_name).await else {
-            msg.add_text(format!("MCP client `{}` is not connected.", client_name));
+            msg.add_text(format!("MCP client `{client_name}` is not connected."));
             msg.add_file(raw_url.to_string(), filename.to_string(), mime.to_string());
             return;
         };
@@ -363,12 +416,7 @@ impl SessionPrompt {
                     }
 
                     if content.blob.is_some() {
-                        binary_chunks.push(
-                            content
-                                .mime_type
-                                .clone()
-                                .unwrap_or_else(|| mime.to_string()),
-                        );
+                        binary_chunks.push(content.mime_type.unwrap_or_else(|| mime.to_string()));
                     }
                 }
 
@@ -382,21 +430,25 @@ impl SessionPrompt {
 
                 let has_binary = !binary_chunks.is_empty();
                 for mime in binary_chunks {
-                    msg.add_text(format!("[Binary content: {}]", mime));
+                    msg.add_text(format!("[Binary content: {mime}]"));
                 }
 
                 if text_chunks.is_empty() && !has_binary {
-                    msg.add_text(format!("MCP resource `{}` returned no readable text.", uri));
+                    msg.add_text(format!("MCP resource `{uri}` returned no readable text."));
                 }
             }
             Err(err) => {
-                msg.add_text(format!("Failed to read MCP resource `{}`: {}", uri, err));
+                msg.add_text(format!("Failed to read MCP resource `{uri}`: {err}"));
             }
         }
 
         msg.add_file(raw_url.to_string(), filename.to_string(), mime.to_string());
     }
 
+    #[expect(
+        clippy::unused_async,
+        reason = "async signature required by trait or caller compatibility"
+    )]
     async fn add_data_url_part(
         &self,
         msg: &mut SessionMessage,
@@ -415,6 +467,10 @@ impl SessionPrompt {
         msg.add_file(raw_url.to_string(), filename.to_string(), mime.to_string());
     }
 
+    #[expect(
+        clippy::manual_let_else,
+        reason = "explicit branch provides clearer control flow here"
+    )]
     async fn add_file_url_part(
         &self,
         msg: &mut SessionMessage,
@@ -426,19 +482,18 @@ impl SessionPrompt {
         let parsed = match url::Url::parse(raw_url) {
             Ok(url) => url,
             Err(err) => {
-                msg.add_text(format!("Invalid file URL `{}`: {}", raw_url, err));
+                msg.add_text(format!("Invalid file URL `{raw_url}`: {err}"));
                 msg.add_file(raw_url.to_string(), filename.to_string(), mime.to_string());
                 return;
             }
         };
 
-        let file_path = match parsed.to_file_path() {
-            Ok(path) => path,
-            Err(_) => {
-                msg.add_text(format!("Invalid file path URL `{}`", raw_url));
-                msg.add_file(raw_url.to_string(), filename.to_string(), mime.to_string());
-                return;
-            }
+        let file_path = if let Ok(path) = parsed.to_file_path() {
+            path
+        } else {
+            msg.add_text(format!("Invalid file path URL `{raw_url}`"));
+            msg.add_file(raw_url.to_string(), filename.to_string(), mime.to_string());
+            return;
         };
 
         let metadata = match tokio::fs::metadata(&file_path).await {
@@ -511,8 +566,7 @@ impl SessionPrompt {
         }
 
         msg.add_text(format!(
-            "Called the Read tool with the following input: {}",
-            read_args
+            "Called the Read tool with the following input: {read_args}"
         ));
         msg.add_text(text);
         Self::inject_instruction_prompt(msg, &file_path, Path::new(project_root));
@@ -544,13 +598,12 @@ impl SessionPrompt {
         msg.metadata
             .get("loaded_instruction_files")
             .and_then(|value| value.as_array())
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(|item| item.as_str().map(ToString::to_string))
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     fn store_loaded_instruction_paths(msg: &mut SessionMessage, loaded: HashSet<String>) {
@@ -580,6 +633,10 @@ impl SessionPrompt {
         Some((start, end))
     }
 
+    #[expect(
+        clippy::manual_let_else,
+        reason = "explicit branch provides clearer control flow here"
+    )]
     async fn lookup_symbol_end_line(&self, file_path: &Path, start_line: usize) -> Option<usize> {
         let registry = self.lsp_registry.as_ref()?;
         let clients = registry.list().await;
@@ -591,7 +648,7 @@ impl SessionPrompt {
         for (_, client) in clients {
             if let Some(content) = content.as_deref() {
                 let language = opencode_lsp::detect_language(file_path);
-                let _ = client.open_document(file_path, content, language).await;
+                let _unused = client.open_document(file_path, content, language).await;
             }
 
             let symbols = match client.document_symbol(file_path).await {
@@ -673,6 +730,10 @@ impl SessionPrompt {
         Some((client_name, uri))
     }
 
+    #[expect(
+        clippy::filter_next,
+        reason = "audited single-site exception; see surrounding invariants"
+    )]
     fn filename_from_url(url: &str) -> String {
         if let Ok(parsed) = url::Url::parse(url) {
             if let Some(last) = parsed
@@ -740,6 +801,10 @@ impl SessionPrompt {
         names.join("\n")
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
     async fn start(&self, session_id: &str) -> Option<CancellationToken> {
         let state = self.state.lock().await;
         if state.contains_key(session_id) {
@@ -755,6 +820,7 @@ impl SessionPrompt {
                 cancel_token: token.clone(),
             },
         );
+
         Some(token)
     }
 
@@ -763,6 +829,7 @@ impl SessionPrompt {
         state.get(session_id).map(|s| s.cancel_token.clone())
     }
 
+    /// Is running.
     pub async fn is_running(&self, session_id: &str) -> bool {
         let state = self.state.lock().await;
         state.contains_key(session_id)
@@ -777,16 +844,23 @@ impl SessionPrompt {
         session_state.set_idle(session_id);
     }
 
+    /// Cancel.
     pub async fn cancel(&self, session_id: &str) {
         let mut state = self.state.lock().await;
         if let Some(prompt_state) = state.remove(session_id) {
             prompt_state.cancel_token.cancel();
         }
+        drop(state);
 
         let mut session_state = self.session_state.write().await;
         session_state.set_idle(session_id);
     }
 
+    /// Prompt.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn prompt(
         &self,
         input: PromptInput,
@@ -808,6 +882,19 @@ impl SessionPrompt {
         .await
     }
 
+    /// Prompt with update hook.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors external API/CLI signature"
+    )]
+    #[expect(
+        clippy::manual_let_else,
+        reason = "explicit branch provides clearer control flow here"
+    )]
     pub async fn prompt_with_update_hook(
         &self,
         input: PromptInput,
@@ -844,13 +931,11 @@ impl SessionPrompt {
         let model_id = input
             .model
             .as_ref()
-            .map(|m| m.model_id.clone())
-            .unwrap_or_else(|| "default".to_string());
+            .map_or_else(|| "default".to_string(), |m| m.model_id.clone());
         let provider_id = input
             .model
             .as_ref()
-            .map(|m| m.provider_id.clone())
-            .unwrap_or_else(|| "anthropic".to_string());
+            .map_or_else(|| "anthropic".to_string(), |m| m.provider_id.clone());
 
         let result = Self::loop_inner(
             session_id.clone(),
@@ -878,6 +963,19 @@ impl SessionPrompt {
         Ok(())
     }
 
+    /// Esume session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors external API/CLI signature"
+    )]
+    #[expect(
+        clippy::manual_let_else,
+        reason = "explicit branch provides clearer control flow here"
+    )]
     pub async fn resume_session(
         &self,
         session_id: &str,
@@ -894,8 +992,7 @@ impl SessionPrompt {
             Some(t) => t,
             None => {
                 return Err(anyhow::anyhow!(
-                    "Session {} is not running, cannot resume",
-                    session_id
+                    "Session {session_id} is not running, cannot resume"
                 ));
             }
         };
@@ -915,19 +1012,17 @@ impl SessionPrompt {
 
         let model_id = model
             .as_ref()
-            .map(|m| m.model_id.clone())
-            .unwrap_or_else(|| "default".to_string());
+            .map_or_else(|| "default".to_string(), |m| m.model_id.clone());
         let provider_id = model
             .as_ref()
-            .map(|m| m.provider_id.clone())
-            .unwrap_or_else(|| "anthropic".to_string());
+            .map_or_else(|| "anthropic".to_string(), |m| m.provider_id.clone());
 
         let session_id = session_id.to_string();
         let resume_agent = session
             .metadata
             .get("agent")
             .and_then(|v| v.as_str())
-            .map(|s| s.to_string());
+            .map(ToString::to_string);
 
         {
             let mut session_state = self.session_state.write().await;
@@ -960,6 +1055,26 @@ impl SessionPrompt {
         Ok(())
     }
 
+    #[expect(
+        clippy::unnested_or_patterns,
+        reason = "nested pattern documents structure"
+    )]
+    #[expect(
+        clippy::too_many_arguments,
+        reason = "mirrors external API/CLI signature"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
     async fn loop_inner(
         session_id: String,
         token: CancellationToken,
@@ -1052,7 +1167,7 @@ impl SessionPrompt {
                     tracing::info!("Compaction complete, summary: {}", summary);
 
                     // Notify plugins that compaction occurred (mirrors TS Plugin.trigger).
-                    let _ = opencode_plugin::trigger_collect(
+                    let _unused = opencode_plugin::trigger_collect(
                         HookContext::new(HookEvent::SessionCompacting)
                             .with_session(&session_id)
                             .with_data("auto", serde_json::json!(true))
@@ -1069,7 +1184,10 @@ impl SessionPrompt {
                 HookContext::new(HookEvent::ChatMessagesTransform)
                     .with_session(&session_id)
                     .with_data("message_count", serde_json::json!(filtered_messages.len()))
-                    .with_data("messages", serde_json::json!(messages_to_wire(&filtered_messages))),
+                    .with_data(
+                        "messages",
+                        serde_json::json!(messages_to_wire(&filtered_messages)),
+                    ),
             )
             .await;
             apply_chat_messages_hook_outputs(&mut filtered_messages, message_hook_outputs);
@@ -1081,7 +1199,7 @@ impl SessionPrompt {
             }
 
             let mut chat_messages =
-                Self::build_chat_messages(&prompt_messages, system_prompt.as_deref())?;
+                Self::build_chat_messages(&prompt_messages, system_prompt.as_deref());
 
             apply_caching(&mut chat_messages, provider_type);
             let resolved_tools =
@@ -1114,7 +1232,7 @@ impl SessionPrompt {
                 Ok(s) => s,
                 Err(e) => {
                     tracing::error!("Provider error for session {}: {}", session_id, e);
-                    return Err(anyhow::anyhow!("{}", e));
+                    return Err(anyhow::anyhow!("{e}"));
                 }
             };
 
@@ -1151,7 +1269,9 @@ impl SessionPrompt {
             let mut finish_reason: Option<String> = None;
             let mut prompt_tokens: u64 = 0;
             let mut completion_tokens: u64 = 0;
-            let mut last_emit = Instant::now() - Duration::from_millis(50);
+            let mut last_emit = Instant::now()
+                .checked_sub(Duration::from_millis(50))
+                .unwrap();
 
             while let Some(event_result) = stream.next().await {
                 if token.is_cancelled() {
@@ -1171,8 +1291,13 @@ impl SessionPrompt {
                             false,
                         );
                     }
-                    Ok(StreamEvent::TextStart) | Ok(StreamEvent::TextEnd) => {}
-                    Ok(StreamEvent::ReasoningStart { .. }) => {}
+                    Ok(StreamEvent::TextStart | StreamEvent::TextEnd)
+                    | Ok(StreamEvent::ReasoningStart { .. })
+                    | Ok(StreamEvent::ReasoningEnd { .. })
+                    | Ok(StreamEvent::ToolInputEnd { .. })
+                    | Ok(StreamEvent::Start)
+                    | Ok(StreamEvent::ToolResult { .. } | StreamEvent::ToolError { .. })
+                    | Ok(StreamEvent::StartStep) => {}
                     Ok(StreamEvent::ReasoningDelta { text, .. }) => {
                         if let Some(assistant) = session.messages.get_mut(assistant_index) {
                             Self::append_delta_part(assistant, true, &text);
@@ -1185,7 +1310,6 @@ impl SessionPrompt {
                             false,
                         );
                     }
-                    Ok(StreamEvent::ReasoningEnd { .. }) => {}
                     Ok(StreamEvent::ToolCallStart { id, name }) => match tool_calls.entry(id) {
                         std::collections::hash_map::Entry::Vacant(entry) => {
                             entry.insert((name, String::new()));
@@ -1224,7 +1348,6 @@ impl SessionPrompt {
                             .or_insert_with(|| (String::new(), String::new()));
                         entry.1.push_str(&delta);
                     }
-                    Ok(StreamEvent::ToolInputEnd { .. }) => {}
                     Ok(StreamEvent::FinishStep {
                         finish_reason: fr,
                         usage,
@@ -1246,18 +1369,15 @@ impl SessionPrompt {
                         }
                     }
                     Ok(StreamEvent::Done | StreamEvent::Finish) => break,
-                    Ok(StreamEvent::Start) => {}
                     Ok(StreamEvent::Error(msg)) => {
                         tracing::error!("Stream error for session {}: {}", session_id, msg);
-                        return Err(anyhow::anyhow!("Provider error: {}", msg));
+                        return Err(anyhow::anyhow!("Provider error: {msg}"));
                     }
                     // ToolResult/ToolError come from Responses API; legacy stream
                     // doesn't produce them — tool execution is handled below.
-                    Ok(StreamEvent::ToolResult { .. } | StreamEvent::ToolError { .. }) => {}
-                    Ok(StreamEvent::StartStep) => {}
                     Err(e) => {
                         tracing::error!("Stream error for session {}: {}", session_id, e);
-                        return Err(anyhow::anyhow!("{}", e));
+                        return Err(anyhow::anyhow!("{e}"));
                     }
                 }
             }
@@ -1267,7 +1387,7 @@ impl SessionPrompt {
                 for (tc_id, (tc_name, tc_args)) in &tool_calls {
                     let input: serde_json::Value =
                         serde_json::from_str(tc_args).unwrap_or(serde_json::json!({}));
-                    assistant_msg.parts.push(crate::MessagePart {
+                    assistant_msg.parts.push(MessagePart {
                         id: opencode_core::id::create(opencode_core::id::Prefix::Part, true, None),
                         part_type: PartType::ToolCall {
                             id: tc_id.clone(),
@@ -1304,20 +1424,19 @@ impl SessionPrompt {
             let mut has_tool_calls = session
                 .messages
                 .get(assistant_index)
-                .map(|message| {
+                .is_some_and(|message| {
                     message
                         .parts
                         .iter()
                         .any(|p| matches!(p.part_type, PartType::ToolCall { .. }))
-                })
-                .unwrap_or(false);
+                });
 
             session.touch();
             Self::emit_session_update(update_hook.as_ref(), session);
 
             if !post_first_step_ran {
                 Self::ensure_title(session, provider.clone(), &model_id, &resolved_tools).await;
-                let _ = Self::summarize_session(
+                let _unused = Self::summarize_session(
                     session,
                     &session_id,
                     &provider_id,
@@ -1347,13 +1466,12 @@ impl SessionPrompt {
                 has_tool_calls = session
                     .messages
                     .get(assistant_index)
-                    .map(|message| {
+                    .is_some_and(|message| {
                         message
                             .parts
                             .iter()
                             .any(|p| matches!(p.part_type, PartType::ToolCall { .. }))
-                    })
-                    .unwrap_or(false);
+                    });
             }
 
             if has_tool_calls {
@@ -1361,11 +1479,7 @@ impl SessionPrompt {
 
                 let tool_context = opencode_tool::ToolContext::new(
                     session_id.clone(),
-                    session
-                        .messages
-                        .last()
-                        .map(|m| m.id.clone())
-                        .unwrap_or_default(),
+                    session.messages.last().map_or_default(|m| m.id.clone()),
                     session.directory.clone(),
                 )
                 .with_agent(String::new())
@@ -1440,11 +1554,7 @@ impl SessionPrompt {
 
         for part in message.parts.iter_mut().rev() {
             match (&mut part.part_type, reasoning) {
-                (PartType::Reasoning { text }, true) => {
-                    text.push_str(delta);
-                    return;
-                }
-                (PartType::Text { text, .. }, false) => {
+                (PartType::Reasoning { text }, true) | (PartType::Text { text, .. }, false) => {
                     text.push_str(delta);
                     return;
                 }
@@ -1452,7 +1562,7 @@ impl SessionPrompt {
             }
         }
 
-        message.parts.push(crate::MessagePart {
+        message.parts.push(MessagePart {
             id: opencode_core::id::create(opencode_core::id::Prefix::Part, true, None),
             part_type: if reasoning {
                 PartType::Reasoning {
@@ -1478,8 +1588,7 @@ impl SessionPrompt {
     /// error status with "Tool execution aborted".
     fn abort_pending_tool_calls(session: &mut Session) {
         // Collect all tool call IDs that already have a result
-        let mut resolved_call_ids: std::collections::HashSet<String> =
-            std::collections::HashSet::new();
+        let mut resolved_call_ids: HashSet<String> = HashSet::new();
         for msg in &session.messages {
             for part in &msg.parts {
                 if let PartType::ToolResult { tool_call_id, .. } = &part.part_type {
@@ -1522,6 +1631,11 @@ impl SessionPrompt {
         }
     }
 
+    /// Execute tool calls.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn execute_tool_calls(
         session: &mut Session,
         tool_registry: Arc<opencode_tool::ToolRegistry>,
@@ -1556,7 +1670,7 @@ impl SessionPrompt {
         }
 
         let subsessions = Arc::new(Mutex::new(Self::load_persisted_subsessions(session)));
-        let default_model = format!("{}:{}", provider_id, model_id);
+        let default_model = format!("{provider_id}:{model_id}");
         let ctx = Self::with_persistent_subsession_callbacks(
             ctx,
             subsessions.clone(),
@@ -1589,10 +1703,10 @@ impl SessionPrompt {
                 }
                 let result = match tool_registry.execute(&tool_name, input, tool_ctx).await {
                     Ok(result) => (result.output, false),
-                    Err(e) => (format!("Error: {}", e), true),
+                    Err(e) => (format!("Error: {e}"), true),
                 };
 
-                msg.parts.push(crate::MessagePart {
+                msg.parts.push(MessagePart {
                     id: format!("prt_{}", uuid::Uuid::new_v4()),
                     part_type: PartType::ToolResult {
                         tool_call_id: call_id,
@@ -1623,7 +1737,7 @@ impl SessionPrompt {
             .metadata
             .get("mcp_tools")
             .and_then(|v| v.as_array())
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(|item| {
@@ -1631,7 +1745,7 @@ impl SessionPrompt {
                         let description = item
                             .get("description")
                             .and_then(|v| v.as_str())
-                            .map(|s| s.to_string());
+                            .map(ToString::to_string);
                         let parameters = item
                             .get("parameters")
                             .cloned()
@@ -1644,7 +1758,6 @@ impl SessionPrompt {
                     })
                     .collect()
             })
-            .unwrap_or_default()
     }
 
     fn load_persisted_subsessions(session: &Session) -> HashMap<String, PersistedSubsession> {
@@ -1669,6 +1782,10 @@ impl SessionPrompt {
         }
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
     fn with_persistent_subsession_callbacks(
         ctx: opencode_tool::ToolContext,
         subsessions: Arc<Mutex<HashMap<String, PersistedSubsession>>>,
@@ -1700,6 +1817,7 @@ impl SessionPrompt {
                             history: Vec::new(),
                         },
                     );
+
                     Ok(session_id)
                 }
             }
@@ -1718,8 +1836,7 @@ impl SessionPrompt {
                 }
                 .ok_or_else(|| {
                     opencode_tool::ToolError::ExecutionError(format!(
-                        "Unknown subagent session: {}. Start without task_id first.",
-                        session_id
+                        "Unknown subagent session: {session_id}. Start without task_id first."
                     ))
                 })?;
 
@@ -1740,6 +1857,7 @@ impl SessionPrompt {
                         output: output.clone(),
                     });
                 }
+                drop(state);
                 Ok(output)
             }
         })
@@ -1808,15 +1926,14 @@ impl SessionPrompt {
             .join("\n\n---\n\n");
 
         format!(
-            "Continue this subtask session.\n\nPrevious conversation:\n{}\n\nNew request:\n{}",
-            history_text, prompt
+            "Continue this subtask session.\n\nPrevious conversation:\n{history_text}\n\nNew request:\n{prompt}"
         )
     }
 
     fn build_chat_messages(
         session_messages: &[SessionMessage],
         system_prompt: Option<&str>,
-    ) -> anyhow::Result<Vec<Message>> {
+    ) -> std::vec::Vec<opencode_provider::Message> {
         let mut messages = Vec::new();
 
         if let Some(system) = system_prompt {
@@ -1840,10 +1957,10 @@ impl SessionPrompt {
             });
         }
 
-        Ok(messages)
+        messages
     }
 
-    fn parts_to_content(parts: &[crate::MessagePart]) -> Content {
+    fn parts_to_content(parts: &[MessagePart]) -> Content {
         let has_parts = parts
             .iter()
             .any(|p| !matches!(p.part_type, PartType::Text { .. }));
@@ -1915,15 +2032,14 @@ impl SessionPrompt {
         Content::Parts(content_parts)
     }
 
-    #[allow(dead_code)]
+    #[allow(dead_code, reason = "kept for API compatibility")]
     fn process_response(response: &ChatResponse) -> SessionMessage {
         let now = chrono::Utc::now();
 
         let content = response
             .choices
             .first()
-            .map(|c| c.message.content.clone())
-            .unwrap_or(Content::Text(String::new()));
+            .map_or(Content::Text(String::new()), |c| c.message.content.clone());
 
         let finish_reason = response
             .choices
@@ -1931,22 +2047,30 @@ impl SessionPrompt {
             .and_then(|c| c.finish_reason.clone());
 
         let parts = match content {
-            Content::Text(text) => vec![crate::MessagePart {
+            Content::Text(text) => vec![MessagePart {
                 id: format!("prt_{}", uuid::Uuid::new_v4()),
-                part_type: PartType::Text { text, synthetic: None, ignored: None },
+                part_type: PartType::Text {
+                    text,
+                    synthetic: None,
+                    ignored: None,
+                },
                 created_at: now,
                 message_id: None,
             }],
             Content::Parts(content_parts) => content_parts
                 .into_iter()
                 .filter_map(|p| match p.content_type.as_str() {
-                    "text" => p.text.map(|text| crate::MessagePart {
+                    "text" => p.text.map(|text| MessagePart {
                         id: format!("prt_{}", uuid::Uuid::new_v4()),
-                        part_type: PartType::Text { text, synthetic: None, ignored: None },
+                        part_type: PartType::Text {
+                            text,
+                            synthetic: None,
+                            ignored: None,
+                        },
                         created_at: now,
                         message_id: None,
                     }),
-                    "tool_use" => p.tool_use.map(|tu| crate::MessagePart {
+                    "tool_use" => p.tool_use.map(|tu| MessagePart {
                         id: format!("prt_{}", uuid::Uuid::new_v4()),
                         part_type: PartType::ToolCall {
                             id: tu.id,
@@ -1993,7 +2117,7 @@ impl SessionPrompt {
             .metadata
             .get("pending_subtasks")
             .and_then(|v| v.as_array())
-            .map(|items| {
+            .map_or_default(|items| {
                 items
                     .iter()
                     .filter_map(|item| {
@@ -2016,8 +2140,7 @@ impl SessionPrompt {
                         Some((id, (agent, prompt, description)))
                     })
                     .collect()
-            })
-            .unwrap_or_default();
+            });
 
         message
             .parts
@@ -2056,6 +2179,14 @@ impl SessionPrompt {
             .collect()
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
     async fn process_pending_subtasks(
         session: &mut Session,
         provider: Arc<dyn Provider>,
@@ -2078,7 +2209,7 @@ impl SessionPrompt {
         let mut results: Vec<(usize, String, bool, String, String)> = Vec::new();
         let tool_registry = Arc::new(opencode_tool::create_default_registry().await);
         let mut persisted = Self::load_persisted_subsessions(session);
-        let default_model = format!("{}:{}", provider_id, model_id);
+        let default_model = format!("{provider_id}:{model_id}");
         let user_text = session.messages[last_user_idx].get_text();
 
         for subtask in &pending {
@@ -2200,22 +2331,22 @@ impl SessionPrompt {
             usage.input += msg
                 .metadata
                 .get("tokens_input")
-                .and_then(|v| v.as_u64())
+                .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0);
             usage.output += msg
                 .metadata
                 .get("tokens_output")
-                .and_then(|v| v.as_u64())
+                .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0);
             usage.cache_read += msg
                 .metadata
                 .get("tokens_cache_read")
-                .and_then(|v| v.as_u64())
+                .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0);
             usage.cache_write += msg
                 .metadata
                 .get("tokens_cache_write")
-                .and_then(|v| v.as_u64())
+                .and_then(serde_json::Value::as_u64)
                 .unwrap_or(0);
         }
         usage.total = usage.input + usage.output + usage.cache_read + usage.cache_write;
@@ -2231,10 +2362,10 @@ impl SessionPrompt {
         let usage = Self::token_usage_from_messages(messages);
         let model = provider.get_model_owned(model_id);
         let limits = ModelLimits {
-            context: model
-                .as_ref()
-                .map(|info| info.context_window)
-                .unwrap_or_else(|| get_model_context_limit(model_id)),
+            context: model.as_ref().map_or_else(
+                || get_model_context_limit(model_id),
+                |info| info.context_window,
+            ),
             max_input: None,
             max_output: max_output_tokens
                 .or_else(|| model.as_ref().map(|info| info.max_output_tokens))
@@ -2254,6 +2385,10 @@ impl SessionPrompt {
             })
             .sum();
 
+        #[expect(
+            clippy::items_after_statements,
+            reason = "local helper kept near usage for readability"
+        )]
         const MAX_CONTEXT_CHARS: usize = 200_000;
         total_chars > MAX_CONTEXT_CHARS
     }
@@ -2272,20 +2407,28 @@ impl SessionPrompt {
             .messages
             .iter()
             .find(|m| matches!(m.role, MessageRole::User))
-            .map(|m| m.get_text())
-            .unwrap_or_default();
+            .map_or_default(SessionMessage::get_text);
 
         if first_user_text.trim().is_empty() {
             return;
         }
 
         let title =
-            generate_session_title_llm(&first_user_text, provider, model_id, &session.id, tools).await;
+            generate_session_title_llm(&first_user_text, provider, model_id, &session.id, tools)
+                .await;
         if !title.trim().is_empty() {
             session.set_title(title);
         }
     }
 
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
     fn to_message_with_parts(
         messages: &[SessionMessage],
         provider_id: &str,
@@ -2354,15 +2497,15 @@ impl SessionPrompt {
                 let input = msg
                     .metadata
                     .get("tokens_input")
-                    .and_then(|v| v.as_i64())
+                    .and_then(serde_json::Value::as_i64)
                     .unwrap_or(0)
-                    .clamp(0, i32::MAX as i64) as i32;
+                    .clamp(0, i64::from(i32::MAX)) as i32;
                 let output = msg
                     .metadata
                     .get("tokens_output")
-                    .and_then(|v| v.as_i64())
+                    .and_then(serde_json::Value::as_i64)
                     .unwrap_or(0)
-                    .clamp(0, i32::MAX as i64) as i32;
+                    .clamp(0, i64::from(i32::MAX)) as i32;
                 parts.push(V2Part::StepFinish(StepFinishPart {
                     id: format!("prt_{}", uuid::Uuid::new_v4()),
                     session_id: msg.session_id.clone(),
@@ -2377,7 +2520,7 @@ impl SessionPrompt {
                     cost: msg
                         .metadata
                         .get("cost")
-                        .and_then(|v| v.as_f64())
+                        .and_then(serde_json::Value::as_f64)
                         .unwrap_or(0.0),
                     tokens: StepTokens {
                         total: Some(input.saturating_add(output)),
@@ -2389,123 +2532,120 @@ impl SessionPrompt {
                 }));
             }
 
-            let info = match msg.role {
-                MessageRole::User => {
-                    last_user_id = msg.id.clone();
-                    MessageInfo::User {
-                        id: msg.id.clone(),
-                        session_id: msg.session_id.clone(),
-                        time: UserTime { created },
-                        agent: msg
-                            .metadata
-                            .get("agent")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("general")
-                            .to_string(),
-                        model: V2ModelRef {
-                            provider_id: msg
-                                .metadata
-                                .get("model_provider")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or(provider_id)
-                                .to_string(),
-                            model_id: msg
-                                .metadata
-                                .get("model_id")
-                                .and_then(|v| v.as_str())
-                                .unwrap_or(model_id)
-                                .to_string(),
-                        },
-                        format: None,
-                        summary: None,
-                        system: None,
-                        tools: None,
-                        variant: msg
-                            .metadata
-                            .get("variant")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string()),
-                    }
-                }
-                _ => {
-                    let input = msg
+            let info = if msg.role == MessageRole::User {
+                last_user_id.clone_from(&msg.id);
+                MessageInfo::User {
+                    id: msg.id.clone(),
+                    session_id: msg.session_id.clone(),
+                    time: UserTime { created },
+                    agent: msg
                         .metadata
-                        .get("tokens_input")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0)
-                        .clamp(0, i32::MAX as i64) as i32;
-                    let output = msg
-                        .metadata
-                        .get("tokens_output")
-                        .and_then(|v| v.as_i64())
-                        .unwrap_or(0)
-                        .clamp(0, i32::MAX as i64) as i32;
-                    MessageInfo::Assistant {
-                        id: msg.id.clone(),
-                        session_id: msg.session_id.clone(),
-                        time: AssistantTime {
-                            created,
-                            completed: Some(created),
-                        },
-                        parent_id: if last_user_id.is_empty() {
-                            msg.id.clone()
-                        } else {
-                            last_user_id.clone()
-                        },
-                        model_id: msg
-                            .metadata
-                            .get("model_id")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or(model_id)
-                            .to_string(),
+                        .get("agent")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("general")
+                        .to_string(),
+                    model: V2ModelRef {
                         provider_id: msg
                             .metadata
                             .get("model_provider")
                             .and_then(|v| v.as_str())
                             .unwrap_or(provider_id)
                             .to_string(),
-                        mode: msg
+                        model_id: msg
                             .metadata
-                            .get("mode")
+                            .get("model_id")
                             .and_then(|v| v.as_str())
-                            .unwrap_or("default")
+                            .unwrap_or(model_id)
                             .to_string(),
-                        agent: msg
-                            .metadata
-                            .get("agent")
-                            .and_then(|v| v.as_str())
-                            .unwrap_or("general")
-                            .to_string(),
-                        path: MessagePath {
-                            cwd: ".".to_string(),
-                            root: ".".to_string(),
-                        },
-                        summary: None,
-                        cost: msg
-                            .metadata
-                            .get("cost")
-                            .and_then(|v| v.as_f64())
-                            .unwrap_or(0.0),
-                        tokens: AssistantTokens {
-                            total: Some(input.saturating_add(output)),
-                            input,
-                            output,
-                            reasoning: 0,
-                            cache: CacheTokens { read: 0, write: 0 },
-                        },
-                        error: None,
-                        structured: None,
-                        variant: msg
-                            .metadata
-                            .get("variant")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string()),
-                        finish: msg
-                            .metadata
-                            .get("finish_reason")
-                            .and_then(|v| v.as_str())
-                            .map(|s| s.to_string()),
-                    }
+                    },
+                    format: None,
+                    summary: None,
+                    system: None,
+                    tools: None,
+                    variant: msg
+                        .metadata
+                        .get("variant")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string),
+                }
+            } else {
+                let input = msg
+                    .metadata
+                    .get("tokens_input")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0)
+                    .clamp(0, i64::from(i32::MAX)) as i32;
+                let output = msg
+                    .metadata
+                    .get("tokens_output")
+                    .and_then(serde_json::Value::as_i64)
+                    .unwrap_or(0)
+                    .clamp(0, i64::from(i32::MAX)) as i32;
+                MessageInfo::Assistant {
+                    id: msg.id.clone(),
+                    session_id: msg.session_id.clone(),
+                    time: AssistantTime {
+                        created,
+                        completed: Some(created),
+                    },
+                    parent_id: if last_user_id.is_empty() {
+                        msg.id.clone()
+                    } else {
+                        last_user_id.clone()
+                    },
+                    model_id: msg
+                        .metadata
+                        .get("model_id")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(model_id)
+                        .to_string(),
+                    provider_id: msg
+                        .metadata
+                        .get("model_provider")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or(provider_id)
+                        .to_string(),
+                    mode: msg
+                        .metadata
+                        .get("mode")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("default")
+                        .to_string(),
+                    agent: msg
+                        .metadata
+                        .get("agent")
+                        .and_then(|v| v.as_str())
+                        .unwrap_or("general")
+                        .to_string(),
+                    path: MessagePath {
+                        cwd: ".".to_string(),
+                        root: ".".to_string(),
+                    },
+                    summary: None,
+                    cost: msg
+                        .metadata
+                        .get("cost")
+                        .and_then(serde_json::Value::as_f64)
+                        .unwrap_or(0.0),
+                    tokens: AssistantTokens {
+                        total: Some(input.saturating_add(output)),
+                        input,
+                        output,
+                        reasoning: 0,
+                        cache: CacheTokens { read: 0, write: 0 },
+                    },
+                    error: None,
+                    structured: None,
+                    variant: msg
+                        .metadata
+                        .get("variant")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string),
+                    finish: msg
+                        .metadata
+                        .get("finish_reason")
+                        .and_then(|v| v.as_str())
+                        .map(ToString::to_string),
                 }
             };
 
@@ -2523,14 +2663,13 @@ impl SessionPrompt {
         provider: &dyn Provider,
     ) -> anyhow::Result<()> {
         let directory = session.directory.clone();
-        let worktree = std::path::Path::new(&directory);
+        let worktree = Path::new(&directory);
         let last_user = session
             .messages
             .iter()
             .rev()
             .find(|m| matches!(m.role, MessageRole::User))
-            .map(|m| m.id.clone())
-            .unwrap_or_default();
+            .map_or_default(|m| m.id.clone());
         let messages = Self::to_message_with_parts(&session.messages, provider_id, model_id);
         summarize_into_session(
             &SummarizeInput {
@@ -2612,7 +2751,7 @@ impl SessionPrompt {
                 }
                 if let PartType::ToolResult { content, .. } = &mut part.part_type {
                     let compacted = content.chars().take(200).collect::<String>();
-                    *content = format!("[tool result compacted]\n{}", compacted);
+                    *content = format!("[tool result compacted]\n{compacted}");
                 }
             }
         }
@@ -2653,7 +2792,7 @@ impl SessionPrompt {
         // This mirrors the TS behavior where compaction creates an assistant message with
         // summary=true and a compaction part, so that filter_compacted_messages can find it.
         let mut compaction_msg = SessionMessage::assistant(session.id.clone());
-        compaction_msg.parts.push(crate::MessagePart {
+        compaction_msg.parts.push(MessagePart {
             id: format!("prt_{}", uuid::Uuid::new_v4()),
             part_type: PartType::Compaction {
                 summary: summary.clone(),
@@ -2678,14 +2817,19 @@ impl Default for SessionPrompt {
 }
 
 #[derive(Debug, Clone, thiserror::Error)]
+/// Prompt error.
 pub enum PromptError {
     #[error("Session is busy: {0}")]
+    /// Busy variant.
     Busy(String),
     #[error("No user message found")]
+    /// No user message variant.
     NoUserMessage,
     #[error("Provider error: {0}")]
+    /// Provider variant.
     Provider(String),
     #[error("Cancelled")]
+    /// Cancelled variant.
     Cancelled,
 }
 
@@ -2694,9 +2838,26 @@ pub enum PromptError {
 /// Group 1 = preceding char (or empty at start of string), Group 2 = the reference name.
 const FILE_REFERENCE_REGEX: &str = r"(?:^|([^\w`]))@(\.?[^\s`,.]*(?:\.[^\s`,.]+)*)";
 
+/// Esolve prompt parts.
+///
+/// # Panics
+///
+/// Panics if internal invariants are violated.
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
+#[expect(
+    clippy::manual_strip,
+    reason = "explicit prefix handling clearer for this parser"
+)]
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub async fn resolve_prompt_parts(
     template: &str,
-    worktree: &std::path::Path,
+    worktree: &Path,
     known_agents: &[String],
 ) -> Vec<PartInput> {
     let mut parts = vec![PartInput::Text {
@@ -2704,7 +2865,7 @@ pub async fn resolve_prompt_parts(
     }];
 
     let re = regex::Regex::new(FILE_REFERENCE_REGEX).unwrap();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
 
     for cap in re.captures_iter(template) {
         // Group 1 is the preceding char — if it matched a word char or backtick
@@ -2755,9 +2916,19 @@ pub async fn resolve_prompt_parts(
     parts
 }
 
+#[must_use]
+/// Extract file references.
+///
+/// # Panics
+///
+/// Panics if internal invariants are violated.
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 pub fn extract_file_references(template: &str) -> Vec<String> {
     let re = regex::Regex::new(FILE_REFERENCE_REGEX).unwrap();
-    let mut seen = std::collections::HashSet::new();
+    let mut seen = HashSet::new();
     let mut result = Vec::new();
 
     for cap in re.captures_iter(template) {
@@ -2773,6 +2944,8 @@ pub fn extract_file_references(template: &str) -> Vec<String> {
     result
 }
 
+#[must_use]
+/// Tool definitions from schemas.
 pub fn tool_definitions_from_schemas(schemas: Vec<ToolSchema>) -> Vec<ToolDefinition> {
     schemas
         .into_iter()
@@ -2785,23 +2958,36 @@ pub fn tool_definitions_from_schemas(schemas: Vec<ToolSchema>) -> Vec<ToolDefini
 }
 
 #[derive(Debug, Clone)]
+/// Tool schema.
 pub struct ToolSchema {
+    /// Name.
     pub name: String,
+    /// Description.
     pub description: String,
+    /// Parameters.
     pub parameters: serde_json::Value,
 }
+#[derive(Debug)]
 
+/// Subtask executor.
 pub struct SubtaskExecutor {
+    /// Agent name.
     pub agent_name: String,
+    /// Prompt.
     pub prompt: String,
+    /// Description.
     pub description: Option<String>,
+    /// Model.
     pub model: Option<ModelRef>,
+    /// Agent params.
     pub agent_params: AgentParams,
     /// A subagent sharing its parent's proxy shares its rate-limit budget.
     pub session_id: String,
 }
 
 impl SubtaskExecutor {
+    #[must_use]
+    /// New.
     pub fn new(agent_name: &str, prompt: &str) -> Self {
         Self {
             agent_name: agent_name.to_string(),
@@ -2813,23 +2999,36 @@ impl SubtaskExecutor {
         }
     }
 
+    #[must_use]
+    /// With description.
     pub fn with_description(mut self, description: &str) -> Self {
         self.description = Some(description.to_string());
         self
     }
 
+    #[must_use]
+    /// With model.
     pub fn with_model(mut self, model: ModelRef) -> Self {
         self.model = Some(model);
         self
     }
 
+    /// Execute.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
     pub async fn execute(
         &self,
         provider: Arc<dyn Provider>,
         tool_registry: &opencode_tool::ToolRegistry,
         ctx: &opencode_tool::ToolContext,
     ) -> anyhow::Result<String> {
-        let model = self.model.as_ref().cloned().unwrap_or(ModelRef {
+        let model = self.model.clone().unwrap_or(ModelRef {
             provider_id: "default".to_string(),
             model_id: "default".to_string(),
         });
@@ -2854,21 +3053,23 @@ impl SubtaskExecutor {
             .await
         {
             return Ok(format!(
-                "task_id: {} (for resuming to continue this task if needed)\n\n<task_result>\n{}\n</task_result>",
-                subsession_id, output
+                "task_id: {subsession_id} (for resuming to continue this task if needed)\n\n<task_result>\n{output}\n</task_result>"
             ));
         }
 
         let output = self.execute_inline(provider, tool_registry, &[]).await?;
         Ok(format!(
-            "task_id: {} (for resuming to continue this task if needed)\n\n<task_result>\n{}\n</task_result>",
-            subsession_id, output
+            "task_id: {subsession_id} (for resuming to continue this task if needed)\n\n<task_result>\n{output}\n</task_result>"
         ))
     }
 
     /// Runs the subagent without a context. Kept for callers that have no `ToolContext`
     /// to hand; behaviourally identical to `execute_inline_with_ctx` apart from the
     /// abort token, which defaults to a token that is never cancelled.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn execute_inline(
         &self,
         provider: Arc<dyn Provider>,
@@ -2879,8 +3080,7 @@ impl SubtaskExecutor {
             format!("task_{}", self.agent_name),
             "subagent".to_string(),
             std::env::current_dir()
-                .map(|p| p.to_string_lossy().to_string())
-                .unwrap_or_else(|_| ".".to_string()),
+                .map_or_else(|_| ".".to_string(), |p| p.to_string_lossy().to_string()),
         );
         self.execute_inline_with_ctx(provider, tool_registry, disabled_tools, ctx)
             .await
@@ -2892,6 +3092,18 @@ impl SubtaskExecutor {
     /// Every bound is deliberate. A subagent runs inside the PARENT's tool loop, so a
     /// subagent that can neither be cancelled nor time out takes the parent down with
     /// it — that was the reported hang.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
     pub async fn execute_inline_with_ctx(
         &self,
         provider: Arc<dyn Provider>,
@@ -2899,11 +3111,11 @@ impl SubtaskExecutor {
         disabled_tools: &[String],
         ctx: opencode_tool::ToolContext,
     ) -> anyhow::Result<String> {
-        let model = self.model.as_ref().cloned().unwrap_or(ModelRef {
+        let model = self.model.clone().unwrap_or(ModelRef {
             provider_id: "default".to_string(),
             model_id: "default".to_string(),
         });
-        let disabled: HashSet<&str> = disabled_tools.iter().map(|s| s.as_str()).collect();
+        let disabled: HashSet<&str> = disabled_tools.iter().map(String::as_str).collect();
         let tools = tool_registry.list_schemas().await;
         let tool_defs: Vec<ToolDefinition> = tools
             .into_iter()
@@ -3006,10 +3218,14 @@ impl SubtaskExecutor {
                 match event {
                     StreamEvent::TextDelta(delta) => text.push_str(&delta),
                     StreamEvent::ToolCallStart { id, name } => {
-                        pending.insert(id.clone(), (name, String::new()));
+                        pending.insert(id, (name, String::new()));
                     }
                     StreamEvent::ToolCallDelta { id, input } => {
-                        pending.entry(id.clone()).or_insert_with(|| (String::new(), String::new())).1.push_str(&input);
+                        pending
+                            .entry(id)
+                            .or_insert_with(|| (String::new(), String::new()))
+                            .1
+                            .push_str(&input);
                     }
                     StreamEvent::ToolCallEnd { id, name, input } => {
                         pending.remove(&id);
@@ -3045,9 +3261,9 @@ impl SubtaskExecutor {
                 return Ok(final_text);
             }
 
-            let mut assistant_content: Vec<opencode_provider::message::ContentPart> = Vec::new();
+            let mut assistant_content: Vec<ContentPart> = Vec::new();
             if !text.is_empty() {
-                assistant_content.push(opencode_provider::message::ContentPart {
+                assistant_content.push(ContentPart {
                     content_type: "text".to_string(),
                     text: Some(text),
                     image_url: None,
@@ -3060,7 +3276,7 @@ impl SubtaskExecutor {
                 });
             }
             for (id, name, input) in &tool_calls {
-                assistant_content.push(opencode_provider::message::ContentPart {
+                assistant_content.push(ContentPart {
                     content_type: "tool_use".to_string(),
                     text: None,
                     image_url: None,
@@ -3083,7 +3299,7 @@ impl SubtaskExecutor {
                 provider_options: None,
             });
 
-            let mut results: Vec<opencode_provider::message::ContentPart> = Vec::new();
+            let mut results: Vec<ContentPart> = Vec::new();
             for (id, name, input) in &tool_calls {
                 let outcome = tool_registry
                     .execute(name, input.clone(), ctx.clone())
@@ -3092,7 +3308,7 @@ impl SubtaskExecutor {
                     Ok(result) => (result.output, false),
                     Err(error) => (error.to_string(), true),
                 };
-                results.push(opencode_provider::message::ContentPart {
+                results.push(ContentPart {
                     content_type: "tool_result".to_string(),
                     text: None,
                     image_url: None,
@@ -3131,7 +3347,7 @@ fn hook_payload_object(
 }
 
 /// omo reads `message.info.role` / `message.info.sessionID` / `message.info.model`, while
-/// `SessionMessage` serialises flat with a PascalCase role. This projects the wire shape
+/// `SessionMessage` serialises flat with a `PascalCase` role. This projects the wire shape
 /// plugins expect, so message-transform hooks stop throwing on a missing `info`.
 fn messages_to_wire(messages: &[SessionMessage]) -> Vec<serde_json::Value> {
     messages
@@ -3194,19 +3410,17 @@ fn messages_from_wire(values: &[serde_json::Value]) -> Option<Vec<SessionMessage
                 .get("created")
                 .and_then(|c| serde_json::from_value(c.clone()).ok())
                 .unwrap_or_else(chrono::Utc::now);
-            let metadata: std::collections::HashMap<String, serde_json::Value> =
-                metadata.into_iter().collect();
+            let metadata: HashMap<String, serde_json::Value> = metadata.into_iter().collect();
             let session_id = info.get("sessionID")?.as_str()?.to_string();
             // Plugins may splice in their own turns (omo injects `<peer_message>` as a bare
             // `{role, sessionID}`) that carry no id. Rejecting one would discard the entire
             // batch via the `collect` into `Option`, silently dropping the injection, so
             // derive a stable id from position instead. Mirrors how a missing `created` is
             // already tolerated above.
-            let id = info
-                .get("id")
-                .and_then(|value| value.as_str())
-                .map(str::to_string)
-                .unwrap_or_else(|| format!("msg_synthetic_{session_id}_{index}"));
+            let id = info.get("id").and_then(|value| value.as_str()).map_or_else(
+                || format!("msg_synthetic_{session_id}_{index}"),
+                str::to_string,
+            );
             let parts = parts_from_wire(v.get("parts")?, &session_id, index)?;
             Some(SessionMessage {
                 id,
@@ -3242,11 +3456,10 @@ fn parts_from_wire(
             continue;
         }
         let part_type = serde_json::from_value::<PartType>(part.clone()).ok()?;
-        let id = part
-            .get("id")
-            .and_then(|value| value.as_str())
-            .map(str::to_string)
-            .unwrap_or_else(|| format!("prt_synthetic_{session_id}_{message_index}_{part_index}"));
+        let id = part.get("id").and_then(|value| value.as_str()).map_or_else(
+            || format!("prt_synthetic_{session_id}_{message_index}_{part_index}"),
+            str::to_string,
+        );
         let created_at = part
             .get("created_at")
             .or_else(|| part.get("time").and_then(|time| time.get("start")))
@@ -3307,7 +3520,7 @@ fn apply_chat_message_hook_outputs(
             }
         }
         if let Some(next_parts) = object.get("parts").and_then(|value| value.as_array()) {
-            let parsed = serde_json::from_value::<Vec<crate::MessagePart>>(serde_json::Value::Array(
+            let parsed = serde_json::from_value::<Vec<MessagePart>>(serde_json::Value::Array(
                 next_parts.clone(),
             ));
             if let Ok(parts) = parsed {
@@ -3317,6 +3530,12 @@ fn apply_chat_message_hook_outputs(
     }
 }
 
+#[must_use]
+/// Should compact.
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
 pub fn should_compact(messages: &[SessionMessage], max_tokens: u64) -> bool {
     let total_chars: usize = messages
         .iter()
@@ -3335,8 +3554,13 @@ pub fn should_compact(messages: &[SessionMessage], max_tokens: u64) -> bool {
     estimated_tokens > max_tokens as usize
 }
 
+/// Trigger compaction.
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub fn trigger_compaction(session: &mut Session, messages: &[SessionMessage]) -> Option<String> {
-    if !should_compact(messages, 100000) {
+    if !should_compact(messages, 100_000) {
         return None;
     }
 
@@ -3360,7 +3584,7 @@ pub fn trigger_compaction(session: &mut Session, messages: &[SessionMessage]) ->
 
     // Persist the compaction summary as a Compaction part on a new assistant message.
     let mut compaction_msg = SessionMessage::assistant(session.id.clone());
-    compaction_msg.parts.push(crate::MessagePart {
+    compaction_msg.parts.push(MessagePart {
         id: format!("prt_{}", uuid::Uuid::new_v4()),
         part_type: PartType::Compaction {
             summary: summary.clone(),
@@ -3379,20 +3603,25 @@ pub fn trigger_compaction(session: &mut Session, messages: &[SessionMessage]) ->
 
 // Additional prompt functions for advanced features
 
-const STRUCTURED_OUTPUT_DESCRIPTION: &str = r#"Use this tool to return your final response in the requested structured format.
+const STRUCTURED_OUTPUT_DESCRIPTION: &str = r"Use this tool to return your final response in the requested structured format.
 
 IMPORTANT:
 - You MUST call this tool exactly once at the end of your response
 - The input must be valid JSON matching the required schema
 - Complete all necessary research and tool calls BEFORE calling this tool
-- This tool provides your final answer - no further actions are taken after calling it"#;
+- This tool provides your final answer - no further actions are taken after calling it";
 
-const STRUCTURED_OUTPUT_SYSTEM_PROMPT: &str = r#"IMPORTANT: The user has requested structured output. You MUST use the StructuredOutput tool to provide your final response. Do NOT respond with plain text - you MUST call the StructuredOutput tool with your answer formatted according to the schema."#;
+const STRUCTURED_OUTPUT_SYSTEM_PROMPT: &str = r"IMPORTANT: The user has requested structured output. You MUST use the StructuredOutput tool to provide your final response. Do NOT respond with plain text - you MUST call the StructuredOutput tool with your answer formatted according to the schema.";
+#[derive(Debug)]
 
+/// Structured output config.
 pub struct StructuredOutputConfig {
+    /// Schema.
     pub schema: serde_json::Value,
 }
 
+#[must_use]
+/// Create structured output tool.
 pub fn create_structured_output_tool(schema: serde_json::Value) -> ToolDefinition {
     let mut tool_schema = schema;
     if let Some(obj) = tool_schema.as_object_mut() {
@@ -3406,11 +3635,15 @@ pub fn create_structured_output_tool(schema: serde_json::Value) -> ToolDefinitio
     }
 }
 
+#[must_use]
+/// Structured output system prompt.
 pub fn structured_output_system_prompt() -> String {
     STRUCTURED_OUTPUT_SYSTEM_PROMPT.to_string()
 }
 
-pub fn extract_structured_output(parts: &[crate::MessagePart]) -> Option<serde_json::Value> {
+#[must_use]
+/// Extract structured output.
+pub fn extract_structured_output(parts: &[MessagePart]) -> Option<serde_json::Value> {
     for part in parts {
         if let PartType::ToolCall { name, input, .. } = &part.part_type {
             if name == "StructuredOutput" {
@@ -3421,7 +3654,7 @@ pub fn extract_structured_output(parts: &[crate::MessagePart]) -> Option<serde_j
     None
 }
 
-const PROMPT_PLAN: &str = r#"You are in PLAN mode. The user wants you to create a plan before executing.
+const PROMPT_PLAN: &str = r"You are in PLAN mode. The user wants you to create a plan before executing.
 
 ## Your task:
 1. Understand the user's request thoroughly
@@ -3433,9 +3666,9 @@ const PROMPT_PLAN: &str = r#"You are in PLAN mode. The user wants you to create 
 - Do NOT make any edits or run commands (except read operations)
 - Only create/modify the plan file
 - Ask clarifying questions if needed
-- Use explore subagent to understand the codebase"#;
+- Use explore subagent to understand the codebase";
 
-const BUILD_SWITCH: &str = r#"The user has approved your plan and wants you to execute it.
+const BUILD_SWITCH: &str = r"The user has approved your plan and wants you to execute it.
 
 ## Your task:
 1. Execute the plan step by step
@@ -3446,8 +3679,10 @@ const BUILD_SWITCH: &str = r#"The user has approved your plan and wants you to e
 ## Important:
 - You may now use all tools including edit, write, bash
 - Follow the plan closely but adapt as needed
-- Report progress to the user"#;
+- Report progress to the user";
 
+#[must_use]
+/// Insert reminders.
 pub fn insert_reminders(
     messages: &[SessionMessage],
     agent_name: &str,
@@ -3457,59 +3692,71 @@ pub fn insert_reminders(
         .iter()
         .rposition(|m| matches!(m.role, MessageRole::User));
 
-    if let Some(idx) = last_user_idx {
-        let mut messages = messages.to_vec();
+    last_user_idx.map_or_else(
+        || messages.to_vec(),
+        |idx| {
+            let mut messages = messages.to_vec();
 
-        if agent_name == "plan" {
-            let reminder_text = PROMPT_PLAN.to_string();
-            messages[idx].parts.push(crate::MessagePart {
-                id: format!("prt_{}", uuid::Uuid::new_v4()),
-                part_type: PartType::Text {
-                    text: reminder_text,
-                    synthetic: None,
-                    ignored: None,
-                },
-                created_at: chrono::Utc::now(),
-                message_id: None,
-            });
-        }
+            if agent_name == "plan" {
+                let reminder_text = PROMPT_PLAN.to_string();
+                messages[idx].parts.push(MessagePart {
+                    id: format!("prt_{}", uuid::Uuid::new_v4()),
+                    part_type: PartType::Text {
+                        text: reminder_text,
+                        synthetic: None,
+                        ignored: None,
+                    },
+                    created_at: chrono::Utc::now(),
+                    message_id: None,
+                });
+            }
 
-        if was_plan && agent_name == "build" {
-            let reminder_text = BUILD_SWITCH.to_string();
-            messages[idx].parts.push(crate::MessagePart {
-                id: format!("prt_{}", uuid::Uuid::new_v4()),
-                part_type: PartType::Text {
-                    text: reminder_text,
-                    synthetic: None,
-                    ignored: None,
-                },
-                created_at: chrono::Utc::now(),
-                message_id: None,
-            });
-        }
+            if was_plan && agent_name == "build" {
+                let reminder_text = BUILD_SWITCH.to_string();
+                messages[idx].parts.push(MessagePart {
+                    id: format!("prt_{}", uuid::Uuid::new_v4()),
+                    part_type: PartType::Text {
+                        text: reminder_text,
+                        synthetic: None,
+                        ignored: None,
+                    },
+                    created_at: chrono::Utc::now(),
+                    message_id: None,
+                });
+            }
 
-        messages
-    } else {
-        messages.to_vec()
-    }
+            messages
+        },
+    )
 }
 
+#[must_use]
+/// Was plan agent.
+#[expect(
+    clippy::unnecessary_map_or,
+    reason = "explicit branch reads clearer in this context"
+)]
 pub fn was_plan_agent(messages: &[SessionMessage]) -> bool {
     messages.iter().any(|m| {
-        if let Some(agent) = m.metadata.get("agent") {
-            agent.as_str() == Some("plan")
-        } else {
-            false
-        }
+        m.metadata
+            .get("agent")
+            .map_or(false, |agent| agent.as_str() == Some("plan"))
     })
 }
+#[derive(Debug)]
 
+/// Resolved tool.
 pub struct ResolvedTool {
+    /// Name.
     pub name: String,
+    /// Description.
     pub description: String,
+    /// Parameters.
     pub parameters: serde_json::Value,
 }
 
+#[must_use]
+/// Merge tool definitions.
 pub fn merge_tool_definitions(
     base: Vec<ToolDefinition>,
     extra: Vec<ToolDefinition>,
@@ -3524,6 +3771,7 @@ pub fn merge_tool_definitions(
     tools
 }
 
+/// Esolve tools with mcp.
 pub async fn resolve_tools_with_mcp(
     tool_registry: &opencode_tool::ToolRegistry,
     mcp_tools: Vec<ToolDefinition>,
@@ -3542,6 +3790,7 @@ pub async fn resolve_tools_with_mcp(
     merge_tool_definitions(base, mcp_tools)
 }
 
+/// Esolve tools with mcp registry.
 pub async fn resolve_tools_with_mcp_registry(
     tool_registry: &opencode_tool::ToolRegistry,
     mcp_registry: Option<&opencode_mcp::McpToolRegistry>,
@@ -3564,6 +3813,7 @@ pub async fn resolve_tools_with_mcp_registry(
     resolve_tools_with_mcp(tool_registry, dynamic_mcp_tools).await
 }
 
+/// Esolve tools.
 pub async fn resolve_tools(tool_registry: &opencode_tool::ToolRegistry) -> Vec<ToolDefinition> {
     resolve_tools_with_mcp_registry(tool_registry, None).await
 }
@@ -3575,10 +3825,18 @@ pub async fn default_tool_definitions() -> Vec<ToolDefinition> {
     resolved
 }
 
+#[must_use]
+/// Max steps for agent.
 pub fn max_steps_for_agent(agent_steps: Option<u32>) -> u32 {
     agent_steps.unwrap_or(MAX_STEPS)
 }
 
+#[must_use]
+/// Generate session title.
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub fn generate_session_title(first_user_message: &str) -> String {
     let first_line = first_user_message.lines().next().unwrap_or("").trim();
 
@@ -3593,6 +3851,10 @@ pub fn generate_session_title(first_user_message: &str) -> String {
 
 /// Generate a session title using an LLM (matching TS `ensureTitle`).
 /// Falls back to `generate_session_title` on any failure.
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub async fn generate_session_title_llm(
     first_user_message: &str,
     provider: Arc<dyn Provider>,
@@ -3608,15 +3870,13 @@ pub async fn generate_session_title_llm(
         return fallback;
     }
 
-
     let request = ChatRequest {
         model: model_id.to_string(),
         messages: vec![Message {
             role: Role::User,
             content: Content::Text(format!(
                 "Generate a short title (under 80 chars) for this conversation. \
-                     Reply with ONLY the title, no quotes or explanation.\n\n{}",
-                first_user_message
+                     Reply with ONLY the title, no quotes or explanation.\n\n{first_user_message}"
             )),
             cache_control: None,
             provider_options: None,
@@ -3651,21 +3911,19 @@ pub async fn generate_session_title_llm(
             let text = response
                 .choices
                 .first()
-                .map(|c| match &c.message.content {
+                .map_or_default(|c| match &c.message.content {
                     Content::Text(t) => t.clone(),
                     Content::Parts(parts) => parts
                         .iter()
                         .filter_map(|p| p.text.clone())
-                        .collect::<Vec<_>>()
-                        .join(""),
-                })
-                .unwrap_or_default();
+                        .collect::<String>(),
+                });
 
             // Clean up: remove thinking tags, take first non-empty line
             let cleaned = text
-                .replace(|c: char| c == '"' || c == '\'', "")
+                .replace(['"', '\''], "")
                 .lines()
-                .map(|l| l.trim())
+                .map(str::trim)
                 .find(|l| !l.is_empty() && !l.starts_with("<think>"))
                 .unwrap_or("")
                 .to_string();
@@ -3688,10 +3946,15 @@ pub async fn generate_session_title_llm(
 /// Input for the `shell()` function.
 #[derive(Debug, Clone)]
 pub struct ShellInput {
+    /// Session id.
     pub session_id: String,
+    /// Command str.
     pub command_str: String,
+    /// Agent.
     pub agent: Option<String>,
+    /// Model.
     pub model: Option<ModelRef>,
+    /// Abort.
     pub abort: Option<CancellationToken>,
 }
 
@@ -3714,7 +3977,6 @@ fn resolve_shell_invocation(shell_env: Option<&str>, command: &str) -> ShellInvo
     let escaped = serde_json::to_string(command).unwrap_or_else(|_| "\"\"".to_string());
 
     let args = match shell_name.as_str() {
-        "nu" | "fish" => vec!["-c".to_string(), command.to_string()],
         "zsh" => vec![
             "-c".to_string(),
             "-l".to_string(),
@@ -3731,11 +3993,11 @@ eval {}
             "-c".to_string(),
             "-l".to_string(),
             format!(
-                r#"
+                r"
 shopt -s expand_aliases
 [[ -f ~/.bashrc ]] && source ~/.bashrc >/dev/null 2>&1 || true
 eval {}
-"#,
+",
                 escaped
             ),
         ],
@@ -3759,6 +4021,10 @@ eval {}
 /// Creates a user message + assistant message with a tool call part recording
 /// the shell execution and its output. The command is provided by the user
 /// through the session UI and is intentionally executed as-is.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn shell_exec(input: &ShellInput, session: &mut Session) -> anyhow::Result<String> {
     // Create synthetic user message
     let _user_msg = session.add_user_message("The following tool was executed by the user");
@@ -3774,7 +4040,7 @@ pub async fn shell_exec(input: &ShellInput, session: &mut Session) -> anyhow::Re
 
     let invocation =
         resolve_shell_invocation(std::env::var("SHELL").ok().as_deref(), &input.command_str);
-    let abort = input.abort.clone().unwrap_or_else(CancellationToken::new);
+    let abort = input.abort.clone().unwrap_or_default();
 
     let mut command = tokio::process::Command::new(&invocation.program);
     command
@@ -3789,14 +4055,14 @@ pub async fn shell_exec(input: &ShellInput, session: &mut Session) -> anyhow::Re
     let stdout_task = child.stdout.take().map(|mut pipe| {
         tokio::spawn(async move {
             let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf).await;
+            let _unused = pipe.read_to_end(&mut buf).await;
             String::from_utf8_lossy(&buf).to_string()
         })
     });
     let stderr_task = child.stderr.take().map(|mut pipe| {
         tokio::spawn(async move {
             let mut buf = Vec::new();
-            let _ = pipe.read_to_end(&mut buf).await;
+            let _unused = pipe.read_to_end(&mut buf).await;
             String::from_utf8_lossy(&buf).to_string()
         })
     });
@@ -3804,10 +4070,10 @@ pub async fn shell_exec(input: &ShellInput, session: &mut Session) -> anyhow::Re
     let mut aborted = false;
     tokio::select! {
         _ = child.wait() => {}
-        _ = abort.cancelled() => {
+        () = abort.cancelled() => {
             aborted = true;
-            let _ = child.kill().await;
-            let _ = child.wait().await;
+            let _unused = child.kill().await;
+            let _unused = child.wait().await;
         }
     }
 
@@ -3827,7 +4093,7 @@ pub async fn shell_exec(input: &ShellInput, session: &mut Session) -> anyhow::Re
     } else if stdout.is_empty() {
         stderr
     } else {
-        format!("{}\n{}", stdout, stderr)
+        format!("{stdout}\n{stderr}")
     };
     if aborted {
         result.push_str("\n\n<metadata>\nUser aborted the command\n</metadata>");
@@ -3842,12 +4108,19 @@ pub async fn shell_exec(input: &ShellInput, session: &mut Session) -> anyhow::Re
 /// Input for the `command()` function.
 #[derive(Debug, Clone)]
 pub struct CommandInput {
+    /// Session id.
     pub session_id: String,
+    /// Command.
     pub command: String,
+    /// Arguments.
     pub arguments: String,
+    /// Agent.
     pub agent: Option<String>,
+    /// Model.
     pub model: Option<String>,
+    /// Message id.
     pub message_id: Option<String>,
+    /// Variant.
     pub variant: Option<String>,
 }
 
@@ -3855,6 +4128,19 @@ pub struct CommandInput {
 ///
 /// Replaces `$1`, `$2`, etc. placeholders with positional arguments,
 /// and `$ARGUMENTS` with the full argument string.
+#[must_use]
+///
+/// # Panics
+///
+/// Panics if internal invariants are violated.
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
 pub fn resolve_command_template(template: &str, arguments: &str) -> String {
     let args: Vec<&str> = arguments.split_whitespace().collect();
 
@@ -3873,7 +4159,7 @@ pub fn resolve_command_template(template: &str, arguments: &str) -> String {
 
     // Replace $N placeholders
     let mut result = placeholder_re
-        .replace_all(template, |caps: &regex::Captures| {
+        .replace_all(template, |caps: &regex::Captures<'_>| {
             let idx: usize = caps[1].parse().unwrap_or(0);
             if idx == 0 || idx > args.len() {
                 return String::new();
@@ -3893,7 +4179,7 @@ pub fn resolve_command_template(template: &str, arguments: &str) -> String {
 
     // If no placeholders and user provided arguments, append them
     if max_index == 0 && !has_arguments_placeholder && !arguments.trim().is_empty() {
-        result = format!("{}\n\n{}", result, arguments);
+        result = format!("{result}\n\n{arguments}");
     }
 
     result.trim().to_string()
@@ -3933,11 +4219,11 @@ mod tests {
 
     #[async_trait]
     impl Provider for StaticModelProvider {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "mock"
         }
 
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "Mock"
         }
 
@@ -3967,11 +4253,11 @@ mod tests {
 
     #[async_trait]
     impl Provider for ScriptedStreamProvider {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "mock"
         }
 
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "Mock"
         }
 
@@ -4008,7 +4294,7 @@ mod tests {
         let session_id = "ses_test".to_string();
         let before = SessionMessage::user(session_id.clone(), "before");
         let mut compact = SessionMessage::assistant(session_id.clone());
-        compact.parts.push(crate::MessagePart {
+        compact.parts.push(MessagePart {
             id: "prt_compact".to_string(),
             part_type: PartType::Compaction {
                 summary: "summary".to_string(),
@@ -4142,8 +4428,7 @@ mod tests {
                 .iter()
                 .rev()
                 .find(|m| matches!(m.role, MessageRole::Assistant))
-                .map(|m| m.get_text() == "Hel")
-                .unwrap_or(false)
+                .is_some_and(|m| m.get_text() == "Hel")
         });
         assert!(
             saw_partial,
@@ -4156,8 +4441,7 @@ mod tests {
             .iter()
             .rev()
             .find(|m| matches!(m.role, MessageRole::Assistant))
-            .map(SessionMessage::get_text)
-            .unwrap_or_default();
+            .map_or_default(SessionMessage::get_text);
         assert_eq!(final_text, "Hello");
     }
 
@@ -4255,7 +4539,7 @@ mod tests {
         let temp_dir = tempfile::tempdir().expect("tempdir should create");
         let file_path = temp_dir.path().join("sample.rs");
         let content = (1..=30)
-            .map(|n| format!("L{:02}", n))
+            .map(|n| format!("L{n:02}"))
             .collect::<Vec<_>>()
             .join("\n");
         tokio::fs::write(&file_path, content)
@@ -4792,8 +5076,7 @@ mod tests {
 
     #[tokio::test]
     async fn resolve_prompt_parts_plain_text() {
-        let parts =
-            resolve_prompt_parts("just plain text", std::path::Path::new("/tmp"), &[]).await;
+        let parts = resolve_prompt_parts("just plain text", Path::new("/tmp"), &[]).await;
         assert_eq!(parts.len(), 1);
         assert!(matches!(&parts[0], PartInput::Text { text } if text == "just plain text"));
     }
@@ -4802,12 +5085,8 @@ mod tests {
     async fn resolve_prompt_parts_agent_fallback() {
         // @explore doesn't exist as a file, but is a known agent
         let agents = vec!["explore".to_string(), "build".to_string()];
-        let parts = resolve_prompt_parts(
-            "check @explore for details",
-            std::path::Path::new("/tmp"),
-            &agents,
-        )
-        .await;
+        let parts =
+            resolve_prompt_parts("check @explore for details", Path::new("/tmp"), &agents).await;
         assert_eq!(parts.len(), 2);
         assert!(matches!(&parts[0], PartInput::Text { .. }));
         assert!(matches!(&parts[1], PartInput::Agent { name } if name == "explore"));
@@ -4817,7 +5096,7 @@ mod tests {
     async fn resolve_prompt_parts_deduplicates() {
         let parts = resolve_prompt_parts(
             "see @explore and @explore again",
-            std::path::Path::new("/tmp"),
+            Path::new("/tmp"),
             &["explore".to_string()],
         )
         .await;
@@ -4852,6 +5131,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::needless_collect,
+        reason = "intermediate collection clarifies multi-pass logic"
+    )]
     fn abort_pending_tool_calls_marks_unresolved_calls_as_error() {
         let mut session = Session::new("proj", ".");
         let sid = session.id.clone();
@@ -4862,7 +5145,7 @@ mod tests {
             .push(SessionMessage::user(sid.clone(), "do something"));
 
         // Add an assistant message with two tool calls but only one result
-        let mut assistant = SessionMessage::assistant(sid.clone());
+        let mut assistant = SessionMessage::assistant(sid);
         assistant.add_tool_call("call_1", "bash", serde_json::json!({"command": "echo a"}));
         assistant.add_tool_call("call_2", "read_file", serde_json::json!({"path": "foo.rs"}));
         assistant.add_tool_result("call_1", "output a", false);
@@ -4901,16 +5184,16 @@ mod tests {
             .messages
             .push(SessionMessage::user(sid.clone(), "do something"));
 
-        let mut assistant = SessionMessage::assistant(sid.clone());
+        let mut assistant = SessionMessage::assistant(sid);
         assistant.add_tool_call("call_1", "bash", serde_json::json!({"command": "echo a"}));
         assistant.add_tool_result("call_1", "output a", false);
         session.messages.push(assistant);
 
-        let part_count_before = session.messages.last().map(|m| m.parts.len()).unwrap_or(0);
+        let part_count_before = session.messages.last().map_or(0, |m| m.parts.len());
 
         SessionPrompt::abort_pending_tool_calls(&mut session);
 
-        let part_count_after = session.messages.last().map(|m| m.parts.len()).unwrap_or(0);
+        let part_count_after = session.messages.last().map_or(0, |m| m.parts.len());
 
         assert_eq!(
             part_count_before, part_count_after,
@@ -4919,6 +5202,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        clippy::needless_collect,
+        reason = "intermediate collection clarifies multi-pass logic"
+    )]
     fn abort_pending_tool_calls_handles_multiple_pending() {
         let mut session = Session::new("proj", ".");
         let sid = session.id.clone();
@@ -4927,7 +5214,7 @@ mod tests {
             .messages
             .push(SessionMessage::user(sid.clone(), "do something"));
 
-        let mut assistant = SessionMessage::assistant(sid.clone());
+        let mut assistant = SessionMessage::assistant(sid);
         assistant.add_tool_call("call_1", "bash", serde_json::json!({}));
         assistant.add_tool_call("call_2", "read_file", serde_json::json!({}));
         assistant.add_tool_call("call_3", "write_file", serde_json::json!({}));

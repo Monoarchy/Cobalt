@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 use serde_json::Value;
 
 use crate::{
@@ -8,21 +7,27 @@ use crate::{
 };
 
 #[derive(Debug, Clone)]
+/// Azure config.
 pub struct AzureConfig {
+    /// Api key.
     pub api_key: String,
+    /// Endpoint.
     pub endpoint: String,
+    /// Deployment name.
     pub deployment_name: Option<String>,
+    /// Api version.
     pub api_version: Option<String>,
 }
 
 #[derive(Debug)]
+/// Azure provider.
 pub struct AzureProvider {
-    client: Client,
     config: AzureConfig,
     models: Vec<ModelInfo>,
 }
 
 impl AzureProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>, endpoint: impl Into<String>) -> Self {
         Self::with_config(AzureConfig {
             api_key: api_key.into(),
@@ -32,13 +37,15 @@ impl AzureProvider {
         })
     }
 
+    #[must_use]
+    /// With config.
     pub fn with_config(config: AzureConfig) -> Self {
         let models = vec![
             ModelInfo {
                 id: "gpt-4o".to_string(),
                 name: "GPT-4o (Azure)".to_string(),
                 provider: "azure".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 16384,
                 supports_vision: true,
                 supports_tools: true,
@@ -49,7 +56,7 @@ impl AzureProvider {
                 id: "gpt-4o-mini".to_string(),
                 name: "GPT-4o Mini (Azure)".to_string(),
                 provider: "azure".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 16384,
                 supports_vision: true,
                 supports_tools: true,
@@ -60,7 +67,7 @@ impl AzureProvider {
                 id: "gpt-4-turbo".to_string(),
                 name: "GPT-4 Turbo (Azure)".to_string(),
                 provider: "azure".to_string(),
-                context_window: 128000,
+                context_window: 128_000,
                 max_output_tokens: 4096,
                 supports_vision: true,
                 supports_tools: true,
@@ -80,14 +87,10 @@ impl AzureProvider {
             },
         ];
 
-        Self {
-            client: Client::new(),
-            config,
-            models,
-        }
+        Self { config, models }
     }
 
-    fn build_url(&self, model: &str, stream: bool) -> String {
+    fn build_url(&self, model: &str) -> String {
         let deployment = self.config.deployment_name.as_deref().unwrap_or(model);
         let api_version = self
             .config
@@ -97,17 +100,9 @@ impl AzureProvider {
 
         let endpoint = self.config.endpoint.trim_end_matches('/');
 
-        if stream {
-            format!(
-                "{}/openai/deployments/{}/chat/completions?api-version={}",
-                endpoint, deployment, api_version
-            )
-        } else {
-            format!(
-                "{}/openai/deployments/{}/chat/completions?api-version={}",
-                endpoint, deployment, api_version
-            )
-        }
+        format!(
+            "{endpoint}/openai/deployments/{deployment}/chat/completions?api-version={api_version}"
+        )
     }
 
     fn build_request_body(request: &ChatRequest) -> Result<Value, ProviderError> {
@@ -128,11 +123,11 @@ impl AzureProvider {
 
 #[async_trait]
 impl Provider for AzureProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "azure"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Azure OpenAI"
     }
 
@@ -147,7 +142,7 @@ impl Provider for AzureProvider {
     async fn chat(&self, request: ChatRequest) -> Result<ChatResponse, ProviderError> {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
-        let url = self.build_url(&request.model, false);
+        let url = self.build_url(&request.model);
         let request_body = Self::build_request_body(&request)?;
 
         let response = client
@@ -162,7 +157,7 @@ impl Provider for AzureProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         response
@@ -174,7 +169,7 @@ impl Provider for AzureProvider {
     async fn chat_stream(&self, request: ChatRequest) -> Result<StreamResult, ProviderError> {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
-        let url = self.build_url(&request.model, true);
+        let url = self.build_url(&request.model);
 
         let mut stream_request = request;
         stream_request.stream = Some(true);
@@ -193,7 +188,7 @@ impl Provider for AzureProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let stream = response
@@ -202,8 +197,7 @@ impl Provider for AzureProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if let Some(event) = crate::stream::parse_openai_sse(data) {
                                 return Ok(event);
                             }
@@ -235,8 +229,7 @@ fn openai_reasoning_effort(model_id: &str, variant: Option<&str>) -> Option<&'st
         "minimal" => Some("minimal"),
         "low" => Some("low"),
         "medium" => Some("medium"),
-        "high" => Some("high"),
-        "max" | "xhigh" => Some("high"),
+        "high" | "max" | "xhigh" => Some("high"),
         _ => None,
     }
 }

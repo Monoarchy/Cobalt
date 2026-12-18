@@ -10,24 +10,26 @@ use ratatui::{
     Frame,
 };
 
+use crate::branding::{APP_NAME, APP_VERSION_DATE};
 use crate::context::{
     AppContext, LspConnectionStatus, McpConnectionStatus, MessageRole, TodoStatus,
 };
 use crate::theme::Theme;
-use crate::branding::{APP_NAME, APP_SHORT_NAME, APP_VERSION_DATE};
 
+/// Sidebar.
+#[derive(Debug)]
 pub struct Sidebar {
     context: Arc<AppContext>,
     session_id: String,
 }
 
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 struct SidebarToggleHit {
     line_index: usize,
     section_key: &'static str,
 }
 
-#[derive(Default)]
+#[derive(Default, Debug)]
 pub struct SidebarState {
     collapsed_sections: HashMap<&'static str, bool>,
     scroll_offset: usize,
@@ -48,7 +50,7 @@ impl SidebarState {
         self.viewport_lines = 0;
     }
 
-    fn set_sidebar_area(&mut self, area: Rect) {
+    const fn set_sidebar_area(&mut self, area: Rect) {
         self.sidebar_area = Some(area);
     }
 
@@ -65,7 +67,7 @@ impl SidebarState {
         self.clamp_scroll();
     }
 
-    pub fn contains_sidebar_point(&self, col: u16, row: u16) -> bool {
+    pub const fn contains_sidebar_point(&self, col: u16, row: u16) -> bool {
         contains_point(self.sidebar_area, col, row)
     }
 
@@ -93,7 +95,7 @@ impl SidebarState {
         true
     }
 
-    pub fn scroll_up_at(&mut self, col: u16, row: u16) -> bool {
+    pub const fn scroll_up_at(&mut self, col: u16, row: u16) -> bool {
         if !self.contains_sidebar_point(col, row) {
             return false;
         }
@@ -101,7 +103,7 @@ impl SidebarState {
         true
     }
 
-    pub fn scroll_down_at(&mut self, col: u16, row: u16) -> bool {
+    pub const fn scroll_down_at(&mut self, col: u16, row: u16) -> bool {
         if !self.contains_sidebar_point(col, row) {
             return false;
         }
@@ -116,24 +118,24 @@ impl SidebarState {
             .unwrap_or(false)
     }
 
-    fn scroll_up(&mut self) {
+    const fn scroll_up(&mut self) {
         if self.scroll_offset > 0 {
             self.scroll_offset -= 1;
         }
     }
 
-    fn scroll_down(&mut self) {
+    const fn scroll_down(&mut self) {
         let max_scroll = self.max_scroll();
         if self.scroll_offset < max_scroll {
             self.scroll_offset += 1;
         }
     }
 
-    fn max_scroll(&self) -> usize {
+    const fn max_scroll(&self) -> usize {
         self.content_lines.saturating_sub(self.viewport_lines)
     }
 
-    fn clamp_scroll(&mut self) {
+    const fn clamp_scroll(&mut self) {
         let max_scroll = self.max_scroll();
         if self.scroll_offset > max_scroll {
             self.scroll_offset = max_scroll;
@@ -150,14 +152,22 @@ struct SidebarSection {
 }
 
 impl Sidebar {
-    pub fn new(context: Arc<AppContext>, session_id: String) -> Self {
+    /// New.
+    pub const fn new(context: Arc<AppContext>, session_id: String) -> Self {
         Self {
             context,
             session_id,
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, state: &mut SidebarState, floating: bool) {
+    /// Ender.
+    pub fn render(
+        &self,
+        frame: &mut Frame<'_>,
+        area: Rect,
+        state: &mut SidebarState,
+        floating: bool,
+    ) {
         if area.width == 0 || area.height == 0 {
             state.reset_hidden();
             return;
@@ -193,9 +203,29 @@ impl Sidebar {
         self.render_footer(frame, layout[1], &theme, floating);
     }
 
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    #[expect(
+        clippy::cast_sign_loss,
+        reason = "value is non-negative by construction; cast is intentional"
+    )]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "display-only conversion where f64 precision is sufficient"
+    )]
     fn render_sections(
         &self,
-        frame: &mut Frame,
+        frame: &mut Frame<'_>,
         area: Rect,
         theme: &Theme,
         state: &mut SidebarState,
@@ -217,9 +247,7 @@ impl Sidebar {
             .cloned()
             .unwrap_or_default();
 
-        let title = session
-            .map(|s| s.title.clone())
-            .unwrap_or_else(|| "New Session".to_string());
+        let title = session.map_or_else(|| "New Session".to_string(), |s| s.title.clone());
         let mut sections: Vec<SidebarSection> = vec![SidebarSection {
             key: "session",
             title: "Session",
@@ -249,7 +277,11 @@ impl Sidebar {
             .filter(|m| matches!(m.role, MessageRole::Assistant))
             .map(|m| m.cost)
             .sum();
-        let display_cost = if total_cost.abs() < 0.005 { 0.0 } else { total_cost };
+        let display_cost = if total_cost.abs() < 0.005 {
+            0.0
+        } else {
+            total_cost
+        };
         // Use the most recent assistant message with reported usage to represent
         // current context occupancy (each turn's prompt_tokens already includes history).
         let total_tokens = messages
@@ -274,6 +306,7 @@ impl Sidebar {
                 .find(|m| matches!(m.role, MessageRole::Assistant))
                 .and_then(|m| m.model.as_deref())
                 .or(current_model.as_deref());
+
             active_model
                 .and_then(|model_id| {
                     providers.iter().find_map(|provider| {
@@ -285,8 +318,7 @@ impl Sidebar {
                                     || model
                                         .id
                                         .rsplit_once('/')
-                                        .map(|(_, suffix)| suffix == model_id)
-                                        .unwrap_or(false)
+                                        .is_some_and(|(_, suffix)| suffix == model_id)
                             })
                             .map(|model| model.context_window)
                     })
@@ -316,7 +348,7 @@ impl Sidebar {
                 Line::from(vec![
                     Span::styled("Cost   ", Style::default().fg(theme.text_muted)),
                     Span::styled(
-                        format!("${:.2}", display_cost),
+                        format!("${display_cost:.2}"),
                         Style::default().fg(theme.text),
                     ),
                 ]),
@@ -363,7 +395,7 @@ impl Sidebar {
                         Style::default().fg(theme.text),
                     ),
                     Span::styled(
-                        format!(" {}", status_text),
+                        format!(" {status_text}"),
                         Style::default().fg(theme.text_muted),
                     ),
                 ]));
@@ -373,10 +405,7 @@ impl Sidebar {
             key: "mcp",
             title: "MCP",
             lines: mcp_lines,
-            summary: Some(format!(
-                "{} active, {} errors",
-                connected_mcp, problematic_mcp
-            )),
+            summary: Some(format!("{connected_mcp} active, {problematic_mcp} errors")),
             collapsible: mcp_servers.len() > 2,
         });
 
@@ -407,7 +436,7 @@ impl Sidebar {
                         Style::default().fg(theme.text),
                     ),
                     Span::styled(
-                        format!(" {}", status_text),
+                        format!(" {status_text}"),
                         Style::default().fg(theme.text_muted),
                     ),
                 ]));
@@ -417,10 +446,7 @@ impl Sidebar {
             key: "lsp",
             title: "LSP",
             lines: lsp_lines,
-            summary: Some(format!(
-                "{} connected, {} errors",
-                connected_lsp, errored_lsp
-            )),
+            summary: Some(format!("{connected_lsp} connected, {errored_lsp} errors")),
             collapsible: lsp_status.len() > 2,
         });
 
@@ -482,6 +508,7 @@ impl Sidebar {
                 });
             }
         }
+        drop(session_ctx);
 
         let mut lines: Vec<Line<'static>> = Vec::new();
         let mut line_index = 0usize;
@@ -572,7 +599,7 @@ impl Sidebar {
         }
     }
 
-    fn render_footer(&self, frame: &mut Frame, area: Rect, theme: &Theme, floating: bool) {
+    fn render_footer(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme, floating: bool) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -587,13 +614,10 @@ impl Sidebar {
             Line::from(vec![
                 Span::styled("• ", Style::default().fg(theme.success)),
                 Span::styled(
-                    format!("{} ", APP_NAME),
+                    format!("{APP_NAME} "),
                     Style::default().fg(theme.text).bold(),
                 ),
-                Span::styled(
-                    APP_VERSION_DATE,
-                    Style::default().fg(theme.text_muted),
-                ),
+                Span::styled(APP_VERSION_DATE, Style::default().fg(theme.text_muted)),
             ]),
         ];
 
@@ -605,7 +629,7 @@ impl Sidebar {
     }
 }
 
-fn contains_point(area: Option<Rect>, col: u16, row: u16) -> bool {
+const fn contains_point(area: Option<Rect>, col: u16, row: u16) -> bool {
     let Some(area) = area else {
         return false;
     };
@@ -638,14 +662,14 @@ fn split_path_segments(path: &str) -> (String, String) {
         if prefix.is_empty() {
             return ("/".to_string(), leaf.to_string());
         }
-        return (format!("{}/", prefix), leaf.to_string());
+        return (format!("{prefix}/"), leaf.to_string());
     }
 
     if let Some((prefix, leaf)) = path.rsplit_once('\\') {
         if prefix.is_empty() {
             return ("\\".to_string(), leaf.to_string());
         }
-        return (format!("{}\\", prefix), leaf.to_string());
+        return (format!("{prefix}\\"), leaf.to_string());
     }
 
     (String::new(), path.to_string())

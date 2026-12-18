@@ -13,18 +13,29 @@ use crate::{MessagePart, MessageRole, SessionMessage};
 // Bus Event Definitions (matches TS Session.Event)
 // ============================================================================
 
+/// Session created event constant.
 pub static SESSION_CREATED_EVENT: BusEventDef = BusEventDef::new("session.created");
+/// Session updated event constant.
 pub static SESSION_UPDATED_EVENT: BusEventDef = BusEventDef::new("session.updated");
+/// Session deleted event constant.
 pub static SESSION_DELETED_EVENT: BusEventDef = BusEventDef::new("session.deleted");
+/// Session diff event constant.
 pub static SESSION_DIFF_EVENT: BusEventDef = BusEventDef::new("session.diff");
+/// Session error event constant.
 pub static SESSION_ERROR_EVENT: BusEventDef = BusEventDef::new("session.error");
 
 // Message-level events (matches TS MessageV2.Event)
+/// Message updated event constant.
 pub static MESSAGE_UPDATED_EVENT: BusEventDef = BusEventDef::new("message.updated");
+/// Message removed event constant.
 pub static MESSAGE_REMOVED_EVENT: BusEventDef = BusEventDef::new("message.removed");
+/// Part updated event constant.
 pub static PART_UPDATED_EVENT: BusEventDef = BusEventDef::new("message.part.updated");
+/// Part removed event constant.
 pub static PART_REMOVED_EVENT: BusEventDef = BusEventDef::new("message.part.removed");
+/// Part delta event constant.
 pub static PART_DELTA_EVENT: BusEventDef = BusEventDef::new("message.part.delta");
+/// Command executed event constant.
 pub static COMMAND_EXECUTED_EVENT: BusEventDef = BusEventDef::new("command.executed");
 
 // ============================================================================
@@ -34,36 +45,48 @@ pub static COMMAND_EXECUTED_EVENT: BusEventDef = BusEventDef::new("command.execu
 /// Summary of changes in a session
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SessionSummary {
+    /// Additions.
     pub additions: u64,
+    /// Deletions.
     pub deletions: u64,
+    /// Files.
     pub files: u64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Diffs.
     pub diffs: Option<Vec<FileDiff>>,
 }
 
 /// File diff entry
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct FileDiff {
+    /// Path.
     pub path: String,
+    /// Additions.
     pub additions: u64,
+    /// Deletions.
     pub deletions: u64,
 }
 
 /// Share information
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionShare {
+    /// Url.
     pub url: String,
 }
 
 /// Revert information for undo functionality
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRevert {
+    /// Message id.
     pub message_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Part id.
     pub part_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Snapshot.
     pub snapshot: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Diff.
     pub diff: Option<String>,
 }
 
@@ -71,21 +94,28 @@ pub struct SessionRevert {
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct PermissionRuleset {
     #[serde(default)]
+    /// Allow.
     pub allow: Vec<String>,
     #[serde(default)]
+    /// Deny.
     pub deny: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Mode.
     pub mode: Option<String>,
 }
 
 /// Time tracking for session
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionTime {
+    /// Created.
     pub created: i64,
+    /// Updated.
     pub updated: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Compacting.
     pub compacting: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Archived.
     pub archived: Option<i64>,
 }
 
@@ -104,11 +134,17 @@ impl Default for SessionTime {
 /// Usage statistics for a session
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
 pub struct SessionUsage {
+    /// Input tokens.
     pub input_tokens: u64,
+    /// Output tokens.
     pub output_tokens: u64,
+    /// Easoning tokens.
     pub reasoning_tokens: u64,
+    /// Cache write tokens.
     pub cache_write_tokens: u64,
+    /// Cache read tokens.
     pub cache_read_tokens: u64,
+    /// Total cost.
     pub total_cost: f64,
 }
 
@@ -118,32 +154,49 @@ pub struct SessionUsage {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
+/// Session event.
 pub enum SessionEvent {
+    /// Created variant.
     Created {
+        /// Info.
         info: Session,
     },
+    /// Updated variant.
     Updated {
+        /// Info.
         info: Session,
     },
+    /// Deleted variant.
     Deleted {
+        /// Info.
         info: Session,
     },
+    /// Diff variant.
     Diff {
+        /// Session id.
         session_id: String,
+        /// Diff.
         diff: Vec<FileDiff>,
     },
+    /// Error variant.
     Error {
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Session id.
         session_id: Option<String>,
+        /// Error.
         error: SessionError,
     },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Session error.
 pub struct SessionError {
+    /// Code.
     pub code: String,
+    /// Message.
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Details.
     pub details: Option<serde_json::Value>,
 }
 
@@ -151,27 +204,34 @@ pub struct SessionError {
 // Session Status
 // ============================================================================
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+/// Session status.
 pub enum SessionStatus {
+    #[default]
+    /// Active variant.
     Active,
+    /// Completed variant.
     Completed,
+    /// Archived variant.
     Archived,
+    /// Compacting variant.
     Compacting,
 }
 
-impl Default for SessionStatus {
-    fn default() -> Self {
-        Self::Active
-    }
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq, Default)]
+/// Run status.
 pub enum RunStatus {
+    #[default]
+    /// Idle variant.
     Idle,
+    /// Busy variant.
     Busy,
+    /// Retrying variant.
     Retrying {
+        /// Attempt.
         attempt: u32,
         #[serde(default)]
+        /// Message.
         message: String,
         /// Timestamp (millis) of the next retry attempt.
         #[serde(default)]
@@ -179,43 +239,53 @@ pub enum RunStatus {
     },
 }
 
-impl Default for RunStatus {
-    fn default() -> Self {
-        Self::Idle
-    }
-}
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Session state event.
 pub enum SessionStateEvent {
+    /// Status changed variant.
     StatusChanged {
+        /// Session id.
         session_id: String,
+        /// Status.
         status: RunStatus,
     },
+    /// Error variant.
     Error {
+        /// Session id.
         session_id: String,
+        /// Error.
         error: String,
     },
 }
 
+/// Session state manager.
+#[derive(Debug)]
 pub struct SessionStateManager {
     states: HashMap<String, RunStatus>,
 }
 
 impl SessionStateManager {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             states: HashMap::new(),
         }
     }
 
+    /// Set.
     pub fn set(&mut self, session_id: &str, status: RunStatus) {
         self.states.insert(session_id.to_string(), status);
     }
 
+    #[must_use]
+    /// Get.
     pub fn get(&self, session_id: &str) -> RunStatus {
         self.states.get(session_id).cloned().unwrap_or_default()
     }
 
+    #[must_use]
+    /// Is busy.
     pub fn is_busy(&self, session_id: &str) -> bool {
         matches!(
             self.get(session_id),
@@ -223,6 +293,11 @@ impl SessionStateManager {
         )
     }
 
+    /// Assert not busy.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn assert_not_busy(&self, session_id: &str) -> Result<(), BusyError> {
         if self.is_busy(session_id) {
             return Err(BusyError {
@@ -232,10 +307,12 @@ impl SessionStateManager {
         Ok(())
     }
 
+    /// Set busy.
     pub fn set_busy(&mut self, session_id: &str) {
         self.set(session_id, RunStatus::Busy);
     }
 
+    /// Set retrying.
     pub fn set_retrying(&mut self, session_id: &str, attempt: u32, message: String, next: i64) {
         self.set(
             session_id,
@@ -247,14 +324,18 @@ impl SessionStateManager {
         );
     }
 
+    /// Set idle.
     pub fn set_idle(&mut self, session_id: &str) {
         self.set(session_id, RunStatus::Idle);
     }
 
+    /// Emove.
     pub fn remove(&mut self, session_id: &str) {
         self.states.remove(session_id);
     }
 
+    #[must_use]
+    /// Busy sessions.
     pub fn busy_sessions(&self) -> Vec<&str> {
         self.states
             .iter()
@@ -265,7 +346,8 @@ impl SessionStateManager {
 
     /// List all session statuses.
     /// Matches TS `SessionStatus.list()` returning all tracked states.
-    pub fn list(&self) -> &HashMap<String, RunStatus> {
+    #[must_use]
+    pub const fn list(&self) -> &HashMap<String, RunStatus> {
         &self.states
     }
 }
@@ -281,34 +363,53 @@ impl Default for SessionStateManager {
 // ============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Session.
 pub struct Session {
+    /// Id.
     pub id: String,
+    /// Slug.
     pub slug: String,
+    /// Project id.
     pub project_id: String,
+    /// Directory.
     pub directory: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Parent id.
     pub parent_id: Option<String>,
+    /// Title.
     pub title: String,
+    /// Version.
     pub version: String,
+    /// Time.
     pub time: SessionTime,
+    /// Messages.
     pub messages: Vec<SessionMessage>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Summary.
     pub summary: Option<SessionSummary>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Share.
     pub share: Option<SessionShare>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Evert.
     pub revert: Option<SessionRevert>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Permission.
     pub permission: Option<PermissionRuleset>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Usage.
     pub usage: Option<SessionUsage>,
     #[serde(default)]
+    /// Status.
     pub status: SessionStatus,
     #[serde(default)]
+    /// Metadata.
     pub metadata: HashMap<String, serde_json::Value>,
     #[serde(default, skip_serializing)]
+    /// Created at.
     pub created_at: DateTime<Utc>,
     #[serde(default, skip_serializing)]
+    /// Updated at.
     pub updated_at: DateTime<Utc>,
 }
 
@@ -343,7 +444,8 @@ impl Session {
     }
 
     /// Create a child session
-    pub fn child(parent: &Session) -> Self {
+    #[must_use]
+    pub fn child(parent: &Self) -> Self {
         let now = Utc::now();
         let slug = Self::generate_slug();
 
@@ -369,12 +471,21 @@ impl Session {
         }
     }
 
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     fn generate_slug() -> String {
         let uuid_part = &Uuid::new_v4().simple().to_string()[..8];
-        format!("session-{}", uuid_part)
+        format!("session-{uuid_part}")
     }
 
     /// Check if title is a default generated title
+    #[must_use]
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     pub fn is_default_title(&self) -> bool {
         let prefix = if self.parent_id.is_some() {
             "Child session - "
@@ -387,13 +498,18 @@ impl Session {
         }
 
         let timestamp_part = &self.title[prefix.len()..];
-        chrono::DateTime::parse_from_rfc3339(timestamp_part).is_ok()
+        DateTime::parse_from_rfc3339(timestamp_part).is_ok()
     }
 
     /// Get a forked title
+    #[must_use]
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     pub fn get_forked_title(&self) -> String {
         // Simple implementation without regex dependency
-        if self.title.ends_with(")") && self.title.contains(" (fork #") {
+        if self.title.ends_with(')') && self.title.contains(" (fork #") {
             if let Some(pos) = self.title.rfind(" (fork #") {
                 let base = &self.title[..pos];
                 let num_part = &self.title[pos + 8..self.title.len() - 1];
@@ -417,6 +533,14 @@ impl Session {
     // ========================================================================
 
     /// Add a user message
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     pub fn add_user_message(&mut self, text: impl Into<String>) -> &mut SessionMessage {
         let msg = SessionMessage::user(&self.id, text);
         self.messages.push(msg);
@@ -425,6 +549,14 @@ impl Session {
     }
 
     /// Add an assistant message
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     pub fn add_assistant_message(&mut self) -> &mut SessionMessage {
         let msg = SessionMessage::assistant(&self.id);
         self.messages.push(msg);
@@ -433,6 +565,7 @@ impl Session {
     }
 
     /// Get the last user message
+    #[must_use]
     pub fn last_user_message(&self) -> Option<&SessionMessage> {
         self.messages
             .iter()
@@ -441,6 +574,7 @@ impl Session {
     }
 
     /// Get the last assistant message
+    #[must_use]
     pub fn last_assistant_message(&self) -> Option<&SessionMessage> {
         self.messages
             .iter()
@@ -449,11 +583,13 @@ impl Session {
     }
 
     /// Get message count
-    pub fn message_count(&self) -> usize {
+    #[must_use]
+    pub const fn message_count(&self) -> usize {
         self.messages.len()
     }
 
     /// Get a message by ID
+    #[must_use]
     pub fn get_message(&self, id: &str) -> Option<&SessionMessage> {
         self.messages.iter().find(|m| m.id == id)
     }
@@ -524,6 +660,7 @@ impl Session {
     // ========================================================================
 
     /// Aggregate usage across all assistant messages in the session
+    #[must_use]
     pub fn get_usage(&self) -> SessionUsage {
         let mut usage = SessionUsage::default();
         for msg in &self.messages {
@@ -554,6 +691,7 @@ impl Session {
     }
 
     /// Compute diff summary from messages
+    #[must_use]
     pub fn diff(&self) -> Vec<FileDiff> {
         self.summary
             .as_ref()
@@ -644,6 +782,7 @@ impl Session {
     // ========================================================================
 
     /// Convert to a database row representation
+    #[must_use]
     pub fn to_row(&self) -> SessionRow {
         SessionRow {
             id: self.id.clone(),
@@ -726,22 +865,39 @@ impl Session {
 /// Database row representation
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct SessionRow {
+    /// Id.
     pub id: String,
+    /// Slug.
     pub slug: String,
+    /// Project id.
     pub project_id: String,
+    /// Directory.
     pub directory: String,
+    /// Parent id.
     pub parent_id: Option<String>,
+    /// Title.
     pub title: String,
+    /// Version.
     pub version: String,
+    /// Time created.
     pub time_created: i64,
+    /// Time updated.
     pub time_updated: i64,
+    /// Time compacting.
     pub time_compacting: Option<i64>,
+    /// Time archived.
     pub time_archived: Option<i64>,
+    /// Share url.
     pub share_url: Option<String>,
+    /// Summary additions.
     pub summary_additions: Option<u64>,
+    /// Summary deletions.
     pub summary_deletions: Option<u64>,
+    /// Summary files.
     pub summary_files: Option<u64>,
+    /// Evert.
     pub revert: Option<SessionRevert>,
+    /// Permission.
     pub permission: Option<PermissionRuleset>,
 }
 
@@ -755,6 +911,8 @@ pub struct SessionRow {
 /// message, so an unbounded buffer grows with total session history rather than a window.
 pub const MAX_BUFFERED_EVENTS: usize = 1_024;
 
+/// Session manager.
+#[derive(Debug)]
 pub struct SessionManager {
     sessions: HashMap<String, Session>,
     events: Vec<SessionEvent>,
@@ -774,6 +932,8 @@ impl SessionManager {
 }
 
 impl SessionManager {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             sessions: HashMap::new(),
@@ -782,7 +942,8 @@ impl SessionManager {
         }
     }
 
-    /// Create a new SessionManager with a Bus for event publishing
+    /// Create a new `SessionManager` with a Bus for event publishing
+    #[must_use]
     pub fn with_bus(bus: Arc<Bus>) -> Self {
         Self {
             sessions: HashMap::new(),
@@ -904,7 +1065,7 @@ impl SessionManager {
                 forked.messages.push(msg.clone());
             }
         } else {
-            forked.messages = original.messages.clone();
+            forked.messages.clone_from(&original.messages);
         }
 
         let forked_id = forked.id.clone();
@@ -1019,6 +1180,10 @@ impl SessionManager {
     }
 
     /// Publish command.executed event.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn publish_command_executed(
         &self,
         command_name: &str,
@@ -1038,6 +1203,7 @@ impl SessionManager {
     }
 
     /// Get a session by ID
+    #[must_use]
     pub fn get(&self, id: &str) -> Option<&Session> {
         self.sessions.get(id)
     }
@@ -1048,11 +1214,17 @@ impl SessionManager {
     }
 
     /// List all sessions
+    #[must_use]
     pub fn list(&self) -> Vec<&Session> {
         self.sessions.values().collect()
     }
 
     /// List sessions with filters
+    #[must_use]
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn list_filtered(&self, filter: SessionFilter) -> Vec<&Session> {
         self.sessions
             .values()
@@ -1081,6 +1253,7 @@ impl SessionManager {
     }
 
     /// Get children of a session
+    #[must_use]
     pub fn children(&self, parent_id: &str) -> Vec<&Session> {
         self.sessions
             .values()
@@ -1118,6 +1291,10 @@ impl SessionManager {
     }
 
     /// Update a session
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn update(&mut self, session: Session) {
         let id = session.id.clone();
         self.sessions.insert(id, session.clone());
@@ -1129,10 +1306,11 @@ impl SessionManager {
 
     /// Get events (and clear them)
     pub fn drain_events(&mut self) -> Vec<SessionEvent> {
-        self.events.drain(..).collect()
+        std::mem::take(&mut self.events)
     }
 
     /// Get session count
+    #[must_use]
     pub fn count(&self) -> usize {
         self.sessions.len()
     }
@@ -1142,6 +1320,10 @@ impl SessionManager {
     // ========================================================================
 
     /// Update a message in a session and publish Bus event
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn update_message(&mut self, session_id: &str, msg: SessionMessage) -> Option<()> {
         let session = self.sessions.get_mut(session_id)?;
         session.update_message(msg.clone());
@@ -1164,6 +1346,10 @@ impl SessionManager {
     }
 
     /// Update a part in a message and publish Bus event
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn update_part(
         &mut self,
         session_id: &str,
@@ -1197,6 +1383,10 @@ impl SessionManager {
     }
 
     /// Publish a session error event
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "signature keeps caller ergonomics and mirrors owned API"
+    )]
     pub fn publish_error(&self, session_id: Option<&str>, error: serde_json::Value) {
         let mut props = serde_json::json!({ "error": error });
         if let Some(sid) = session_id {
@@ -1235,10 +1425,15 @@ impl SessionManager {
 /// Filter options for listing sessions
 #[derive(Debug, Clone, Default)]
 pub struct SessionFilter {
+    /// Directory.
     pub directory: Option<String>,
+    /// Oots.
     pub roots: bool,
+    /// Start.
     pub start: Option<i64>,
+    /// Search.
     pub search: Option<String>,
+    /// Limit.
     pub limit: Option<usize>,
 }
 
@@ -1247,7 +1442,9 @@ pub struct SessionFilter {
 // ============================================================================
 
 #[derive(Debug, Clone)]
+/// Busy error.
 pub struct BusyError {
+    /// Session id.
     pub session_id: String,
 }
 
@@ -1323,7 +1520,7 @@ mod tests {
 
         let temp = Session {
             title: title1,
-            ..session.clone()
+            ..session
         };
         let title2 = temp.get_forked_title();
         assert!(title2.ends_with("(fork #2)"));
@@ -1577,8 +1774,7 @@ mod event_buffer_tests {
         let buffered = manager.events.len();
         assert!(
             buffered <= 1_024,
-            "event buffer grew to {} entries after 10k operations; it must stay bounded",
-            buffered
+            "event buffer grew to {buffered} entries after 10k operations; it must stay bounded"
         );
     }
 }

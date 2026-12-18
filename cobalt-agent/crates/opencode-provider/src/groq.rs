@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 
 use crate::{
     ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, StreamEvent, StreamResult,
@@ -9,23 +8,23 @@ use crate::{
 const GROQ_API_URL: &str = "https://api.groq.com/openai/v1/chat/completions";
 
 #[derive(Debug)]
+/// Groq provider.
 pub struct GroqProvider {
-    client: Client,
     api_key: String,
     models: Vec<ModelInfo>,
 }
 
 impl GroqProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
             api_key: api_key.into(),
             models: vec![
                 ModelInfo {
                     id: "llama-3.3-70b-versatile".to_string(),
                     name: "Llama 3.3 70B (Groq)".to_string(),
                     provider: "groq".to_string(),
-                    context_window: 128000,
+                    context_window: 128_000,
                     max_output_tokens: 8192,
                     supports_vision: false,
                     supports_tools: true,
@@ -36,7 +35,7 @@ impl GroqProvider {
                     id: "llama-3.1-8b-instant".to_string(),
                     name: "Llama 3.1 8B (Groq)".to_string(),
                     provider: "groq".to_string(),
-                    context_window: 128000,
+                    context_window: 128_000,
                     max_output_tokens: 8192,
                     supports_vision: false,
                     supports_tools: true,
@@ -69,7 +68,7 @@ impl GroqProvider {
                     id: "deepseek-r1-distill-llama-70b".to_string(),
                     name: "DeepSeek R1 Llama 70B (Groq)".to_string(),
                     provider: "groq".to_string(),
-                    context_window: 128000,
+                    context_window: 128_000,
                     max_output_tokens: 8192,
                     supports_vision: false,
                     supports_tools: false,
@@ -83,10 +82,10 @@ impl GroqProvider {
 
 #[async_trait]
 impl Provider for GroqProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "groq"
     }
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Groq"
     }
     fn models(&self) -> Vec<ModelInfo> {
@@ -111,7 +110,7 @@ impl Provider for GroqProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         response
@@ -139,7 +138,7 @@ impl Provider for GroqProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let stream = response
@@ -148,8 +147,7 @@ impl Provider for GroqProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if let Some(event) = crate::stream::parse_openai_sse(data) {
                                 return Ok(event);
                             }

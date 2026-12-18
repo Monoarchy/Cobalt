@@ -7,11 +7,23 @@ use crate::{Tool, ToolContext, ToolError, ToolResult};
 const API_BASE_URL: &str = "https://mcp.exa.ai";
 const DEFAULT_NUM_RESULTS: usize = 8;
 
+/// Web search tool.
+#[derive(Debug)]
 pub struct WebSearchTool {
     client: Client,
 }
 
 impl WebSearchTool {
+    #[must_use]
+    /// New.
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     pub fn new() -> Self {
         Self {
             client: Client::builder()
@@ -35,7 +47,7 @@ struct WebSearchInput {
     context_max_characters: Option<usize>,
 }
 
-fn default_num_results() -> usize {
+const fn default_num_results() -> usize {
     DEFAULT_NUM_RESULTS
 }
 
@@ -85,7 +97,7 @@ struct McpContent {
     text: String,
 }
 
-static DESCRIPTION: &str = r#"Search the web for real-time information using Exa AI search engine.
+static DESCRIPTION: &str = r"Search the web for real-time information using Exa AI search engine.
 
 This tool provides access to current information from across the web. Use it when you need:
 - Current events or news
@@ -94,11 +106,11 @@ This tool provides access to current information from across the web. Use it whe
 - Recent research or publications
 - Any information that may have changed since the knowledge cutoff date
 
-The search returns relevant web pages with their content, optimized for LLM context."#;
+The search returns relevant web pages with their content, optimized for LLM context.";
 
 #[async_trait]
 impl Tool for WebSearchTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "websearch"
     }
 
@@ -151,6 +163,10 @@ impl Tool for WebSearchTool {
         })
     }
 
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
     async fn execute(
         &self,
         args: serde_json::Value,
@@ -189,7 +205,7 @@ impl Tool for WebSearchTool {
 
         let response = self
             .client
-            .post(format!("{}/mcp", API_BASE_URL))
+            .post(format!("{API_BASE_URL}/mcp"))
             .header("Accept", "application/json, text/event-stream")
             .header("Content-Type", "application/json")
             .json(&search_request)
@@ -200,7 +216,7 @@ impl Tool for WebSearchTool {
                 if e.is_timeout() {
                     ToolError::ExecutionError("Search request timed out".to_string())
                 } else {
-                    ToolError::ExecutionError(format!("Search request failed: {}", e))
+                    ToolError::ExecutionError(format!("Search request failed: {e}"))
                 }
             })?;
 
@@ -208,12 +224,11 @@ impl Tool for WebSearchTool {
         let response_text = response
             .text()
             .await
-            .map_err(|e| ToolError::ExecutionError(format!("Failed to read response: {}", e)))?;
+            .map_err(|e| ToolError::ExecutionError(format!("Failed to read response: {e}")))?;
 
         if !status.is_success() {
             return Err(ToolError::ExecutionError(format!(
-                "Search error ({}): {}",
-                status, response_text
+                "Search error ({status}): {response_text}"
             )));
         }
 

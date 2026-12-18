@@ -11,41 +11,70 @@ use super::markdown::MarkdownRenderer;
 use super::tool_call::ToolCallStatus;
 use crate::theme::Theme;
 
+/// Message part.
+#[derive(Debug)]
 pub enum MessagePart {
+    /// Text variant.
     Text {
+        /// Content.
         content: String,
     },
+    /// Tool call variant.
     ToolCall {
+        /// Id.
         id: String,
+        /// Name.
         name: String,
+        /// Arguments.
         arguments: String,
+        /// Status.
         status: ToolCallStatus,
+        /// Esult.
         result: Option<String>,
     },
+    /// Reasoning variant.
     Reasoning {
+        /// Content.
         content: String,
+        /// Duration ms.
         duration_ms: Option<u64>,
     },
 }
 
+/// Message role.
+#[derive(Debug)]
 pub enum MessageRole {
+    /// User variant.
     User,
+    /// Assistant variant.
     Assistant,
+    /// System variant.
     System,
 }
 
+/// Message view.
+#[derive(Debug)]
 pub struct MessageView {
+    /// Ole.
     pub role: MessageRole,
+    /// Parts.
     pub parts: Vec<MessagePart>,
+    /// Model id.
     pub model_id: Option<String>,
+    /// Duration ms.
     pub duration_ms: Option<u64>,
+    /// Error.
     pub error: Option<String>,
+    /// Show thinking.
     pub show_thinking: bool,
+    /// Concealed.
     pub concealed: bool,
 }
 
 impl MessageView {
-    pub fn new(role: MessageRole) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(role: MessageRole) -> Self {
         Self {
             role,
             parts: Vec::new(),
@@ -57,8 +86,13 @@ impl MessageView {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
-        let mut lines: Vec<Line> = Vec::new();
+    /// Ender.
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "display-only conversion where f64 precision is sufficient"
+    )]
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
+        let mut lines: Vec<Line<'_>> = Vec::new();
 
         for part in &self.parts {
             match part {
@@ -94,7 +128,7 @@ impl MessageView {
         // Error display (non-abort errors)
         if let Some(err) = &self.error {
             lines.push(Line::from(Span::styled(
-                format!("Error: {}", err),
+                format!("Error: {err}"),
                 Style::default().fg(theme.error),
             )));
         }
@@ -108,7 +142,7 @@ impl MessageView {
                 )];
                 if let Some(ms) = self.duration_ms {
                     let duration_text = if ms < 1000 {
-                        format!("  {}ms", ms)
+                        format!("  {ms}ms")
                     } else {
                         format!("  {:.1}s", ms as f64 / 1000.0)
                     };
@@ -130,6 +164,14 @@ impl MessageView {
         renderer.to_lines(content)
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "method shape kept for trait/API consistency"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     fn render_tool_call(
         &self,
         name: &str,
@@ -191,7 +233,7 @@ impl MessageView {
                 } else if !arguments.is_empty() {
                     for line in arguments.lines().take(5) {
                         lines.push(Line::from(Span::styled(
-                            format!("  {}", line),
+                            format!("  {line}"),
                             Style::default().fg(theme.text_muted),
                         )));
                     }
@@ -215,7 +257,7 @@ impl MessageView {
                 if let Some(res) = result {
                     for line in res.lines().take(10) {
                         lines.push(Line::from(Span::styled(
-                            format!("  {}", line),
+                            format!("  {line}"),
                             Style::default().fg(theme.text),
                         )));
                     }
@@ -226,7 +268,7 @@ impl MessageView {
                 if !arguments.is_empty() {
                     for line in arguments.lines().take(3) {
                         lines.push(Line::from(Span::styled(
-                            format!("  {}", line),
+                            format!("  {line}"),
                             Style::default().fg(theme.text_muted),
                         )));
                     }
@@ -247,7 +289,7 @@ impl MessageView {
                     let line_count = res.lines().count();
                     if line_count > 0 {
                         lines.push(Line::from(Span::styled(
-                            format!("  ({} lines of output)", line_count),
+                            format!("  ({line_count} lines of output)"),
                             Style::default().fg(theme.text_muted),
                         )));
                     }
@@ -269,6 +311,14 @@ impl MessageView {
         lines
     }
 
+    #[expect(
+        clippy::unused_self,
+        reason = "method shape kept for trait/API consistency"
+    )]
+    #[expect(
+        clippy::cast_precision_loss,
+        reason = "display-only conversion where f64 precision is sufficient"
+    )]
     fn render_reasoning(
         &self,
         content: &str,
@@ -283,15 +333,16 @@ impl MessageView {
             return lines;
         }
 
-        let title = if let Some(ms) = duration_ms {
-            if ms < 1000 {
-                format!("Thinking ({}ms)", ms)
-            } else {
-                format!("Thinking ({:.1}s)", ms as f64 / 1000.0)
-            }
-        } else {
-            "Thinking".to_string()
-        };
+        let title = duration_ms.map_or_else(
+            || "Thinking".to_string(),
+            |ms| {
+                if ms < 1000 {
+                    format!("Thinking ({ms}ms)")
+                } else {
+                    format!("Thinking ({:.1}s)", ms as f64 / 1000.0)
+                }
+            },
+        );
 
         lines.push(Line::from(vec![
             Span::styled("▼ ", Style::default().fg(theme.primary)),

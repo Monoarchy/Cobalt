@@ -13,29 +13,51 @@ use std::path::{Path, PathBuf};
 /// Command metadata
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Command {
+    /// Name.
     pub name: String,
+    /// Description.
     pub description: String,
+    /// Template.
     pub template: String,
+    /// Source.
     pub source: CommandSource,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+/// Command source.
 pub enum CommandSource {
+    /// File variant.
     File(PathBuf),
+    /// Builtin variant.
     Builtin,
-    Mcp { server: String, prompt: String },
-    Skill { name: String },
+    /// Mcp variant.
+    Mcp {
+        /// MCP server name.
+        server: String,
+        /// Prompt name on the MCP server.
+        prompt: String,
+    },
+    /// Skill variant.
+    Skill {
+        /// Skill name.
+        name: String,
+    },
 }
 
 /// Command execution context
 #[derive(Debug, Clone)]
 pub struct CommandContext {
+    /// Arguments.
     pub arguments: Vec<String>,
+    /// Variables.
     pub variables: HashMap<String, String>,
+    /// Working directory.
     pub working_directory: PathBuf,
 }
 
 impl CommandContext {
+    #[must_use]
+    /// New.
     pub fn new(working_directory: PathBuf) -> Self {
         Self {
             arguments: Vec::new(),
@@ -44,11 +66,15 @@ impl CommandContext {
         }
     }
 
+    #[must_use]
+    /// With arguments.
     pub fn with_arguments(mut self, args: Vec<String>) -> Self {
         self.arguments = args;
         self
     }
 
+    #[must_use]
+    /// With variable.
     pub fn with_variable(mut self, key: String, value: String) -> Self {
         self.variables.insert(key, value);
         self
@@ -56,11 +82,14 @@ impl CommandContext {
 }
 
 /// Command registry for loading and executing commands
+#[derive(Debug)]
 pub struct CommandRegistry {
     commands: HashMap<String, Command>,
 }
 
 impl CommandRegistry {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         let mut registry = Self {
             commands: HashMap::new(),
@@ -106,16 +135,22 @@ impl CommandRegistry {
     }
 
     /// Get a command by name
+    #[must_use]
     pub fn get(&self, name: &str) -> Option<&Command> {
         self.commands.get(name)
     }
 
     /// List all available commands
+    #[must_use]
     pub fn list(&self) -> Vec<&Command> {
         self.commands.values().collect()
     }
 
     /// Load commands from .opencode/commands directory
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub fn load_from_directory(&mut self, project_dir: &Path) -> anyhow::Result<()> {
         let commands_dir = project_dir.join(".opencode/commands");
 
@@ -135,11 +170,11 @@ impl CommandRegistry {
                 .to_string();
 
             let template = std::fs::read_to_string(&path)?;
-            let description = extract_description(&template)
-                .unwrap_or_else(|| format!("Custom command: {}", name));
+            let description =
+                extract_description(&template).unwrap_or_else(|| format!("Custom command: {name}"));
 
             self.register(Command {
-                name: name.clone(),
+                name,
                 description,
                 template,
                 source: CommandSource::File(path),
@@ -149,14 +184,12 @@ impl CommandRegistry {
         Ok(())
     }
 
+    #[must_use]
+    /// Parse.
     pub fn parse(&self, input: &str) -> Option<(&Command, Vec<String>)> {
         let input = input.trim_start();
 
-        if !input.starts_with('/') {
-            return None;
-        }
-
-        let input = &input[1..];
+        let input = input.strip_prefix('/')?;
         let parts: Vec<&str> = input.split_whitespace().collect();
 
         if parts.is_empty() {
@@ -164,22 +197,34 @@ impl CommandRegistry {
         }
 
         let name = parts[0];
-        let args: Vec<String> = parts[1..].iter().map(|s| s.to_string()).collect();
+        let args: Vec<String> = parts[1..].iter().map(ToString::to_string).collect();
 
         self.commands.get(name).map(|cmd| (cmd, args))
     }
 
     /// Execute a command and return the rendered template
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::needless_pass_by_value,
+        reason = "public workspace API signature"
+    )]
     pub fn execute(&self, name: &str, ctx: CommandContext) -> anyhow::Result<String> {
         let command = self
             .commands
             .get(name)
-            .ok_or_else(|| anyhow::anyhow!("Command not found: {}", name))?;
+            .ok_or_else(|| anyhow::anyhow!("Command not found: {name}"))?;
 
-        Ok(self.render_template(&command.template, ctx))
+        Ok(Self::render_template(&command.template, &ctx))
     }
 
     /// Execute a command with plugin hooks (async version)
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn execute_with_hooks(
         &self,
         name: &str,
@@ -188,9 +233,9 @@ impl CommandRegistry {
         let command = self
             .commands
             .get(name)
-            .ok_or_else(|| anyhow::anyhow!("Command not found: {}", name))?;
+            .ok_or_else(|| anyhow::anyhow!("Command not found: {name}"))?;
 
-        let mut rendered = self.render_template(&command.template, ctx.clone());
+        let mut rendered = Self::render_template(&command.template, &ctx);
 
         // Plugin hook: command.execute.before
         let hook_outputs = opencode_plugin::trigger_collect(
@@ -217,7 +262,7 @@ impl CommandRegistry {
         Ok(rendered)
     }
 
-    fn render_template(&self, template: &str, ctx: CommandContext) -> String {
+    fn render_template(template: &str, ctx: &CommandContext) -> String {
         let mut result = template.to_string();
 
         for (i, arg) in ctx.arguments.iter().enumerate() {
@@ -229,12 +274,12 @@ impl CommandRegistry {
         result = result.replace("$ARGUMENTS", &all_args);
 
         for (key, value) in &ctx.variables {
-            let placeholder = format!("${{{}}}", key);
+            let placeholder = format!("${{{key}}}");
             result = result.replace(&placeholder, value);
         }
 
         for (key, value) in std::env::vars() {
-            let placeholder = format!("$ENV_{}", key);
+            let placeholder = format!("$ENV_{key}");
             result = result.replace(&placeholder, &value);
         }
 
@@ -276,8 +321,7 @@ fn apply_command_hook_payload(rendered: &mut String, payload: &serde_json::Value
         .filter(|part| {
             part.get("type")
                 .and_then(|value| value.as_str())
-                .map(|kind| kind == "text")
-                .unwrap_or(false)
+                .is_some_and(|kind| kind == "text")
         })
         .filter_map(|part| part.get("text").and_then(|value| value.as_str()))
         .collect::<Vec<_>>()
@@ -332,12 +376,11 @@ mod tests {
 
     #[test]
     fn test_render_template() {
-        let registry = CommandRegistry::new();
         let ctx = CommandContext::new(PathBuf::from("/tmp"))
             .with_arguments(vec!["arg1".to_string(), "arg2".to_string()])
             .with_variable("PROJECT".to_string(), "test-project".to_string());
 
-        let result = registry.render_template("Hello $1 and $2. Project: ${PROJECT}", ctx);
+        let result = CommandRegistry::render_template("Hello $1 and $2. Project: ${PROJECT}", &ctx);
         assert_eq!(result, "Hello arg1 and arg2. Project: test-project");
     }
 }

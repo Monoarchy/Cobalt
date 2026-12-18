@@ -45,11 +45,11 @@ pub(super) fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     }
 }
 
-pub(super) fn dialog_inner(area: Rect) -> Rect {
+pub(super) const fn dialog_inner(area: Rect) -> Rect {
     inset_rect(area, DIALOG_INNER_PADDING_X, DIALOG_INNER_PADDING_Y)
 }
 
-fn inset_rect(area: Rect, padding_x: u16, padding_y: u16) -> Rect {
+const fn inset_rect(area: Rect, padding_x: u16, padding_y: u16) -> Rect {
     if area.width == 0 || area.height == 0 {
         return area;
     }

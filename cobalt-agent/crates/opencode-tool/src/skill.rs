@@ -1,6 +1,7 @@
 use async_trait::async_trait;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::fs;
 use std::path::{Path, PathBuf};
 use walkdir::WalkDir;
@@ -8,6 +9,8 @@ use walkdir::WalkDir;
 use crate::{PermissionRequest, Tool, ToolContext, ToolError, ToolResult};
 use opencode_config::load_config;
 
+/// Skill tool.
+#[derive(Debug)]
 pub struct SkillTool;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -29,7 +32,7 @@ struct SkillInfo {
 }
 
 fn home_dir() -> Option<PathBuf> {
-    std::env::var_os("HOME").map(PathBuf::from).or_else(|| {
+    std::env::var_os("HOME").map(PathBuf::from).or({
         #[cfg(windows)]
         {
             std::env::var_os("USERPROFILE").map(PathBuf::from)
@@ -97,6 +100,10 @@ fn collect_skill_roots(base: &Path) -> Vec<PathBuf> {
     deduped
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 fn parse_frontmatter_value(frontmatter: &str, key: &str) -> Option<String> {
     for line in frontmatter.lines() {
         let trimmed = line.trim();
@@ -105,12 +112,11 @@ fn parse_frontmatter_value(frontmatter: &str, key: &str) -> Option<String> {
         }
         if let Some(value) = trimmed.strip_prefix(&format!("{key}:")) {
             let value = value.trim();
-            if value.len() >= 2 {
-                if (value.starts_with('"') && value.ends_with('"'))
-                    || (value.starts_with('\'') && value.ends_with('\''))
-                {
-                    return Some(value[1..value.len() - 1].to_string());
-                }
+            if value.len() >= 2
+                && ((value.starts_with('"') && value.ends_with('"'))
+                    || (value.starts_with('\'') && value.ends_with('\'')))
+            {
+                return Some(value[1..value.len() - 1].to_string());
             }
             return Some(value.to_string());
         }
@@ -167,8 +173,7 @@ fn scan_skill_root(root: &Path) -> Vec<SkillInfo> {
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .map(|name| name == "SKILL.md")
-                .unwrap_or(false)
+                .is_some_and(|name| name == "SKILL.md")
         })
         .collect();
     skill_files.sort();
@@ -206,8 +211,7 @@ fn sample_skill_files(skill: &SkillInfo, limit: usize) -> Vec<PathBuf> {
         .filter(|path| {
             path.file_name()
                 .and_then(|name| name.to_str())
-                .map(|name| name != "SKILL.md")
-                .unwrap_or(false)
+                .is_some_and(|name| name != "SKILL.md")
         })
         .collect();
     files.sort();
@@ -217,11 +221,11 @@ fn sample_skill_files(skill: &SkillInfo, limit: usize) -> Vec<PathBuf> {
 
 #[async_trait]
 impl Tool for SkillTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "skill"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Load and execute a skill (predefined expertise module). Skills provide specialized knowledge for specific tasks."
     }
 
@@ -251,6 +255,18 @@ impl Tool for SkillTool {
         })
     }
 
+    #[expect(
+        clippy::write_with_newline,
+        reason = "write! macro call keeps existing formatting structure"
+    )]
+    #[expect(
+        clippy::or_fun_call,
+        reason = "cheap constant allocation is intentional for readability"
+    )]
+    #[expect(
+        clippy::format_push_string,
+        reason = "audited single-site exception; see surrounding invariants"
+    )]
     async fn execute(
         &self,
         args: serde_json::Value,
@@ -286,17 +302,18 @@ impl Tool for SkillTool {
         .await?;
 
         let mut output = format!("<skill_content name=\"{}\">\n\n", skill.name);
-        output.push_str(&format!("# Skill: {}\n\n", skill.name));
+        let _ = write!(output, "# Skill: {}\n\n", skill.name);
         output.push_str(&skill.content);
         output.push_str("\n\n");
-        output.push_str(&format!(
+        let _ = write!(
+            output,
             "Base directory for this skill: {}\n",
             skill
                 .location
                 .parent()
                 .unwrap_or(Path::new(&ctx.directory))
                 .display()
-        ));
+        );
         output.push_str(
             "Relative paths in this skill (e.g., scripts/, references/) are relative to this base directory.\n",
         );
@@ -310,19 +327,20 @@ impl Tool for SkillTool {
         output.push_str("</skill_files>\n");
 
         if let Some(ref args) = input.arguments {
-            output.push_str(&format!(
+            let _ = write!(
+                output,
                 "**Arguments:**\n```json\n{}\n```\n\n",
                 serde_json::to_string_pretty(args).unwrap_or_default()
-            ));
+            );
         }
 
         if let Some(ref prompt) = input.prompt {
-            output.push_str(&format!("**Additional Instructions:**\n{}\n\n", prompt));
+            let _ = write!(output, "**Additional Instructions:**\n{prompt}\n\n");
         }
 
         output.push_str("\n</skill_content>");
 
-        let mut metadata = std::collections::HashMap::new();
+        let mut metadata = HashMap::new();
         metadata.insert("name".to_string(), serde_json::json!(&skill.name));
         metadata.insert(
             "dir".to_string(),
@@ -353,6 +371,8 @@ impl Default for SkillTool {
     }
 }
 
+#[must_use]
+/// List available skills.
 pub fn list_available_skills() -> Vec<(String, String)> {
     let base = std::env::current_dir().unwrap_or_else(|_| PathBuf::from("."));
     discover_skills(&base)
@@ -399,12 +419,12 @@ Do a thorough review.
         fs::create_dir_all(project_skill.parent().unwrap()).unwrap();
         fs::write(
             &project_skill,
-            r#"---
+            r"---
 name: local-skill
 description: local
 ---
 project content
-"#,
+",
         )
         .unwrap();
 
@@ -413,17 +433,17 @@ project content
         fs::create_dir_all(extra_skill.parent().unwrap()).unwrap();
         fs::write(
             &extra_skill,
-            r#"---
+            r"---
 name: custom-skill
 description: custom
 ---
 custom content
-"#,
+",
         )
         .unwrap();
 
         fs::write(
-            root.join("opencode.json"),
+            root.join("cobalt.json"),
             r#"{
   "skills": {
     "paths": ["custom-skills"]

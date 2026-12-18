@@ -12,7 +12,7 @@ use crate::context::{Message, MessagePart};
 use crate::theme::Theme;
 
 /// Render a user message with shared left gutter shape.
-pub fn render_user_message(
+pub(super) fn render_user_message(
     msg: &Message,
     theme: &Theme,
     show_timestamps: bool,
@@ -77,19 +77,34 @@ pub fn render_user_message(
     lines
 }
 
+#[expect(
+    clippy::redundant_closure_for_method_calls,
+    reason = "explicit closure reads clearer alongside neighbors"
+)]
+#[expect(
+    clippy::option_if_let_else,
+    reason = "explicit if-let reads clearer in this context"
+)]
 fn mime_badge(mime: &str) -> String {
-    let short = if let Some(sub) = mime.strip_prefix("image/") {
-        sub.to_uppercase()
-    } else if let Some(sub) = mime.strip_prefix("text/") {
-        sub.to_uppercase()
-    } else if let Some(sub) = mime.strip_prefix("application/") {
-        sub.to_uppercase()
-    } else {
-        mime.to_uppercase()
-    };
-    format!("[{}]", short)
+    let short = mime.strip_prefix("image/").map_or_else(
+        || {
+            if let Some(sub) = mime.strip_prefix("text/") {
+                sub.to_uppercase()
+            } else if let Some(sub) = mime.strip_prefix("application/") {
+                sub.to_uppercase()
+            } else {
+                mime.to_uppercase()
+            }
+        },
+        |sub| sub.to_uppercase(),
+    );
+    format!("[{short}]")
 }
 
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
 fn user_border_color_for_agent(agent: Option<&str>, theme: &Theme) -> Color {
     let Some(agent) = agent else {
         return theme.primary;

@@ -4,7 +4,7 @@
 // ============================================================================
 
 /// Sessions table - stores session metadata
-pub const CREATE_SESSIONS_TABLE: &str = r#"
+pub const CREATE_SESSIONS_TABLE: &str = r"
 CREATE TABLE IF NOT EXISTS sessions (
     id TEXT PRIMARY KEY,
     project_id TEXT NOT NULL,
@@ -44,10 +44,10 @@ CREATE TABLE IF NOT EXISTS sessions (
     time_compacting INTEGER,
     time_archived INTEGER
 );
-"#;
+";
 
 /// Messages table - stores message metadata
-pub const CREATE_MESSAGES_TABLE: &str = r#"
+pub const CREATE_MESSAGES_TABLE: &str = r"
 CREATE TABLE IF NOT EXISTS messages (
     id TEXT PRIMARY KEY,
     session_id TEXT NOT NULL,
@@ -71,10 +71,10 @@ CREATE TABLE IF NOT EXISTS messages (
     
     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
-"#;
+";
 
 /// Parts table - stores message parts (text, tool calls, etc.)
-pub const CREATE_PARTS_TABLE: &str = r#"
+pub const CREATE_PARTS_TABLE: &str = r"
 CREATE TABLE IF NOT EXISTS parts (
     id TEXT PRIMARY KEY,
     message_id TEXT NOT NULL,
@@ -112,10 +112,10 @@ CREATE TABLE IF NOT EXISTS parts (
     FOREIGN KEY (message_id) REFERENCES messages(id) ON DELETE CASCADE,
     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
-"#;
+";
 
 /// Todos table - stores session todos
-pub const CREATE_TODOS_TABLE: &str = r#"
+pub const CREATE_TODOS_TABLE: &str = r"
 CREATE TABLE IF NOT EXISTS todos (
     session_id TEXT NOT NULL,
     todo_id TEXT NOT NULL,
@@ -129,20 +129,20 @@ CREATE TABLE IF NOT EXISTS todos (
     PRIMARY KEY (session_id, todo_id),
     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
-"#;
+";
 
 /// Permissions table - stores project-level permissions
-pub const CREATE_PERMISSIONS_TABLE: &str = r#"
+pub const CREATE_PERMISSIONS_TABLE: &str = r"
 CREATE TABLE IF NOT EXISTS permissions (
     project_id TEXT PRIMARY KEY,
     created_at INTEGER NOT NULL,
     updated_at INTEGER NOT NULL,
     data TEXT NOT NULL
 );
-"#;
+";
 
 /// Session shares table - stores share info for sessions
-pub const CREATE_SESSION_SHARES_TABLE: &str = r#"
+pub const CREATE_SESSION_SHARES_TABLE: &str = r"
 CREATE TABLE IF NOT EXISTS session_shares (
     session_id TEXT PRIMARY KEY,
     id TEXT NOT NULL,
@@ -152,10 +152,10 @@ CREATE TABLE IF NOT EXISTS session_shares (
     
     FOREIGN KEY (session_id) REFERENCES sessions(id) ON DELETE CASCADE
 );
-"#;
+";
 
 /// Create indexes for better query performance
-pub const CREATE_INDEXES: &str = r#"
+pub const CREATE_INDEXES: &str = r"
 -- Session indexes
 CREATE INDEX IF NOT EXISTS idx_sessions_project ON sessions(project_id);
 CREATE INDEX IF NOT EXISTS idx_sessions_parent ON sessions(parent_id);
@@ -174,7 +174,7 @@ CREATE INDEX IF NOT EXISTS idx_parts_order ON parts(sort_order);
 -- Todo indexes
 CREATE INDEX IF NOT EXISTS idx_todos_session ON todos(session_id);
 CREATE INDEX IF NOT EXISTS idx_todos_status ON todos(status);
-"#;
+";
 
 /// All migration statements to run
 pub const ALL_MIGRATIONS: &[&str] = &[

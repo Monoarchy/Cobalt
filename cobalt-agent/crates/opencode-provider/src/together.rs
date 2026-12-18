@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 
 use crate::{
     ChatRequest, ChatResponse, ModelInfo, Provider, ProviderError, StreamEvent, StreamResult,
@@ -9,23 +8,23 @@ use crate::{
 const TOGETHER_API_URL: &str = "https://api.together.xyz/v1/chat/completions";
 
 #[derive(Debug)]
+/// Together provider.
 pub struct TogetherProvider {
-    client: Client,
     api_key: String,
     models: Vec<ModelInfo>,
 }
 
 impl TogetherProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self {
-            client: Client::new(),
             api_key: api_key.into(),
             models: vec![
                 ModelInfo {
                     id: "meta-llama/Llama-3.3-70B-Instruct-Turbo".to_string(),
                     name: "Llama 3.3 70B (Together)".to_string(),
                     provider: "together".to_string(),
-                    context_window: 131072,
+                    context_window: 131_072,
                     max_output_tokens: 8192,
                     supports_vision: false,
                     supports_tools: true,
@@ -36,7 +35,7 @@ impl TogetherProvider {
                     id: "meta-llama/Llama-3.2-90B-Vision-Instruct-Turbo".to_string(),
                     name: "Llama 3.2 90B Vision (Together)".to_string(),
                     provider: "together".to_string(),
-                    context_window: 131072,
+                    context_window: 131_072,
                     max_output_tokens: 8192,
                     supports_vision: true,
                     supports_tools: true,
@@ -69,7 +68,7 @@ impl TogetherProvider {
                     id: "deepseek-ai/DeepSeek-V3".to_string(),
                     name: "DeepSeek V3 (Together)".to_string(),
                     provider: "together".to_string(),
-                    context_window: 131072,
+                    context_window: 131_072,
                     max_output_tokens: 8192,
                     supports_vision: false,
                     supports_tools: true,
@@ -83,10 +82,10 @@ impl TogetherProvider {
 
 #[async_trait]
 impl Provider for TogetherProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "together"
     }
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Together AI"
     }
     fn models(&self) -> Vec<ModelInfo> {
@@ -111,7 +110,7 @@ impl Provider for TogetherProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         response
@@ -139,7 +138,7 @@ impl Provider for TogetherProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let stream = response
@@ -148,8 +147,7 @@ impl Provider for TogetherProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if let Some(event) = crate::stream::parse_openai_sse(data) {
                                 return Ok(event);
                             }

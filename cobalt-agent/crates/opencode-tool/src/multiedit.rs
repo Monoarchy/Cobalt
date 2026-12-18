@@ -4,6 +4,8 @@ use std::path::PathBuf;
 
 use crate::{Tool, ToolContext, ToolError, ToolResult};
 
+/// Multi edit tool.
+#[derive(Debug)]
 pub struct MultiEditTool;
 
 #[derive(Debug, Serialize, Deserialize)]
@@ -27,11 +29,11 @@ struct EditOperation {
 
 #[async_trait]
 impl Tool for MultiEditTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "multiedit"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Apply multiple string replacements across multiple files in a single atomic operation. Each file can have multiple edits applied in sequence."
     }
 
@@ -81,6 +83,10 @@ impl Tool for MultiEditTool {
         })
     }
 
+    #[expect(
+        clippy::string_slice,
+        reason = "boundaries derived from checked delimiters or ASCII positions"
+    )]
     async fn execute(
         &self,
         args: serde_json::Value,
@@ -106,7 +112,7 @@ impl Tool for MultiEditTool {
 
             let content = tokio::fs::read_to_string(&file_path)
                 .await
-                .map_err(|e| ToolError::ExecutionError(format!("Failed to read file: {}", e)))?;
+                .map_err(|e| ToolError::ExecutionError(format!("Failed to read file: {e}")))?;
 
             let mut new_content = content;
             let mut file_edits = 0;
@@ -138,9 +144,7 @@ impl Tool for MultiEditTool {
             if file_edits > 0 {
                 tokio::fs::write(&file_path, &new_content)
                     .await
-                    .map_err(|e| {
-                        ToolError::ExecutionError(format!("Failed to write file: {}", e))
-                    })?;
+                    .map_err(|e| ToolError::ExecutionError(format!("Failed to write file: {e}")))?;
 
                 ctx.do_publish_bus(
                     "file.edited",
@@ -180,7 +184,7 @@ impl Tool for MultiEditTool {
         };
 
         Ok(ToolResult {
-            title: format!("Multi-edit: {} edits in {} files", total_edits, total_files),
+            title: format!("Multi-edit: {total_edits} edits in {total_files} files"),
             output,
             metadata: std::collections::HashMap::new(),
             truncated: false,

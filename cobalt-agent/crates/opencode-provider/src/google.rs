@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,19 +10,23 @@ use crate::{
 const GOOGLE_API_URL: &str = "https://generativelanguage.googleapis.com/v1beta/models";
 
 #[derive(Debug, Clone)]
+/// Google config.
 pub struct GoogleConfig {
+    /// Api key.
     pub api_key: String,
+    /// Base url.
     pub base_url: Option<String>,
 }
 
 #[derive(Debug)]
+/// Google provider.
 pub struct GoogleProvider {
-    client: Client,
     config: GoogleConfig,
     models: Vec<ModelInfo>,
 }
 
 impl GoogleProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self::with_config(GoogleConfig {
             api_key: api_key.into(),
@@ -31,13 +34,15 @@ impl GoogleProvider {
         })
     }
 
+    #[must_use]
+    /// With config.
     pub fn with_config(config: GoogleConfig) -> Self {
         let models = vec![
             ModelInfo {
                 id: "gemini-2.5-pro-preview-06-05".to_string(),
                 name: "Gemini 2.5 Pro".to_string(),
                 provider: "google".to_string(),
-                context_window: 1000000,
+                context_window: 1_000_000,
                 max_output_tokens: 65536,
                 supports_vision: true,
                 supports_tools: true,
@@ -48,7 +53,7 @@ impl GoogleProvider {
                 id: "gemini-2.0-flash".to_string(),
                 name: "Gemini 2.0 Flash".to_string(),
                 provider: "google".to_string(),
-                context_window: 1000000,
+                context_window: 1_000_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -59,7 +64,7 @@ impl GoogleProvider {
                 id: "gemini-2.0-flash-lite".to_string(),
                 name: "Gemini 2.0 Flash Lite".to_string(),
                 provider: "google".to_string(),
-                context_window: 1000000,
+                context_window: 1_000_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -70,7 +75,7 @@ impl GoogleProvider {
                 id: "gemini-1.5-pro".to_string(),
                 name: "Gemini 1.5 Pro".to_string(),
                 provider: "google".to_string(),
-                context_window: 2000000,
+                context_window: 2_000_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -81,7 +86,7 @@ impl GoogleProvider {
                 id: "gemini-1.5-flash".to_string(),
                 name: "Gemini 1.5 Flash".to_string(),
                 provider: "google".to_string(),
-                context_window: 1000000,
+                context_window: 1_000_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -90,14 +95,10 @@ impl GoogleProvider {
             },
         ];
 
-        Self {
-            client: Client::new(),
-            config,
-            models,
-        }
+        Self { config, models }
     }
 
-    fn convert_request(&self, request: ChatRequest) -> GoogleRequest {
+    fn convert_request(request: ChatRequest) -> GoogleRequest {
         let mut contents = Vec::new();
         let mut system_instruction = None;
 
@@ -156,11 +157,11 @@ impl GoogleProvider {
 
 #[async_trait]
 impl Provider for GoogleProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "google"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "Google AI"
     }
 
@@ -181,7 +182,7 @@ impl Provider for GoogleProvider {
             base_url, request.model, self.config.api_key
         );
 
-        let google_request = self.convert_request(request);
+        let google_request = Self::convert_request(request);
 
         let response = client
             .post(&url)
@@ -194,7 +195,7 @@ impl Provider for GoogleProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let google_response: GoogleResponse = response
@@ -214,7 +215,7 @@ impl Provider for GoogleProvider {
             base_url, request.model, self.config.api_key
         );
 
-        let google_request = self.convert_request(request);
+        let google_request = Self::convert_request(request);
 
         let response = client
             .post(&url)
@@ -228,7 +229,7 @@ impl Provider for GoogleProvider {
         if !response.status().is_success() {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
-            return Err(ProviderError::ApiError(format!("{}: {}", status, body)));
+            return Err(ProviderError::ApiError(format!("{status}: {body}")));
         }
 
         let stream = response
@@ -237,8 +238,7 @@ impl Provider for GoogleProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if let Some(event) = parse_google_sse(data) {
                                 return Ok(event);
                             }
@@ -303,6 +303,10 @@ struct GoogleCandidate {
 }
 
 #[derive(Debug, Deserialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names mirror the Google API wire format"
+)]
 struct GoogleUsage {
     prompt_token_count: u64,
     candidates_token_count: u64,

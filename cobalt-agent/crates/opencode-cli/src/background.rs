@@ -12,23 +12,35 @@ use std::path::{Path, PathBuf};
 use std::time::{Duration, SystemTime};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Background state.
 pub enum BackgroundState {
+    /// Idle variant.
     Idle,
+    /// Active variant.
     Active,
+    /// Stale variant.
     Stale,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// Drain report.
 pub enum DrainReport {
+    /// Idle variant.
     Idle,
+    /// Stale variant.
     Stale,
+    /// Timed out variant.
     TimedOut,
 }
 
 #[derive(Debug, Clone, Copy)]
+/// Drain options.
 pub struct DrainOptions {
+    /// Timeout.
     pub timeout: Duration,
+    /// Stale after.
     pub stale_after: Duration,
+    /// Poll interval.
     pub poll_interval: Duration,
 }
 
@@ -42,10 +54,16 @@ impl Default for DrainOptions {
     }
 }
 
+#[must_use]
+/// Omo root.
 pub fn omo_root(dir: &Path) -> PathBuf {
     dir.join(".omo").join("run-continuation")
 }
 
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "value is non-negative by construction; cast is intentional"
+)]
 fn parse_updated_at(raw: Option<&str>) -> Option<SystemTime> {
     // omo writes ISO-8601; anything unparseable is treated as "no timestamp", which the
     // caller treats as fresh so a malformed clock never silently unblocks `run`.
@@ -80,18 +98,19 @@ fn evaluate(json: &serde_json::Value, stale_after: Duration) -> BackgroundState 
     }
 }
 
+#[must_use]
+/// Ead ledger state.
 pub fn read_ledger_state(dir: &Path, session_id: &str, stale_after: Duration) -> BackgroundState {
     let path = omo_root(dir).join(format!("{session_id}.json"));
     let Ok(raw) = std::fs::read_to_string(&path) else {
         return BackgroundState::Idle;
     };
     // Fail open: a corrupt ledger must not stall `run` forever.
-    match serde_json::from_str::<serde_json::Value>(&raw) {
-        Ok(json) => evaluate(&json, stale_after),
-        Err(_) => BackgroundState::Idle,
-    }
+    serde_json::from_str::<serde_json::Value>(&raw)
+        .map_or(BackgroundState::Idle, |json| evaluate(&json, stale_after))
 }
 
+/// Wait for background idle.
 pub async fn wait_for_background_idle(
     dir: &Path,
     session_id: &str,

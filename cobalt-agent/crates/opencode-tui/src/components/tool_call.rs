@@ -8,21 +8,31 @@ use ratatui::{
 
 use crate::theme::Theme;
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Tool render mode.
 pub enum ToolRenderMode {
+    /// Inline variant.
     Inline,
+    /// Block variant.
     Block,
 }
 
 #[derive(Clone, Debug)]
+/// Tool call.
 pub struct ToolCall {
+    /// Id.
     pub id: String,
+    /// Name.
     pub name: String,
+    /// Arguments.
     pub arguments: String,
+    /// Status.
     pub status: ToolCallStatus,
 }
 
 impl ToolCall {
+    #[must_use]
+    /// Ender mode.
     pub fn render_mode(&self) -> ToolRenderMode {
         match self.name.as_str() {
             "glob" | "grep" | "list" | "webfetch" | "websearch" | "skill" | "read" => {
@@ -36,24 +46,34 @@ impl ToolCall {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, PartialEq, Eq)]
+/// Tool call status.
 pub enum ToolCallStatus {
+    /// Pending variant.
     Pending,
+    /// Running variant.
     Running,
+    /// Completed variant.
     Completed,
+    /// Failed variant.
     Failed,
 }
 
+/// Tool call view.
+#[derive(Debug)]
 pub struct ToolCallView {
     tool_call: ToolCall,
 }
 
 impl ToolCallView {
-    pub fn new(tool_call: ToolCall) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(tool_call: ToolCall) -> Self {
         Self { tool_call }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let status_icon = match self.tool_call.status {
             ToolCallStatus::Pending => "◯",
             ToolCallStatus::Running => "◐",
@@ -94,7 +114,7 @@ impl ToolCallView {
             lines.push(Line::from(""));
             for line in self.tool_call.arguments.lines().take(5) {
                 lines.push(Line::from(Span::styled(
-                    format!("  {}", line),
+                    format!("  {line}"),
                     Style::default().fg(theme.text_muted),
                 )));
             }
@@ -116,14 +136,22 @@ impl ToolCallView {
     }
 }
 
+/// Tool result view.
+#[derive(Debug)]
 pub struct ToolResultView {
+    /// Tool name.
     pub tool_name: String,
+    /// Esult.
     pub result: String,
+    /// Is error.
     pub is_error: bool,
+    /// Truncated.
     pub truncated: bool,
 }
 
 impl ToolResultView {
+    #[must_use]
+    /// New.
     pub fn new(tool_name: String, result: String, is_error: bool) -> Self {
         let line_count = result.lines().count();
         Self {
@@ -134,7 +162,8 @@ impl ToolResultView {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let icon = if self.is_error { "✗" } else { "✓" };
         let color = if self.is_error {
             theme.error
@@ -187,15 +216,23 @@ impl ToolResultView {
     }
 }
 
+/// Bash tool view.
+#[derive(Debug)]
 pub struct BashToolView {
+    /// Command.
     pub command: String,
+    /// Output.
     pub output: Option<String>,
+    /// Exit code.
     pub exit_code: Option<i32>,
+    /// Unning.
     pub running: bool,
 }
 
 impl BashToolView {
-    pub fn new(command: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(command: String) -> Self {
         Self {
             command,
             output: None,
@@ -204,10 +241,11 @@ impl BashToolView {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let status_color = if self.running {
             theme.warning
-        } else if self.exit_code.map_or(false, |c| c != 0) {
+        } else if self.exit_code.is_some_and(|c| c != 0) {
             theme.error
         } else {
             theme.success
@@ -242,9 +280,9 @@ impl BashToolView {
         if let Some(code) = self.exit_code {
             lines.push(Line::from(""));
             let status_text = if code == 0 {
-                format!("Exit code: {}", code)
+                format!("Exit code: {code}")
             } else {
-                format!("Exit code: {} (failed)", code)
+                format!("Exit code: {code} (failed)")
             };
             lines.push(Line::from(Span::styled(
                 status_text,
@@ -262,14 +300,21 @@ impl BashToolView {
     }
 }
 
+/// Read tool view.
+#[derive(Debug)]
 pub struct ReadToolView {
+    /// File path.
     pub file_path: String,
+    /// Content.
     pub content: Option<String>,
+    /// Line range.
     pub line_range: Option<(usize, usize)>,
 }
 
 impl ReadToolView {
-    pub fn new(file_path: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(file_path: String) -> Self {
         Self {
             file_path,
             content: None,
@@ -277,13 +322,14 @@ impl ReadToolView {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let mut lines = vec![Line::from(vec![
             Span::styled("📖 ", Style::default()),
             Span::styled(&self.file_path, Style::default().fg(theme.primary)),
             if let Some((start, end)) = self.line_range {
                 Span::styled(
-                    format!(" (lines {}-{})", start, end),
+                    format!(" (lines {start}-{end})"),
                     Style::default().fg(theme.text_muted),
                 )
             } else {
@@ -301,7 +347,7 @@ impl ReadToolView {
                 };
                 lines.push(Line::from(vec![
                     Span::styled(
-                        format!("{:4} ", line_num),
+                        format!("{line_num:4} "),
                         Style::default().fg(theme.text_muted),
                     ),
                     Span::styled(line.to_string(), Style::default().fg(theme.text)),
@@ -325,14 +371,21 @@ impl ReadToolView {
     }
 }
 
+/// Write tool view.
+#[derive(Debug)]
 pub struct WriteToolView {
+    /// File path.
     pub file_path: String,
+    /// Content preview.
     pub content_preview: Option<String>,
+    /// Written.
     pub written: bool,
 }
 
 impl WriteToolView {
-    pub fn new(file_path: String) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(file_path: String) -> Self {
         Self {
             file_path,
             content_preview: None,
@@ -340,7 +393,8 @@ impl WriteToolView {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         let status_icon = if self.written { "✓" } else { "..." };
         let status_color = if self.written {
             theme.success
@@ -358,7 +412,7 @@ impl WriteToolView {
             lines.push(Line::from(""));
             for line in preview.lines().take(5) {
                 lines.push(Line::from(Span::styled(
-                    format!("  {}", line),
+                    format!("  {line}"),
                     Style::default().fg(theme.text_muted),
                 )));
             }

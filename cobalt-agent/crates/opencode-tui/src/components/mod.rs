@@ -10,6 +10,7 @@ mod permission;
 mod prompt;
 mod question;
 mod revert_card;
+/// Semantic highlight module.
 pub mod semantic_highlight;
 mod session;
 mod session_message;
@@ -27,11 +28,9 @@ mod tool_views;
 
 pub use dialog::Dialog;
 pub use dialogs::{
-    Agent, AgentSelectDialog, AlertDialog, CommandPalette, ConfirmDialog, EffortLevel,
-    EffortSelectDialog, CobaltServerHeader,
-    ForkDialog, ForkEntry, HelpDialog, LoopsSelectDialog, McpDialog, McpItem, Model,
-    ModelConfigDialog,
-    ModelSelectDialog, PromptStashDialog, Provider,
+    Agent, AgentSelectDialog, AlertDialog, CobaltServerHeader, CommandPalette, ConfirmDialog,
+    EffortLevel, EffortSelectDialog, ForkDialog, ForkEntry, HelpDialog, LoopsSelectDialog,
+    McpDialog, McpItem, Model, ModelConfigDialog, ModelSelectDialog, PromptStashDialog, Provider,
     ProviderDialog, ProviderStatus, SessionDeleteState, SessionExportDialog, SessionItem,
     SessionListDialog, SessionRenameDialog, SkillListDialog, StashItem, StatusDialog, StatusLine,
     SubagentDialog, SubagentInfo, SubagentMessage, Tag, TagDialog, ThemeListDialog, ThemeOption,

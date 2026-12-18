@@ -25,9 +25,13 @@ const PRUNE_PROTECTED_TOOLS: &[&str] = &["skill"];
 pub const EVENT_COMPACTED: BusEventDef = BusEventDef::new("session.compacted");
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Compaction config.
 pub struct CompactionConfig {
+    /// Auto.
     pub auto: bool,
+    /// Eserved.
     pub reserved: Option<u64>,
+    /// Prune.
     pub prune: bool,
 }
 
@@ -85,16 +89,24 @@ pub enum CompactionResult {
 }
 
 #[derive(Debug, Clone)]
+/// Token usage.
 pub struct TokenUsage {
+    /// Input.
     pub input: u64,
+    /// Output.
     pub output: u64,
+    /// Cache read.
     pub cache_read: u64,
+    /// Cache write.
     pub cache_write: u64,
+    /// Total.
     pub total: u64,
 }
 
 impl TokenUsage {
-    pub fn new(input: u64, output: u64) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(input: u64, output: u64) -> Self {
         Self {
             input,
             output,
@@ -104,7 +116,9 @@ impl TokenUsage {
         }
     }
 
-    pub fn with_cache(mut self, read: u64, write: u64) -> Self {
+    #[must_use]
+    /// With cache.
+    pub const fn with_cache(mut self, read: u64, write: u64) -> Self {
         self.cache_read = read;
         self.cache_write = write;
         self.total = self.input + self.output + read + write;
@@ -113,9 +127,13 @@ impl TokenUsage {
 }
 
 #[derive(Debug, Clone)]
+/// Model limits.
 pub struct ModelLimits {
+    /// Context.
     pub context: u64,
+    /// Max input.
     pub max_input: Option<u64>,
+    /// Max output.
     pub max_output: u64,
 }
 
@@ -124,16 +142,24 @@ pub struct ModelLimits {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum ToolPartStatus {
+    /// Pending variant.
     Pending,
+    /// Running variant.
     Running,
+    /// Completed variant.
     Completed,
+    /// Error variant.
     Error,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Prune tool part.
 pub struct PruneToolPart {
+    /// Id.
     pub id: String,
+    /// Tool.
     pub tool: String,
+    /// Output.
     pub output: String,
     /// Mirrors TS `part.state.status`.
     pub status: ToolPartStatus,
@@ -142,18 +168,25 @@ pub struct PruneToolPart {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Message for prune.
 pub struct MessageForPrune {
+    /// Ole.
     pub role: String,
+    /// Parts.
     pub parts: Vec<PruneToolPart>,
+    /// Summary.
     pub summary: bool,
 }
 
 /// Trait for session-level operations needed by the compaction engine.
 ///
-/// This abstracts the Session.messages(), Session.updateMessage(), and
-/// Session.updatePart() calls from the TS source so the engine can be
+/// This abstracts the `Session.messages()`, `Session.updateMessage()`, and
+/// `Session.updatePart()` calls from the TS source so the engine can be
 /// tested independently.
-#[allow(async_fn_in_trait)]
+#[allow(
+    async_fn_in_trait,
+    reason = "single audited exception retained for compatibility"
+)]
 pub trait SessionOps: Send + Sync {
     /// Fetch all messages (with parts) for a session.
     async fn messages(&self, session_id: &str) -> anyhow::Result<Vec<MessageWithParts>>;
@@ -173,22 +206,32 @@ pub trait SessionOps: Send + Sync {
 /// Input for the `create()` function (mirrors TS `SessionCompaction.create`).
 #[derive(Debug, Clone)]
 pub struct CreateCompactionInput {
+    /// Session id.
     pub session_id: String,
+    /// Agent.
     pub agent: String,
+    /// Model.
     pub model: ModelRef,
+    /// Auto.
     pub auto: bool,
 }
 
+/// Compaction engine.
+#[derive(Debug)]
 pub struct CompactionEngine {
     config: CompactionConfig,
     bus: Option<Arc<Bus>>,
 }
 
 impl CompactionEngine {
-    pub fn new(config: CompactionConfig) -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new(config: CompactionConfig) -> Self {
         Self { config, bus: None }
     }
 
+    #[must_use]
+    /// With bus.
     pub fn with_bus(mut self, bus: Arc<Bus>) -> Self {
         self.bus = Some(bus);
         self
@@ -198,8 +241,9 @@ impl CompactionEngine {
     ///
     /// Mirrors TS `isOverflow`. The `total` field on `TokenUsage` is used
     /// first; if it is zero we fall back to summing the individual fields
-    /// (input + output + cache_read + cache_write) -- matching the TS
+    /// (input + output + `cache_read` + `cache_write`) -- matching the TS
     /// `input.tokens.total || input.tokens.input + ...` logic.
+    #[must_use]
     pub fn is_overflow(&self, usage: &TokenUsage, limits: &ModelLimits) -> bool {
         if !self.config.auto {
             return false;
@@ -221,21 +265,25 @@ impl CompactionEngine {
             .reserved
             .unwrap_or_else(|| COMPACTION_BUFFER.min(limits.max_output));
 
-        let usable = limits
-            .max_input
-            .map(|input| input.saturating_sub(reserved))
-            .unwrap_or_else(|| limits.context.saturating_sub(limits.max_output));
+        let usable = limits.max_input.map_or_else(
+            || limits.context.saturating_sub(limits.max_output),
+            |input| input.saturating_sub(reserved),
+        );
 
         count >= usable
     }
 
+    #[must_use]
+    /// Estimate tokens.
     pub fn estimate_tokens(text: &str) -> u64 {
         let char_count = text.chars().count() as u64;
         char_count / 4
     }
 
+    #[must_use]
+    /// Generate summary prompt.
     pub fn generate_summary_prompt() -> String {
-        r#"Provide a detailed prompt for continuing our conversation above.
+        r"Provide a detailed prompt for continuing our conversation above.
 Focus on information that would be helpful for continuing the conversation, including what we did, what we're doing, which files we're working on, and what we're going to do next.
 The summary that you construct will be used so that another agent can read it and continue the work.
 
@@ -261,9 +309,11 @@ When constructing the summary, try to stick to this template:
 ## Relevant files / directories
 
 [Construct a structured list of relevant files that have been read, edited, or created that pertain to the task at hand. If all the files in a directory are relevant, include the path to the directory.]
----"#.to_string()
+---".to_string()
     }
 
+    #[must_use]
+    /// Should prune tool result.
     pub fn should_prune_tool_result(output: &str, is_protected: bool) -> bool {
         if is_protected {
             return false;
@@ -281,6 +331,10 @@ When constructing the summary, try to stick to this template:
     ///
     /// Returns the IDs of pruned parts. The caller is responsible for
     /// persisting the updated parts via `SessionOps::update_part`.
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
     pub fn prune(&self, messages: &mut [MessageForPrune]) -> Vec<String> {
         // TS: if (config.compaction?.prune === false) return
         if !self.config.prune {
@@ -378,6 +432,8 @@ When constructing the summary, try to stick to this template:
         false
     }
 
+    #[must_use]
+    /// Create compaction part.
     pub fn create_compaction_part(auto: bool) -> CompactionPart {
         // Plugin hook: session.compacting — notify plugins that compaction is starting.
         // We spawn this as a fire-and-forget task since this method is sync.
@@ -401,6 +457,14 @@ When constructing the summary, try to stick to this template:
     /// with full metadata, fires the `experimental.session.compacting` plugin
     /// hook (with context injection), converts messages via
     /// `to_model_messages()`, runs the LLM, and handles auto-continue.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     pub async fn process<S: SessionOps>(
         &self,
         input: CompactionInput,
@@ -453,7 +517,7 @@ When constructing the summary, try to stick to this template:
 
         // Persist the assistant message if session ops are available.
         if let Some(ops) = session_ops {
-            let _ = ops.update_message(assistant_info.clone()).await;
+            let _unused = ops.update_message(assistant_info.clone()).await;
         }
 
         // TS: const compacting = await Plugin.trigger("experimental.session.compacting", ...)
@@ -484,10 +548,10 @@ When constructing the summary, try to stick to this template:
 
         // TS: messages: [...MessageV2.toModelMessages(input.messages, model), { role: "user", ... }]
         // Convert MessageWithParts to provider messages, then append the compaction prompt.
-        let mut llm_messages = if !input.messages_with_parts.is_empty() {
-            to_model_messages(&input.messages_with_parts)
-        } else {
+        let mut llm_messages = if input.messages_with_parts.is_empty() {
             input.messages
+        } else {
+            to_model_messages(&input.messages_with_parts)
         };
         llm_messages.push(Message::user(prompt_text));
 
@@ -563,7 +627,7 @@ When constructing the summary, try to stick to this template:
                         }),
                         metadata: Some(metadata),
                     };
-                    let _ = ops
+                    let _unused = ops
                         .update_part(&input.session_id, &assistant_id, summary_part)
                         .await;
 
@@ -571,7 +635,7 @@ When constructing the summary, try to stick to this template:
                     if let MessageInfo::Assistant { time, .. } = &mut completed_info {
                         time.completed = Some(now_part);
                     }
-                    let _ = ops.update_message(completed_info).await;
+                    let _unused = ops.update_message(completed_info).await;
                 }
 
                 // TS: if (result === "continue" && input.auto) { ... create continue message ... }
@@ -603,7 +667,7 @@ When constructing the summary, try to stick to this template:
                             tools: None,
                             variant: input.variant.clone(),
                         };
-                        let _ = ops.update_message(continue_user).await;
+                        let _unused = ops.update_message(continue_user).await;
 
                         // Create a synthetic text part with the continue prompt.
                         let continue_part_id =
@@ -622,7 +686,7 @@ When constructing the summary, try to stick to this template:
                             }),
                             metadata: None,
                         };
-                        let _ = ops
+                        let _unused = ops
                             .update_part(&input.session_id, &continue_msg_id, continue_part)
                             .await;
                     }
@@ -668,6 +732,10 @@ When constructing the summary, try to stick to this template:
     ///
     /// Mirrors TS `SessionCompaction.create`. Creates a user message with the
     /// given agent/model, then attaches a compaction part with the `auto` flag.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn create<S: SessionOps>(
         input: CreateCompactionInput,
         session_ops: &S,
@@ -691,8 +759,7 @@ When constructing the summary, try to stick to this template:
         let persisted_msg = session_ops.update_message(user_msg.clone()).await?;
 
         let persisted_id = match &persisted_msg {
-            MessageInfo::User { id, .. } => id.clone(),
-            MessageInfo::Assistant { id, .. } => id.clone(),
+            MessageInfo::User { id, .. } | MessageInfo::Assistant { id, .. } => id.clone(),
         };
 
         // TS: await Session.updatePart({ type: "compaction", auto: input.auto, ... })
@@ -714,6 +781,10 @@ When constructing the summary, try to stick to this template:
     ///
     /// This is the high-level async version that mirrors the TS `prune()`
     /// function which fetches messages, prunes, and persists updates.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn prune_session<S: SessionOps>(
         &self,
         session_id: &str,
@@ -731,8 +802,7 @@ When constructing the summary, try to stick to this template:
         // We need to map pruned IDs back to their message_id + part for update.
         for msg in &msgs {
             let message_id = match &msg.info {
-                MessageInfo::User { id, .. } => id,
-                MessageInfo::Assistant { id, .. } => id,
+                MessageInfo::User { id, .. } | MessageInfo::Assistant { id, .. } => id,
             };
             for part in &msg.parts {
                 if let Part::Tool(tool_part) = part {
@@ -767,7 +837,7 @@ When constructing the summary, try to stick to this template:
                                 },
                                 metadata: tool_part.metadata.clone(),
                             });
-                            let _ = session_ops
+                            let _unused = session_ops
                                 .update_part(session_id, message_id, updated_part)
                                 .await;
                         }
@@ -787,14 +857,21 @@ impl Default for CompactionEngine {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Compaction summary.
 pub struct CompactionSummary {
+    /// Created at.
     pub created_at: DateTime<Utc>,
+    /// Tokens saved.
     pub tokens_saved: u64,
+    /// Messages compacted.
     pub messages_compacted: usize,
+    /// Tool results pruned.
     pub tool_results_pruned: usize,
 }
 
 impl CompactionSummary {
+    #[must_use]
+    /// New.
     pub fn new(tokens_saved: u64, messages_compacted: usize, tool_results_pruned: usize) -> Self {
         Self {
             created_at: Utc::now(),
@@ -806,11 +883,16 @@ impl CompactionSummary {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Compaction part.
 pub struct CompactionPart {
+    /// Auto.
     pub auto: bool,
+    /// Created at.
     pub created_at: DateTime<Utc>,
 }
 
+#[must_use]
+/// Estimate message tokens.
 pub fn estimate_message_tokens(content: &str, tool_results: &[String]) -> u64 {
     let content_tokens = CompactionEngine::estimate_tokens(content);
     let tool_tokens: u64 = tool_results
@@ -820,10 +902,14 @@ pub fn estimate_message_tokens(content: &str, tool_results: &[String]) -> u64 {
     content_tokens + tool_tokens
 }
 
-pub fn can_compact_messages(messages: usize, min_messages: usize) -> bool {
+#[must_use]
+/// Can compact messages.
+pub const fn can_compact_messages(messages: usize, min_messages: usize) -> bool {
     messages >= min_messages
 }
 
+#[must_use]
+/// Generate continue message.
 pub fn generate_continue_message() -> String {
     "Continue if you have next steps, or stop and ask for clarification if you are unsure how to proceed.".to_string()
 }
@@ -901,6 +987,14 @@ fn resolve_compaction_prompt(
 }
 
 /// Convenience function to run the full LLM-based compaction for a session.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors external API/CLI signature"
+)]
 pub async fn run_compaction<S: SessionOps>(
     session_id: &str,
     parent_id: &str,
@@ -935,6 +1029,15 @@ pub async fn run_compaction<S: SessionOps>(
 
 /// Convert `MessageWithParts` to the `MessageForPrune` format used by the
 /// prune algorithm.
+#[must_use]
+#[expect(
+    clippy::match_wildcard_for_single_variants,
+    reason = "wildcard is future-proof against enum additions"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "value is non-negative by construction; cast is intentional"
+)]
 pub fn messages_to_prune_format(messages: &[MessageWithParts]) -> Vec<MessageForPrune> {
     messages
         .iter()
@@ -1038,11 +1141,11 @@ mod tests {
 
     #[async_trait]
     impl Provider for MockProvider {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "mock"
         }
 
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "Mock"
         }
 
@@ -1092,6 +1195,10 @@ mod tests {
     }
 
     impl SessionOps for MockSessionOps {
+        #[expect(
+            clippy::unused_async_trait_impl,
+            reason = "async trait signature dictated by trait definition"
+        )]
         async fn messages(&self, _session_id: &str) -> anyhow::Result<Vec<MessageWithParts>> {
             Ok(vec![])
         }
@@ -1154,9 +1261,9 @@ mod tests {
             auto: false,
             ..Default::default()
         });
-        let usage = TokenUsage::new(100000, 5000);
+        let usage = TokenUsage::new(100_000, 5000);
         let limits = ModelLimits {
-            context: 128000,
+            context: 128_000,
             max_input: None,
             max_output: 8192,
         };
@@ -1168,7 +1275,7 @@ mod tests {
         let engine = CompactionEngine::default();
         let usage = TokenUsage::new(50000, 5000);
         let limits = ModelLimits {
-            context: 128000,
+            context: 128_000,
             max_input: None,
             max_output: 8192,
         };
@@ -1178,9 +1285,9 @@ mod tests {
     #[test]
     fn test_is_overflow_exceeded() {
         let engine = CompactionEngine::default();
-        let usage = TokenUsage::new(120000, 5000);
+        let usage = TokenUsage::new(120_000, 5000);
         let limits = ModelLimits {
-            context: 128000,
+            context: 128_000,
             max_input: None,
             max_output: 8192,
         };
@@ -1259,6 +1366,10 @@ mod tests {
     }
 
     #[test]
+    #[expect(
+        trivial_casts,
+        reason = "cast documents numeric/type intent explicitly"
+    )]
     fn test_prune_respects_config_disabled() {
         let engine = CompactionEngine::new(CompactionConfig {
             prune: false,
@@ -1276,10 +1387,14 @@ mod tests {
             summary: false,
         }];
         let pruned = engine.prune(&mut messages);
-        assert!(pruned.is_empty());
+        assert_eq!(pruned, [] as [String; 0]);
     }
 
     #[test]
+    #[expect(
+        trivial_casts,
+        reason = "cast documents numeric/type intent explicitly"
+    )]
     fn test_prune_skips_non_completed() {
         let engine = CompactionEngine::default();
         let mut messages = vec![
@@ -1306,7 +1421,7 @@ mod tests {
             },
         ];
         let pruned = engine.prune(&mut messages);
-        assert!(pruned.is_empty());
+        assert_eq!(pruned, [] as [String; 0]);
     }
 
     #[test]
@@ -1321,7 +1436,7 @@ mod tests {
             total: 0,
         };
         let limits = ModelLimits {
-            context: 128000,
+            context: 128_000,
             max_input: None,
             max_output: 8192,
         };
@@ -1432,6 +1547,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::match_wildcard_for_single_variants,
+        reason = "wildcard is future-proof against enum additions"
+    )]
     async fn test_process_persists_summary_text_part() {
         let engine = CompactionEngine::default();
         let provider = Arc::new(MockProvider::new(
@@ -1461,7 +1580,7 @@ mod tests {
             metadata
                 .as_ref()
                 .and_then(|map| map.get("summary"))
-                .and_then(|value| value.as_bool()),
+                .and_then(serde_json::Value::as_bool),
             Some(true)
         );
 
@@ -1476,6 +1595,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::match_wildcard_for_single_variants,
+        reason = "wildcard is future-proof against enum additions"
+    )]
     async fn test_process_uses_custom_prompt_when_no_hook_override() {
         let engine = CompactionEngine::default();
         let provider = Arc::new(MockProvider::new(

@@ -2,8 +2,11 @@ use crate::{PermissionRequest, ToolContext, ToolError};
 use std::path::Path;
 
 #[derive(Debug, Clone)]
+/// External directory options.
 pub struct ExternalDirectoryOptions {
+    /// Bypass.
     pub bypass: bool,
+    /// Kind.
     pub kind: ExternalDirectoryKind,
 }
 
@@ -17,19 +20,26 @@ impl Default for ExternalDirectoryOptions {
 }
 
 #[derive(Debug, Clone, Copy)]
+/// External directory kind.
 pub enum ExternalDirectoryKind {
+    /// File variant.
     File,
+    /// Directory variant.
     Directory,
 }
 
+/// Assert external directory.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn assert_external_directory(
     ctx: &ToolContext,
     target: Option<&str>,
     options: ExternalDirectoryOptions,
 ) -> Result<(), ToolError> {
-    let target = match target {
-        Some(t) => t,
-        None => return Ok(()),
+    let Some(target) = target else {
+        return Ok(());
     };
 
     if options.bypass {
@@ -44,11 +54,10 @@ pub async fn assert_external_directory(
         ExternalDirectoryKind::Directory => target.to_string(),
         ExternalDirectoryKind::File => Path::new(target)
             .parent()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| target.to_string()),
+            .map_or_else(|| target.to_string(), |p| p.to_string_lossy().to_string()),
     };
 
-    let glob_pattern = format!("{}/*", parent_dir);
+    let glob_pattern = format!("{parent_dir}/*");
 
     let request = PermissionRequest::new("external_directory")
         .with_pattern(&glob_pattern)
@@ -76,18 +85,21 @@ fn is_within_project(target: &str, project_root: &str) -> bool {
     false
 }
 
+#[must_use]
+/// Get parent directory.
 pub fn get_parent_directory(target: &str, kind: ExternalDirectoryKind) -> String {
     match kind {
         ExternalDirectoryKind::Directory => target.to_string(),
         ExternalDirectoryKind::File => Path::new(target)
             .parent()
-            .map(|p| p.to_string_lossy().to_string())
-            .unwrap_or_else(|| target.to_string()),
+            .map_or_else(|| target.to_string(), |p| p.to_string_lossy().to_string()),
     }
 }
 
+#[must_use]
+/// Make glob pattern.
 pub fn make_glob_pattern(parent_dir: &str) -> String {
-    format!("{}/*", parent_dir)
+    format!("{parent_dir}/*")
 }
 
 #[cfg(test)]

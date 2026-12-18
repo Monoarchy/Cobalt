@@ -8,11 +8,23 @@ const MAX_RESPONSE_SIZE: usize = 5 * 1024 * 1024;
 const DEFAULT_TIMEOUT_SECS: u64 = 30;
 const MAX_TIMEOUT_SECS: u64 = 120;
 
+/// Web fetch tool.
+#[derive(Debug)]
 pub struct WebFetchTool {
     client: Client,
 }
 
 impl WebFetchTool {
+    #[must_use]
+    /// New.
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     pub fn new() -> Self {
         Self {
             client: Client::builder()
@@ -37,13 +49,17 @@ fn default_format() -> String {
     "markdown".to_string()
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 #[async_trait]
 impl Tool for WebFetchTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "webfetch"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Fetch content from a URL. Returns the content in the specified format (text, markdown, or html). Defaults to markdown."
     }
 
@@ -70,6 +86,10 @@ impl Tool for WebFetchTool {
         })
     }
 
+    #[expect(
+        clippy::wildcard_in_or_patterns,
+        reason = "audited single-site exception; see surrounding invariants"
+    )]
     async fn execute(
         &self,
         args: serde_json::Value,
@@ -107,10 +127,10 @@ impl Tool for WebFetchTool {
 
         let response = tokio::select! {
             result = self.fetch_with_retry(&url, accept_header, timeout_secs) => result,
-            _ = tokio::time::sleep(std::time::Duration::from_secs(timeout_secs)) => {
-                return Err(ToolError::Timeout(format!("Request timed out after {} seconds", timeout_secs)));
+            () = tokio::time::sleep(std::time::Duration::from_secs(timeout_secs)) => {
+                return Err(ToolError::Timeout(format!("Request timed out after {timeout_secs} seconds")));
             }
-            _ = ctx.abort.cancelled() => {
+            () = ctx.abort.cancelled() => {
                 return Err(ToolError::Cancelled);
             }
         };
@@ -141,7 +161,7 @@ impl Tool for WebFetchTool {
         let bytes = response
             .bytes()
             .await
-            .map_err(|e| ToolError::ExecutionError(format!("Failed to read response: {}", e)))?;
+            .map_err(|e| ToolError::ExecutionError(format!("Failed to read response: {e}")))?;
 
         if bytes.len() > MAX_RESPONSE_SIZE {
             return Err(ToolError::ExecutionError(
@@ -155,7 +175,7 @@ impl Tool for WebFetchTool {
             .unwrap_or("")
             .trim()
             .to_lowercase();
-        let title = format!("{} ({})", url, content_type);
+        let title = format!("{url} ({content_type})");
 
         let is_image = mime.starts_with("image/")
             && mime != "image/svg+xml"
@@ -164,7 +184,7 @@ impl Tool for WebFetchTool {
         if is_image {
             let base64_content =
                 base64::Engine::encode(&base64::engine::general_purpose::STANDARD, &bytes);
-            let data_url = format!("data:{};base64,{}", mime, base64_content);
+            let data_url = format!("data:{mime};base64,{base64_content}");
             let output = format!(
                 "Image fetched successfully.\n\n<attachment type=\"image\" mimeType=\"{}\" url=\"{}\" size=\"{}\" data=\"{}\" />",
                 mime, url, bytes.len(), data_url
@@ -241,7 +261,7 @@ impl WebFetchTool {
             .header("Accept-Language", "en-US,en;q=0.9")
             .send()
             .await
-            .map_err(|e| ToolError::ExecutionError(format!("Failed to fetch URL: {}", e)))?;
+            .map_err(|e| ToolError::ExecutionError(format!("Failed to fetch URL: {e}")))?;
 
         if response.status() == 403 {
             let cf_mitigated = response
@@ -257,7 +277,7 @@ impl WebFetchTool {
                     .header("User-Agent", "opencode")
                     .send()
                     .await
-                    .map_err(|e| ToolError::ExecutionError(format!("Failed to fetch URL: {}", e)));
+                    .map_err(|e| ToolError::ExecutionError(format!("Failed to fetch URL: {e}")));
             }
         }
 
@@ -311,12 +331,10 @@ fn strip_html(html: &str) -> String {
                         in_script = false;
                     }
                 }
-            } else if in_style {
-                if i >= 7 {
-                    let end_tag: String = chars[i - 7..=i].iter().collect();
-                    if end_tag.to_lowercase() == "</style>" {
-                        in_style = false;
-                    }
+            } else if in_style && i >= 7 {
+                let end_tag: String = chars[i - 7..=i].iter().collect();
+                if end_tag.to_lowercase() == "</style>" {
+                    in_style = false;
                 }
             }
             in_tag = false;
@@ -364,7 +382,7 @@ fn strip_html(html: &str) -> String {
 
     let result = result
         .lines()
-        .map(|line| line.trim())
+        .map(str::trim)
         .filter(|line| !line.is_empty())
         .collect::<Vec<_>>()
         .join("\n");

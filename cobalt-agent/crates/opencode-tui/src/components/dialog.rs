@@ -1,11 +1,15 @@
 use ratatui::{layout::Rect, Frame};
 
+/// Dialog.
+#[derive(Debug)]
 pub struct Dialog {
     _title: String,
     open: bool,
 }
 
 impl Dialog {
+    #[must_use]
+    /// New.
     pub fn new(title: &str) -> Self {
         Self {
             _title: title.to_string(),
@@ -13,17 +17,22 @@ impl Dialog {
         }
     }
 
-    pub fn open(&mut self) {
+    /// Open.
+    pub const fn open(&mut self) {
         self.open = true;
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
-    pub fn render(&self, _frame: &mut Frame, _area: Rect) {}
+    /// Ender.
+    pub const fn render(&self, _frame: &mut Frame<'_>, _area: Rect) {}
 }

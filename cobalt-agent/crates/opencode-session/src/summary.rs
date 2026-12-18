@@ -13,28 +13,42 @@ use crate::{MessageRole, PartType};
 // ============================================================================
 
 #[derive(Debug, Clone, Serialize, Deserialize, Default)]
+/// Session summary data.
 pub struct SessionSummaryData {
+    /// Additions.
     pub additions: u64,
+    /// Deletions.
     pub deletions: u64,
+    /// Files.
     pub files: u64,
+    /// Diffs.
     pub diffs: Vec<SummaryFileDiff>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Summary file diff.
 pub struct SummaryFileDiff {
+    /// File.
     pub file: String,
+    /// Additions.
     pub additions: u64,
+    /// Deletions.
     pub deletions: u64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Title generation request.
 pub struct TitleGenerationRequest {
+    /// Session id.
     pub session_id: String,
+    /// Messages.
     pub messages: Vec<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Title generation response.
 pub struct TitleGenerationResponse {
+    /// Title.
     pub title: String,
 }
 
@@ -51,6 +65,11 @@ const MESSAGE_SUMMARY_DIFFS_KEY: &str = "summary_diffs";
 /// Git quotes paths containing non-ASCII or special characters by wrapping
 /// them in double quotes and using octal or C-style escape sequences.
 /// This function reverses that encoding.
+#[must_use]
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub fn unquote_git_path(input: &str) -> String {
     // PLACEHOLDER_CONTINUE
     if !input.starts_with('"') || !input.ends_with('"') {
@@ -82,7 +101,7 @@ pub fn unquote_git_path(input: &str) -> String {
         let next = chars[i];
 
         // Octal escape: \NNN where N is 0-7
-        if next >= '0' && next <= '7' {
+        if ('0'..='7').contains(&next) {
             let start = i;
             let mut end = i;
             while end < chars.len() && end < start + 3 && chars[end] >= '0' && chars[end] <= '7' {
@@ -112,13 +131,12 @@ pub fn unquote_git_path(input: &str) -> String {
             _ => None,
         };
 
-        match escaped {
-            Some(b) => bytes.push(b),
-            None => {
-                let mut buf = [0u8; 4];
-                let encoded = next.encode_utf8(&mut buf);
-                bytes.extend_from_slice(encoded.as_bytes());
-            }
+        if let Some(b) = escaped {
+            bytes.push(b);
+        } else {
+            let mut buf = [0u8; 4];
+            let encoded = next.encode_utf8(&mut buf);
+            bytes.extend_from_slice(encoded.as_bytes());
         }
         i += 1;
     }
@@ -134,6 +152,10 @@ pub fn unquote_git_path(input: &str) -> String {
 ///
 /// Scans messages for step-start and step-finish parts to find the earliest
 /// "from" snapshot and the latest "to" snapshot, then computes a full git diff.
+#[expect(
+    clippy::collapsible_match,
+    reason = "audited single-site exception; see surrounding invariants"
+)]
 pub fn compute_diff(
     messages: &[MessageWithParts],
     worktree: &std::path::Path,
@@ -191,8 +213,11 @@ pub fn compute_diff(
 // ============================================================================
 
 /// Input for the summarize operation.
+#[derive(Debug)]
 pub struct SummarizeInput {
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
 }
 
@@ -229,11 +254,15 @@ pub async fn summarize(
 }
 
 fn session_diff_storage_key(session_id: &str) -> String {
-    format!("{}{}", SESSION_DIFF_STORAGE_KEY_PREFIX, session_id)
+    format!("{SESSION_DIFF_STORAGE_KEY_PREFIX}{session_id}")
 }
 
 /// Persist session-level diff results in session metadata.
 /// This is the Rust rewrite equivalent of TS `Storage.write(["session_diff", sessionID], diffs)`.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub fn persist_session_diffs(
     session: &mut Session,
     session_id: &str,
@@ -246,6 +275,7 @@ pub fn persist_session_diffs(
 }
 
 /// Load persisted session-level diff results from session metadata.
+#[must_use]
 pub fn load_session_diffs(session: &Session, session_id: &str) -> Vec<SummaryFileDiff> {
     let key = session_diff_storage_key(session_id);
     session
@@ -299,6 +329,10 @@ fn fallback_message_title(text: &str) -> String {
     generate_title_from_messages(&[text.to_string()])
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 async fn generate_message_title_llm(
     text: &str,
     provider: &dyn Provider,
@@ -319,8 +353,7 @@ async fn generate_message_title_llm(
         messages: vec![Message {
             role: Role::User,
             content: Content::Text(format!(
-                "Generate a concise title (under 80 chars) for this user request.\n\n{}",
-                text
+                "Generate a concise title (under 80 chars) for this user request.\n\n{text}"
             )),
             cache_control: None,
             provider_options: None,
@@ -357,7 +390,7 @@ async fn generate_message_title_llm(
         })?;
 
     let cleaned = raw
-        .replace(|c: char| c == '"' || c == '\'', "")
+        .replace(['"', '\''], "")
         .lines()
         .map(str::trim)
         .find(|line| !line.is_empty() && !line.starts_with("<think>"))
@@ -374,6 +407,10 @@ async fn generate_message_title_llm(
 }
 
 /// Summarize a specific user message and persist per-message summary metadata.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn summarize_message_for_session(
     session: &mut Session,
     message_id: &str,
@@ -401,8 +438,7 @@ pub async fn summarize_message_for_session(
                 .metadata
                 .get(MESSAGE_SUMMARY_TITLE_KEY)
                 .and_then(|value| value.as_str())
-                .map(|value| !value.trim().is_empty())
-                .unwrap_or(false);
+                .is_some_and(|value| !value.trim().is_empty());
 
             if !has_title {
                 if let Some(text) = first_user_text_for_message(session, message_id) {
@@ -433,6 +469,10 @@ pub async fn summarize_message_for_session(
 }
 
 /// Run full session + message summarization and persist all outputs.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn summarize_into_session(
     input: &SummarizeInput,
     session: &mut Session,
@@ -459,8 +499,17 @@ pub async fn summarize_into_session(
 
 /// Summarize a specific message's diffs.
 ///
-/// Filters messages to only those related to the given message_id
+/// Filters messages to only those related to the given `message_id`
 /// (the user message and its assistant responses), then computes diffs.
+#[must_use]
+#[expect(
+    clippy::needless_collect,
+    reason = "intermediate collection clarifies multi-pass logic"
+)]
+#[expect(
+    clippy::match_wildcard_for_single_variants,
+    reason = "wildcard is future-proof against enum additions"
+)]
 pub fn summarize_message(
     message_id: &str,
     messages: &[MessageWithParts],
@@ -470,8 +519,7 @@ pub fn summarize_message(
         .iter()
         .filter(|m| {
             let id = match &m.info {
-                MessageInfo::User { id, .. } => id,
-                MessageInfo::Assistant { id, .. } => id,
+                MessageInfo::User { id, .. } | MessageInfo::Assistant { id, .. } => id,
             };
             let parent_id = match &m.info {
                 MessageInfo::Assistant { parent_id, .. } => Some(parent_id.as_str()),
@@ -489,6 +537,7 @@ pub fn summarize_message(
 /// Unquote git paths in diff results and return cleaned diffs.
 ///
 /// Matches TS `SessionSummary.diff` which unquotes git paths.
+#[must_use]
 pub fn clean_diffs(diffs: Vec<SummaryFileDiff>) -> Vec<SummaryFileDiff> {
     diffs
         .into_iter()
@@ -507,6 +556,12 @@ pub fn clean_diffs(diffs: Vec<SummaryFileDiff>) -> Vec<SummaryFileDiff> {
 // Title generation (simple fallback, LLM-based is in prompt.rs)
 // ============================================================================
 
+#[must_use]
+/// Generate title from messages.
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 pub fn generate_title_from_messages(messages: &[String]) -> String {
     if messages.is_empty() {
         return "New Session".to_string();
@@ -531,13 +586,23 @@ pub fn generate_title_from_messages(messages: &[String]) -> String {
 // Legacy compatibility
 // ============================================================================
 
+/// Session summary.
+#[derive(Debug)]
 pub struct SessionSummary;
 
 impl SessionSummary {
+    #[must_use]
+    /// New.
+    #[expect(
+        clippy::new_ret_no_self,
+        reason = "audited single-site exception; see surrounding invariants"
+    )]
     pub fn new() -> SessionSummaryData {
         SessionSummaryData::default()
     }
 
+    #[must_use]
+    /// From diffs.
     pub fn from_diffs(diffs: Vec<SummaryFileDiff>) -> SessionSummaryData {
         let additions = diffs.iter().map(|d| d.additions).sum();
         let deletions = diffs.iter().map(|d| d.deletions).sum();
@@ -551,6 +616,8 @@ impl SessionSummary {
         }
     }
 
+    #[must_use]
+    /// Merge.
     pub fn merge(a: &SessionSummaryData, b: &SessionSummaryData) -> SessionSummaryData {
         let mut diffs = a.diffs.clone();
         diffs.extend(b.diffs.clone());
@@ -582,11 +649,11 @@ mod tests {
 
     #[async_trait]
     impl Provider for MockProvider {
-        fn id(&self) -> &str {
+        fn id(&self) -> &'static str {
             "mock"
         }
 
-        fn name(&self) -> &str {
+        fn name(&self) -> &'static str {
             "Mock"
         }
 

@@ -9,14 +9,22 @@ use ratatui::{
 use crate::theme::Theme;
 
 #[derive(Clone, Debug)]
+/// Mcp item.
 pub struct McpItem {
+    /// Name.
     pub name: String,
+    /// Status.
     pub status: String,
+    /// Tools.
     pub tools: usize,
+    /// Esources.
     pub resources: usize,
+    /// Error.
     pub error: Option<String>,
 }
 
+/// Mcp dialog.
+#[derive(Debug)]
 pub struct McpDialog {
     items: Vec<McpItem>,
     state: ListState,
@@ -24,6 +32,8 @@ pub struct McpDialog {
 }
 
 impl McpDialog {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         let mut state = ListState::default();
         state.select(Some(0));
@@ -34,6 +44,7 @@ impl McpDialog {
         }
     }
 
+    /// Set items.
     pub fn set_items(&mut self, mut items: Vec<McpItem>) {
         items.sort_by(|a, b| a.name.cmp(&b.name));
         self.items = items;
@@ -41,6 +52,7 @@ impl McpDialog {
             .select(if self.items.is_empty() { None } else { Some(0) });
     }
 
+    /// Open.
     pub fn open(&mut self) {
         self.open = true;
         if self.items.is_empty() {
@@ -50,14 +62,18 @@ impl McpDialog {
         }
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Move up.
     pub fn move_up(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected > 0 {
@@ -66,6 +82,7 @@ impl McpDialog {
         }
     }
 
+    /// Move down.
     pub fn move_down(&mut self) {
         if let Some(selected) = self.state.selected() {
             if selected < self.items.len().saturating_sub(1) {
@@ -74,6 +91,8 @@ impl McpDialog {
         }
     }
 
+    #[must_use]
+    /// Selected item.
     pub fn selected_item(&self) -> Option<McpItem> {
         self.state
             .selected()
@@ -81,7 +100,8 @@ impl McpDialog {
             .cloned()
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -135,7 +155,7 @@ impl McpDialog {
                         Span::styled("● ", Style::default().fg(status_color)),
                         Span::styled(&server.name, Style::default().fg(theme.text)),
                         Span::styled(
-                            format!("  {}", status_label),
+                            format!("  {status_label}"),
                             Style::default().fg(theme.text_muted),
                         ),
                     ];
@@ -186,4 +206,3 @@ impl Default for McpDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

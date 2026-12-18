@@ -1,36 +1,53 @@
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Todo info.
 pub struct TodoInfo {
+    /// Content.
     pub content: String,
+    /// Status.
     pub status: String,
+    /// Priority.
     pub priority: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Todo item.
 pub struct TodoItem {
+    /// Session id.
     pub session_id: String,
+    /// Content.
     pub content: String,
+    /// Status.
     pub status: String,
+    /// Priority.
     pub priority: String,
+    /// Position.
     pub position: u32,
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+/// Todo status.
 pub enum TodoStatus {
+    /// Pending variant.
     Pending,
+    /// In progress variant.
     InProgress,
+    /// Completed variant.
     Completed,
+    /// Cancelled variant.
     Cancelled,
 }
 
 impl TodoStatus {
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    /// As str.
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            TodoStatus::Pending => "pending",
-            TodoStatus::InProgress => "in_progress",
-            TodoStatus::Completed => "completed",
-            TodoStatus::Cancelled => "cancelled",
+            Self::Pending => "pending",
+            Self::InProgress => "in_progress",
+            Self::Completed => "completed",
+            Self::Cancelled => "cancelled",
         }
     }
 }
@@ -42,18 +59,24 @@ impl std::fmt::Display for TodoStatus {
 }
 
 #[derive(Debug, Clone, Copy, Serialize, Deserialize)]
+/// Todo priority.
 pub enum TodoPriority {
+    /// High variant.
     High,
+    /// Medium variant.
     Medium,
+    /// Low variant.
     Low,
 }
 
 impl TodoPriority {
-    pub fn as_str(&self) -> &'static str {
+    #[must_use]
+    /// As str.
+    pub const fn as_str(&self) -> &'static str {
         match self {
-            TodoPriority::High => "high",
-            TodoPriority::Medium => "medium",
-            TodoPriority::Low => "low",
+            Self::High => "high",
+            Self::Medium => "medium",
+            Self::Low => "low",
         }
     }
 }
@@ -64,9 +87,10 @@ impl std::fmt::Display for TodoPriority {
     }
 }
 
+#[must_use]
+/// Parse status.
 pub fn parse_status(status: &str) -> TodoStatus {
     match status.to_lowercase().as_str() {
-        "pending" => TodoStatus::Pending,
         "in_progress" | "in progress" => TodoStatus::InProgress,
         "completed" => TodoStatus::Completed,
         "cancelled" => TodoStatus::Cancelled,
@@ -74,10 +98,11 @@ pub fn parse_status(status: &str) -> TodoStatus {
     }
 }
 
+#[must_use]
+/// Parse priority.
 pub fn parse_priority(priority: &str) -> TodoPriority {
     match priority.to_lowercase().as_str() {
         "high" => TodoPriority::High,
-        "medium" => TodoPriority::Medium,
         "low" => TodoPriority::Low,
         _ => TodoPriority::Medium,
     }

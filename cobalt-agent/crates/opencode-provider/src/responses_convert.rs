@@ -7,6 +7,11 @@ use crate::responses::{
     CallWarning, LocalShellAction, ResponsesInput, ResponsesReasoning, SystemMessageMode,
 };
 
+/// Convert to openai responses input.
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 pub async fn convert_to_openai_responses_input(
     prompt: &[Message],
     system_message_mode: SystemMessageMode,
@@ -46,13 +51,6 @@ pub async fn convert_to_openai_responses_input(
                 let mut content = Vec::new();
                 for part in message_parts(message) {
                     match part.content_type.as_str() {
-                        "text" => {
-                            if let Some(text) = &part.text {
-                                if !text.is_empty() {
-                                    content.push(json!({ "type": "input_text", "text": text }));
-                                }
-                            }
-                        }
                         "image" | "image_url" => {
                             if let Some(url) = part.image_url.as_ref().map(|img| img.url.as_str()) {
                                 if is_file_id(url, file_id_prefixes) {
@@ -108,16 +106,6 @@ pub async fn convert_to_openai_responses_input(
 
                 for part in message_parts(message) {
                     match part.content_type.as_str() {
-                        "text" => {
-                            if let Some(text) = &part.text {
-                                if !text.is_empty() {
-                                    assistant_content.push(json!({
-                                        "type": "output_text",
-                                        "text": text,
-                                    }));
-                                }
-                            }
-                        }
                         "tool_use" => {
                             let Some(tool_use) = &part.tool_use else {
                                 continue;
@@ -166,11 +154,7 @@ pub async fn convert_to_openai_responses_input(
 
                             let tool_name =
                                 option_string(&part_opts, &["toolName", "tool_name", "name"]);
-                            if tool_name
-                                .as_deref()
-                                .map(is_local_shell_tool_name)
-                                .unwrap_or(false)
-                            {
+                            if tool_name.as_deref().is_some_and(is_local_shell_tool_name) {
                                 input.push(json!({
                                     "type": "local_shell_call_output",
                                     "call_id": tool_result.tool_use_id,
@@ -266,11 +250,7 @@ pub async fn convert_to_openai_responses_input(
                     let part_opts = merged_options(message, &part);
                     let tool_name = option_string(&part_opts, &["toolName", "tool_name", "name"]);
 
-                    if tool_name
-                        .as_deref()
-                        .map(is_local_shell_tool_name)
-                        .unwrap_or(false)
-                    {
+                    if tool_name.as_deref().is_some_and(is_local_shell_tool_name) {
                         input.push(json!({
                             "type": "local_shell_call_output",
                             "call_id": tool_result.tool_use_id,
@@ -291,6 +271,10 @@ pub async fn convert_to_openai_responses_input(
     (input, warnings)
 }
 
+#[expect(
+    clippy::match_wildcard_for_single_variants,
+    reason = "wildcard is future-proof against enum additions"
+)]
 fn message_text(message: &Message) -> Option<String> {
     match &message.content {
         Content::Text(text) if !text.trim().is_empty() => Some(text.clone()),
@@ -398,12 +382,11 @@ fn local_shell_action_from_input(input: &Value) -> LocalShellAction {
     let command = input
         .get("command")
         .and_then(|v| v.as_array())
-        .map(|arr| {
+        .map_or_default(|arr| {
             arr.iter()
                 .filter_map(|v| v.as_str().map(ToString::to_string))
                 .collect::<Vec<_>>()
-        })
-        .unwrap_or_default();
+        });
 
     LocalShellAction {
         action_type: "exec".to_string(),
@@ -430,6 +413,10 @@ mod tests {
     }
 
     #[tokio::test]
+    #[expect(
+        trivial_casts,
+        reason = "cast documents numeric/type intent explicitly"
+    )]
     async fn test_convert_system_message_modes() {
         let prompt = vec![text_message(Role::System, "Follow rules")];
 
@@ -463,7 +450,7 @@ mod tests {
             false,
         )
         .await;
-        assert!(removed_input.is_empty());
+        assert_eq!(removed_input, [] as [Value; 0]);
         assert_eq!(removed_warn.len(), 1);
     }
 

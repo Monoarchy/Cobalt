@@ -1,6 +1,5 @@
 use async_trait::async_trait;
 use futures::StreamExt;
-use reqwest::Client;
 use serde::{Deserialize, Serialize};
 
 use crate::{
@@ -11,19 +10,23 @@ use crate::{
 const GITLAB_API_URL: &str = "https://gitlab.com/api/v4/ai/chat/completions";
 
 #[derive(Debug, Clone)]
+/// Git lab config.
 pub struct GitLabConfig {
+    /// Api key.
     pub api_key: String,
+    /// Instance url.
     pub instance_url: Option<String>,
 }
 
 #[derive(Debug)]
+/// Git lab provider.
 pub struct GitLabProvider {
-    client: Client,
     config: GitLabConfig,
     models: Vec<ModelInfo>,
 }
 
 impl GitLabProvider {
+    /// New.
     pub fn new(api_key: impl Into<String>) -> Self {
         Self::with_config(GitLabConfig {
             api_key: api_key.into(),
@@ -31,13 +34,15 @@ impl GitLabProvider {
         })
     }
 
+    #[must_use]
+    /// With config.
     pub fn with_config(config: GitLabConfig) -> Self {
         let models = vec![
             ModelInfo {
                 id: "claude-3-5-sonnet-20241022".to_string(),
                 name: "Claude 3.5 Sonnet (GitLab Duo)".to_string(),
                 provider: "gitlab".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -48,7 +53,7 @@ impl GitLabProvider {
                 id: "claude-3-5-haiku-20241022".to_string(),
                 name: "Claude 3.5 Haiku (GitLab Duo)".to_string(),
                 provider: "gitlab".to_string(),
-                context_window: 200000,
+                context_window: 200_000,
                 max_output_tokens: 8192,
                 supports_vision: true,
                 supports_tools: true,
@@ -68,31 +73,25 @@ impl GitLabProvider {
             },
         ];
 
-        Self {
-            client: Client::new(),
-            config,
-            models,
-        }
+        Self { config, models }
     }
 
     fn get_api_url(&self) -> String {
-        self.config
-            .instance_url
-            .as_deref()
-            .map(|base| format!("{}/api/v4/ai/chat/completions", base.trim_end_matches('/')))
-            .unwrap_or_else(|| GITLAB_API_URL.to_string())
+        self.config.instance_url.as_deref().map_or_else(
+            || GITLAB_API_URL.to_string(),
+            |base| format!("{}/api/v4/ai/chat/completions", base.trim_end_matches('/')),
+        )
     }
 
-    fn convert_request(&self, request: ChatRequest) -> GitLabRequest {
+    fn convert_request(request: ChatRequest) -> GitLabRequest {
         let messages: Vec<GitLabMessage> = request
             .messages
             .into_iter()
             .map(|msg| GitLabMessage {
                 role: match msg.role {
                     Role::System => "system".to_string(),
-                    Role::User => "user".to_string(),
+                    Role::User | Role::Tool => "user".to_string(),
                     Role::Assistant => "assistant".to_string(),
-                    Role::Tool => "user".to_string(),
                 },
                 content: match msg.content {
                     Content::Text(t) => GitLabContent::Text(t),
@@ -121,11 +120,11 @@ impl GitLabProvider {
 
 #[async_trait]
 impl Provider for GitLabProvider {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "gitlab"
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> &'static str {
         "GitLab Duo"
     }
 
@@ -141,7 +140,7 @@ impl Provider for GitLabProvider {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
         let url = self.get_api_url();
-        let gitlab_request = self.convert_request(request);
+        let gitlab_request = Self::convert_request(request);
 
         let response = client
             .post(&url)
@@ -156,7 +155,7 @@ impl Provider for GitLabProvider {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             return Err(ProviderError::api_error_with_status(
-                format!("{}: {}", status, body),
+                format!("{status}: {body}"),
                 status.as_u16(),
             ));
         }
@@ -173,7 +172,7 @@ impl Provider for GitLabProvider {
         let client =
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
         let url = self.get_api_url();
-        let mut gitlab_request = self.convert_request(request);
+        let mut gitlab_request = Self::convert_request(request);
         gitlab_request.stream = true;
 
         let response = client
@@ -190,7 +189,7 @@ impl Provider for GitLabProvider {
             let status = response.status();
             let body = response.text().await.unwrap_or_default();
             return Err(ProviderError::api_error_with_status(
-                format!("{}: {}", status, body),
+                format!("{status}: {body}"),
                 status.as_u16(),
             ));
         }
@@ -201,8 +200,7 @@ impl Provider for GitLabProvider {
                 Ok(bytes) => {
                     let text = String::from_utf8_lossy(&bytes);
                     for line in text.lines() {
-                        if line.starts_with("data: ") {
-                            let data = &line[6..];
+                        if let Some(data) = line.strip_prefix("data: ") {
                             if data == "[DONE]" {
                                 return Ok(StreamEvent::Done);
                             }
@@ -265,6 +263,10 @@ struct GitLabResponseMessage {
 }
 
 #[derive(Debug, Deserialize)]
+#[expect(
+    clippy::struct_field_names,
+    reason = "field names mirror external schema keys"
+)]
 struct GitLabUsage {
     prompt_tokens: u64,
     completion_tokens: u64,

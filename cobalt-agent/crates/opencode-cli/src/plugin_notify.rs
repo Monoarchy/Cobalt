@@ -9,6 +9,7 @@
 
 use opencode_plugin::{HookContext, HookEvent};
 
+/// Notify session idle.
 pub async fn notify_session_idle(session_id: &str) {
     let payload = serde_json::json!({
         "type": "session.idle",

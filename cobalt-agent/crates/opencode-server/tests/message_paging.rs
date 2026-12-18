@@ -21,6 +21,10 @@ fn app() -> App {
     routes::router().with_state(Arc::new(ServerState::new()))
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 async fn post_json(app: &App, path: &str, body: Value) -> (StatusCode, Value) {
     let request = Request::builder()
         .method("POST")
@@ -42,6 +46,10 @@ async fn post_json(app: &App, path: &str, body: Value) -> (StatusCode, Value) {
 }
 
 /// Returns status, parsed body and the `x-total-messages` header.
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 async fn get_messages(app: &App, path: &str) -> (StatusCode, Value, Option<String>) {
     let request = Request::builder()
         .method("GET")
@@ -54,7 +62,7 @@ async fn get_messages(app: &App, path: &str) -> (StatusCode, Value, Option<Strin
         .headers()
         .get("x-total-messages")
         .and_then(|v| v.to_str().ok())
-        .map(|s| s.to_string());
+        .map(ToString::to_string);
     let bytes = axum::body::to_bytes(response.into_body(), usize::MAX)
         .await
         .expect("body should read");
@@ -66,28 +74,40 @@ async fn get_messages(app: &App, path: &str) -> (StatusCode, Value, Option<Strin
     (status, parsed, total)
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 async fn new_session(app: &App) -> String {
     let (status, body) = post_json(app, "/session", json!({ "title": "paging" })).await;
-    assert_eq!(status, StatusCode::OK, "session create failed: {}", body);
+    assert_eq!(status, StatusCode::OK, "session create failed: {body}");
     body["id"].as_str().expect("session id").to_string()
 }
 
 /// Post `n` user messages, returning the id of each stored user message in order.
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 async fn seed(app: &App, id: &str, n: usize) -> Vec<String> {
     let mut ids = Vec::new();
     for i in 0..n {
         let (status, body) = post_json(
             app,
-            &format!("/session/{}/message", id),
+            &format!("/session/{id}/message"),
             json!({ "parts": [{ "type": "text", "text": format!("m{}", i) }] }),
         )
         .await;
-        assert_eq!(status, StatusCode::OK, "seed {} failed: {}", i, body);
+        assert_eq!(status, StatusCode::OK, "seed {i} failed: {body}");
         ids.push(body["info"]["id"].as_str().expect("message id").to_string());
     }
     ids
 }
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 fn ids_of(body: &Value) -> Vec<String> {
     body.as_array()
         .expect("message list must be an array")
@@ -97,12 +117,21 @@ fn ids_of(body: &Value) -> Vec<String> {
 }
 
 /// Texts of the user-authored rows only; assistant placeholders carry no text.
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 fn user_texts(body: &Value) -> Vec<String> {
     body.as_array()
         .expect("message list must be an array")
         .iter()
         .filter(|m| m["info"]["role"].as_str() == Some("user"))
-        .map(|m| m["parts"][0]["text"].as_str().unwrap_or_default().to_string())
+        .map(|m| {
+            m["parts"][0]["text"]
+                .as_str()
+                .unwrap_or_default()
+                .to_string()
+        })
         .collect()
 }
 
@@ -112,7 +141,7 @@ async fn no_query_still_returns_the_whole_transcript() {
     let id = new_session(&app).await;
     seed(&app, &id, 5).await;
 
-    let (status, body, total) = get_messages(&app, &format!("/session/{}/message", id)).await;
+    let (status, body, total) = get_messages(&app, &format!("/session/{id}/message")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(
         body.as_array().expect("array").len(),
@@ -128,8 +157,7 @@ async fn limit_returns_the_tail_page_and_keeps_the_full_total() {
     let id = new_session(&app).await;
     seed(&app, &id, 10).await;
 
-    let (status, body, total) =
-        get_messages(&app, &format!("/session/{}/message?limit=3", id)).await;
+    let (status, body, total) = get_messages(&app, &format!("/session/{id}/message?limit=3")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body.as_array().expect("array").len(), 3);
     assert_eq!(user_texts(&body), vec!["m9"], "limit takes the newest page");
@@ -146,7 +174,7 @@ async fn paging_backwards_reconstructs_the_transcript_without_overlap() {
     let id = new_session(&app).await;
     seed(&app, &id, 10).await;
 
-    let (_, full, _) = get_messages(&app, &format!("/session/{}/message", id)).await;
+    let (_, full, _) = get_messages(&app, &format!("/session/{id}/message")).await;
     let full_ids = ids_of(&full);
 
     // The cursor is the OLDEST row of the page just received — the same row the
@@ -154,10 +182,10 @@ async fn paging_backwards_reconstructs_the_transcript_without_overlap() {
     let mut pages: Vec<Vec<String>> = Vec::new();
     let mut cursor: Option<String> = None;
     for _ in 0..20 {
-        let path = match &cursor {
-            Some(c) => format!("/session/{}/message?limit=3&before={}", id, c),
-            None => format!("/session/{}/message?limit=3", id),
-        };
+        let path = cursor.as_ref().map_or_else(
+            || format!("/session/{id}/message?limit=3"),
+            |c| format!("/session/{id}/message?limit=3&before={c}"),
+        );
         let (_, page, _) = get_messages(&app, &path).await;
         let page_ids = ids_of(&page);
         if page_ids.is_empty() {
@@ -192,12 +220,12 @@ async fn before_the_first_row_yields_an_empty_page() {
     let id = new_session(&app).await;
     seed(&app, &id, 4).await;
 
-    let (_, full, _) = get_messages(&app, &format!("/session/{}/message", id)).await;
+    let (_, full, _) = get_messages(&app, &format!("/session/{id}/message")).await;
     let first = ids_of(&full).first().expect("non-empty").clone();
 
     let (status, body, _) = get_messages(
         &app,
-        &format!("/session/{}/message?limit=3&before={}", id, first),
+        &format!("/session/{id}/message?limit=3&before={first}"),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -216,7 +244,7 @@ async fn an_unknown_cursor_returns_an_empty_page() {
 
     let (status, body, total) = get_messages(
         &app,
-        &format!("/session/{}/message?limit=3&before=msg_does_not_exist", id),
+        &format!("/session/{id}/message?limit=3&before=msg_does_not_exist"),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
@@ -234,8 +262,7 @@ async fn limit_larger_than_the_transcript_is_harmless() {
     let id = new_session(&app).await;
     seed(&app, &id, 2).await;
 
-    let (status, body, _) =
-        get_messages(&app, &format!("/session/{}/message?limit=500", id)).await;
+    let (status, body, _) = get_messages(&app, &format!("/session/{id}/message?limit=500")).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(user_texts(&body), vec!["m0", "m1"]);
 }
@@ -243,7 +270,6 @@ async fn limit_larger_than_the_transcript_is_harmless() {
 #[tokio::test]
 async fn a_missing_session_still_404s_with_the_query_attached() {
     let app = app();
-    let (status, _, _) =
-        get_messages(&app, "/session/ses_nope/message?limit=3&before=msg_x").await;
+    let (status, _, _) = get_messages(&app, "/session/ses_nope/message?limit=3&before=msg_x").await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

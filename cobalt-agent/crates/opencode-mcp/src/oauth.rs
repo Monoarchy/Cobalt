@@ -15,11 +15,17 @@ use tokio::sync::RwLock;
 /// Static configuration for an OAuth-enabled MCP server.
 #[derive(Debug, Clone)]
 pub struct McpOAuthConfig {
+    /// Client id.
     pub client_id: Option<String>,
+    /// Client secret.
     pub client_secret: Option<String>,
+    /// Auth url.
     pub auth_url: String,
+    /// Token url.
     pub token_url: String,
+    /// Scopes.
     pub scopes: Vec<String>,
+    /// Edirect uri.
     pub redirect_uri: String,
 }
 
@@ -44,6 +50,7 @@ struct PendingAuth {
 }
 
 /// Manages the OAuth lifecycle for a single MCP server.
+#[derive(Debug)]
 pub struct McpOAuthManager {
     mcp_name: String,
     server_url: String,
@@ -52,24 +59,38 @@ pub struct McpOAuthManager {
 }
 
 #[derive(Debug, thiserror::Error)]
+/// O auth error.
 pub enum OAuthError {
     #[error("OAuth configuration error: {0}")]
+    /// Config variant.
     Config(String),
     #[error("Token exchange failed: {0}")]
+    /// Token exchange variant.
     TokenExchange(String),
     #[error("Token refresh failed: {0}")]
+    /// Token refresh variant.
     TokenRefresh(String),
     #[error("No pending auth flow")]
+    /// No pending auth variant.
     NoPendingAuth,
     #[error("CSRF state mismatch")]
+    /// State mismatch variant.
     StateMismatch,
     #[error("No refresh token available")]
+    /// No refresh token variant.
     NoRefreshToken,
     #[error("Storage error: {0}")]
+    /// Storage variant.
     Storage(#[from] std::io::Error),
 }
 
+#[expect(
+    clippy::future_not_send,
+    reason = "future stays on single-threaded local runtime"
+)]
 impl McpOAuthManager {
+    #[must_use]
+    /// New.
     pub fn new(mcp_name: String, server_url: String, config: McpOAuthConfig) -> Self {
         Self {
             mcp_name,
@@ -124,6 +145,10 @@ impl McpOAuthManager {
     /// Returns the URL the user should open in a browser.  The PKCE verifier
     /// and CSRF state are persisted both in-memory and on disk so that
     /// `finish_auth` can complete the exchange even after a process restart.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn start_auth(&self) -> Result<String, OAuthError> {
         let (client_id, client_secret, auth_url, token_url, redirect_url) = self.parsed_config()?;
 
@@ -166,20 +191,23 @@ impl McpOAuthManager {
     }
     /// Complete the authorization flow by exchanging the authorization code
     /// for tokens.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn finish_auth(&self, code: &str, state: &str) -> Result<(), OAuthError> {
         // Recover verifier + expected state.
         let (verifier_secret, expected_state) = {
             let pending = self.pending.read().await;
-            match pending.as_ref() {
-                Some(p) => (p.pkce_verifier.clone(), p.csrf_state.clone()),
-                None => {
-                    let entry = auth::get(&self.mcp_name)
-                        .await
-                        .ok_or(OAuthError::NoPendingAuth)?;
-                    let v = entry.code_verifier.ok_or(OAuthError::NoPendingAuth)?;
-                    let s = entry.oauth_state.ok_or(OAuthError::NoPendingAuth)?;
-                    (v, s)
-                }
+            if let Some(p) = pending.as_ref() {
+                (p.pkce_verifier.clone(), p.csrf_state.clone())
+            } else {
+                let entry = auth::get(&self.mcp_name)
+                    .await
+                    .ok_or(OAuthError::NoPendingAuth)?;
+                let v = entry.code_verifier.ok_or(OAuthError::NoPendingAuth)?;
+                let s = entry.oauth_state.ok_or(OAuthError::NoPendingAuth)?;
+                (v, s)
             }
         };
 
@@ -220,6 +248,10 @@ impl McpOAuthManager {
         Ok(())
     }
     /// Refresh an expired access token using the stored refresh token.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn refresh_token(&self) -> Result<(), OAuthError> {
         let entry = auth::get_for_url(&self.mcp_name, &self.server_url)
             .await
@@ -286,6 +318,14 @@ impl McpOAuthManager {
     ///
     /// Returns `None` if no tokens are stored (the caller should initiate the
     /// auth flow).
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::manual_let_else,
+        reason = "explicit branch provides clearer control flow here"
+    )]
     pub async fn get_token(&self) -> Result<Option<String>, OAuthError> {
         let entry = match auth::get_for_url(&self.mcp_name, &self.server_url).await {
             Some(e) => e,
@@ -322,12 +362,17 @@ impl McpOAuthManager {
     }
 
     /// Remove all stored OAuth credentials for this server.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn remove_auth(&self) -> Result<(), OAuthError> {
         auth::remove(&self.mcp_name)
             .await
             .map_err(OAuthError::Storage)?;
         let mut pending = self.pending.write().await;
         *pending = None;
+        drop(pending);
         Ok(())
     }
 
@@ -341,20 +386,24 @@ impl McpOAuthManager {
 
     /// Authentication status.
     pub async fn auth_status(&self) -> AuthStatus {
-        match auth::get_for_url(&self.mcp_name, &self.server_url).await {
-            Some(entry) => match auth::is_token_expired(&entry) {
-                Some(true) => AuthStatus::Expired,
-                Some(false) => AuthStatus::Authenticated,
-                None => AuthStatus::NotAuthenticated,
-            },
-            None => AuthStatus::NotAuthenticated,
-        }
+        auth::get_for_url(&self.mcp_name, &self.server_url)
+            .await
+            .map_or(
+                AuthStatus::NotAuthenticated,
+                |entry| match auth::is_token_expired(&entry) {
+                    Some(true) => AuthStatus::Expired,
+                    Some(false) => AuthStatus::Authenticated,
+                    None => AuthStatus::NotAuthenticated,
+                },
+            )
     }
 
+    /// Mcp name.
     pub fn mcp_name(&self) -> &str {
         &self.mcp_name
     }
 
+    /// Server url.
     pub fn server_url(&self) -> &str {
         &self.server_url
     }
@@ -363,23 +412,30 @@ impl McpOAuthManager {
 /// High-level authentication status for an MCP server.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum AuthStatus {
+    /// Authenticated variant.
     Authenticated,
+    /// Expired variant.
     Expired,
+    /// Not authenticated variant.
     NotAuthenticated,
 }
 
 /// Registry of OAuth managers, keyed by MCP server name.
+#[derive(Debug)]
 pub struct OAuthRegistry {
     managers: RwLock<HashMap<String, Arc<McpOAuthManager>>>,
 }
 
 impl OAuthRegistry {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             managers: RwLock::new(HashMap::new()),
         }
     }
 
+    /// Egister.
     pub async fn register(&self, manager: McpOAuthManager) -> Arc<McpOAuthManager> {
         let name = manager.mcp_name().to_string();
         let arc = Arc::new(manager);
@@ -387,10 +443,12 @@ impl OAuthRegistry {
         arc
     }
 
+    /// Get.
     pub async fn get(&self, mcp_name: &str) -> Option<Arc<McpOAuthManager>> {
         self.managers.read().await.get(mcp_name).cloned()
     }
 
+    /// Emove.
     pub async fn remove(&self, mcp_name: &str) {
         self.managers.write().await.remove(mcp_name);
     }

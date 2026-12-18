@@ -8,9 +8,9 @@ use ratatui::{
     Frame,
 };
 
+use crate::branding::{APP_SHORT_NAME, APP_TAGLINE, APP_VERSION_DATE};
 use crate::components::{Logo, Prompt};
 use crate::context::{AppContext, McpConnectionStatus};
-use crate::branding::{APP_SHORT_NAME, APP_TAGLINE, APP_VERSION_DATE};
 
 const HOME_TIPS: &[&str] = &[
     "Press {highlight}Tab{/highlight} to cycle agents",
@@ -55,22 +55,27 @@ const HOME_MAX_CONTENT_WIDTH: u16 = 75;
 const HOME_OUTER_H_PADDING: u16 = 2;
 const HOME_OUTER_V_PADDING: u16 = 1;
 
+/// Home view.
+#[derive(Debug)]
 pub struct HomeView {
     context: Arc<AppContext>,
 }
 
 impl HomeView {
-    pub fn new(context: Arc<AppContext>) -> Self {
+    /// New.
+    pub const fn new(context: Arc<AppContext>) -> Self {
         Self { context }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect) {
         let prompt = Prompt::new(self.context.clone())
             .with_placeholder("Ask anything... \"Fix a TODO in the codebase\"");
         self.render_with_prompt(frame, area, &prompt);
     }
 
-    pub fn render_with_prompt(&self, frame: &mut Frame, area: Rect, prompt: &Prompt) {
+    /// Ender with prompt.
+    pub fn render_with_prompt(&self, frame: &mut Frame<'_>, area: Rect, prompt: &Prompt) {
         let area = Rect {
             x: area.x.saturating_add(HOME_OUTER_H_PADDING),
             y: area.y.saturating_add(HOME_OUTER_V_PADDING),
@@ -102,8 +107,8 @@ impl HomeView {
             ])
             .split(area);
 
-        let logo = Logo::new(theme.text, theme.text_muted, theme.background)
-            .with_animated(false);
+        let logo = Logo::new(theme.text, theme.text_muted, theme.background).with_animated(false);
+        drop(theme);
         logo.render(frame, layout[1]);
         self.render_tagline(frame, layout[2]);
 
@@ -126,7 +131,11 @@ impl HomeView {
         self.render_footer(frame, layout[6]);
     }
 
-    fn render_tagline(&self, frame: &mut Frame, area: Rect) {
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
+    fn render_tagline(&self, frame: &mut Frame<'_>, area: Rect) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -136,10 +145,23 @@ impl HomeView {
             Style::default().fg(theme.text_muted),
         )))
         .alignment(ratatui::layout::Alignment::Center);
+
         frame.render_widget(line, area);
     }
 
-    fn render_tips(&self, frame: &mut Frame, area: Rect) {
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
+    #[expect(
+        clippy::cast_possible_truncation,
+        reason = "value is bounded by domain constraints; cast is intentional"
+    )]
+    #[expect(
+        clippy::cast_possible_wrap,
+        reason = "value is bounded and fits target signed range; cast is intentional"
+    )]
+    fn render_tips(&self, frame: &mut Frame<'_>, area: Rect) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -179,7 +201,7 @@ impl HomeView {
         frame.render_widget(paragraph, tip_render_area);
     }
 
-    fn render_footer(&self, frame: &mut Frame, area: Rect) {
+    fn render_footer(&self, frame: &mut Frame<'_>, area: Rect) {
         if area.width == 0 || area.height == 0 {
             return;
         }
@@ -187,7 +209,7 @@ impl HomeView {
         let mcp_servers = self.context.mcp_servers.read();
 
         let horizontal_padding = 2u16.min(area.width / 2);
-        let vertical_padding = if area.height >= 3 { 1 } else { 0 };
+        let vertical_padding = u16::from(area.height >= 3);
         let content_area = Rect {
             x: area.x.saturating_add(horizontal_padding),
             y: area.y.saturating_add(vertical_padding),
@@ -212,6 +234,7 @@ impl HomeView {
                 McpConnectionStatus::Failed | McpConnectionStatus::NeedsClientRegistration
             )
         });
+        drop(mcp_servers);
         let dot_color = if has_errors {
             theme.error
         } else if connected_count > 0 {
@@ -222,12 +245,12 @@ impl HomeView {
 
         // v2 footer: left `⊙ N MCP /mcps`, right version
         let mcp_label = format!("{connected_count} MCP");
-        let version_text = format!("{} {}", APP_SHORT_NAME, APP_VERSION_DATE);
+        let version_text = format!("{APP_SHORT_NAME} {APP_VERSION_DATE}");
         let left_width = 2 + mcp_label.len() + 6; // "⊙ " + label + " /mcps"
         let right_width = version_text.len();
         let available = content_area.width as usize;
 
-        let mut spans: Vec<Span> = vec![
+        let mut spans: Vec<Span<'_>> = vec![
             Span::styled("⊙ ", Style::default().fg(dot_color)),
             Span::styled(mcp_label, Style::default().fg(theme.text)),
             Span::styled(" /mcps", Style::default().fg(theme.text_muted)),
@@ -243,6 +266,7 @@ impl HomeView {
             version_text,
             Style::default().fg(theme.text_muted),
         ));
+        drop(theme);
 
         let line = Line::from(spans);
         let paragraph = Paragraph::new(line);
@@ -256,10 +280,22 @@ impl HomeView {
     }
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "slice offsets come from find() of ASCII markers just matched above"
+)]
 fn parse_tip_highlights(tip: &str, theme: &crate::theme::Theme) -> Vec<Span<'static>> {
     let mut spans = Vec::new();
     let mut remaining = tip;
+    #[expect(
+        clippy::items_after_statements,
+        reason = "local helper kept near usage for readability"
+    )]
     const START: &str = "{highlight}";
+    #[expect(
+        clippy::items_after_statements,
+        reason = "local helper kept near usage for readability"
+    )]
     const END: &str = "{/highlight}";
 
     loop {

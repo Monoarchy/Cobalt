@@ -2,7 +2,7 @@ use serde::{Deserialize, Serialize};
 use std::process::Command;
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct GpuMetric {
+pub(crate) struct GpuMetric {
     pub index: u32,
     pub name: String,
     pub vram_used_mib: u64,
@@ -13,13 +13,13 @@ pub struct GpuMetric {
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
-pub struct SystemMetrics {
+pub(crate) struct SystemMetrics {
     pub ram_used_mib: u64,
     pub ram_total_mib: u64,
     pub gpus: Vec<GpuMetric>,
 }
 
-pub fn sample_metrics() -> SystemMetrics {
+pub(crate) fn sample_metrics() -> SystemMetrics {
     let (ram_used_mib, ram_total_mib) = read_ram_mib();
     let gpus = read_nvidia_gpus();
     SystemMetrics {
@@ -70,7 +70,7 @@ fn read_nvidia_gpus() -> Vec<GpuMetric> {
     let stdout = String::from_utf8_lossy(&out.stdout);
     let mut gpus = Vec::new();
     for line in stdout.lines() {
-        let parts: Vec<&str> = line.split(',').map(|s| s.trim()).collect();
+        let parts: Vec<&str> = line.split(',').map(str::trim).collect();
         if parts.len() < 7 {
             continue;
         }

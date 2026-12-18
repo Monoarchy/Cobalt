@@ -4,6 +4,8 @@ version = "0.1.0"
 edition = "2021"
 description = "File system watcher for opencode"
 
+license.workspace = true
+publish = false
 [dependencies]
 notify = { version = "7.0", features = ["serde"] }
 tokio = { workspace = true, features = ["sync", "time"] }
@@ -18,3 +20,6 @@ glob = "0.3"
 [dev-dependencies]
 tokio = { workspace = true, features = ["full"] }
 tempfile = "3"
+
+[lints]
+workspace = true

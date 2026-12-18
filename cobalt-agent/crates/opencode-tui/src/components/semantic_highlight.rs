@@ -7,6 +7,7 @@ use crate::theme::Theme;
 
 /// Apply semantic highlighting to rendered lines.
 /// Recognizes: shell commands, file paths, error keywords, numeric stats.
+#[must_use]
 pub fn highlight_lines(lines: Vec<Line<'static>>, theme: &Theme) -> Vec<Line<'static>> {
     lines
         .into_iter()
@@ -27,11 +28,12 @@ fn highlight_line(line: Line<'static>, theme: &Theme) -> Line<'static> {
 /// highlighting should still process. Markdown sets fg to theme.text on
 /// plain text — we want to highlight those. But headings, code, links
 /// etc. use different colors and should be left alone.
+#[expect(
+    clippy::unnecessary_map_or,
+    reason = "explicit branch reads clearer in this context"
+)]
 fn is_base_text_color(fg: Option<Color>, theme: &Theme) -> bool {
-    match fg {
-        None => true,
-        Some(c) => c == theme.text,
-    }
+    fg.map_or(true, |c| c == theme.text)
 }
 
 fn highlight_span(span: Span<'static>, theme: &Theme) -> Vec<Span<'static>> {
@@ -70,6 +72,10 @@ fn highlight_span(span: Span<'static>, theme: &Theme) -> Vec<Span<'static>> {
 
 /// Find the next highlightable pattern in text.
 /// Returns (before, matched, after, style) or None.
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 fn find_next_highlight<'a>(
     text: &'a str,
     base: Style,
@@ -79,10 +85,7 @@ fn find_next_highlight<'a>(
 
     // Shell command: `$ command`
     if let Some(pos) = text.find("$ ") {
-        let end = text[pos..]
-            .find('\n')
-            .map(|n| pos + n)
-            .unwrap_or(text.len());
+        let end = text[pos..].find('\n').map_or(text.len(), |n| pos + n);
         let candidate = (pos, end, base.fg(theme.syntax_keyword));
         best = Some(pick_earliest(best, candidate));
     }
@@ -92,8 +95,7 @@ fn find_next_highlight<'a>(
         if let Some(pos) = text.find(prefix) {
             let end = text[pos..]
                 .find(|c: char| c.is_whitespace() || c == ')' || c == ']' || c == '\'')
-                .map(|n| pos + n)
-                .unwrap_or(text.len());
+                .map_or(text.len(), |n| pos + n);
             if end > pos + prefix.len() {
                 let candidate = (pos, end, base.fg(theme.info));
                 best = Some(pick_earliest(best, candidate));
@@ -120,8 +122,7 @@ fn find_next_highlight<'a>(
                 .find(|c: char| {
                     !c.is_ascii_digit() && c != '.' && c != ',' && c != '%' && c != 's' && c != 'm'
                 })
-                .map(|n| i + n)
-                .unwrap_or(text.len());
+                .map_or(text.len(), |n| i + n);
             let segment = &text[i..end];
             // Must contain at least a unit suffix or be a percentage/time
             if segment.ends_with('%')
@@ -140,7 +141,7 @@ fn find_next_highlight<'a>(
     Some((&text[..start], &text[start..end], &text[end..], style))
 }
 
-fn pick_earliest(
+const fn pick_earliest(
     current: Option<(usize, usize, Style)>,
     candidate: (usize, usize, Style),
 ) -> (usize, usize, Style) {

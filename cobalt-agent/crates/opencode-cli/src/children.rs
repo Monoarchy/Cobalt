@@ -10,16 +10,19 @@ use std::path::PathBuf;
 use sqlx::Row;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
+/// Child session.
 pub struct ChildSession {
+    /// Id.
     pub id: String,
+    /// Title.
     pub title: String,
 }
 
 /// Where omo keeps its database. `None` when the file is absent, which means no omo
 /// children can exist.
+#[must_use]
 pub fn omo_db_path() -> Option<PathBuf> {
-    let path = PathBuf::from(shellexpand_home())
-        .join(".local/share/opencode/opencode.db");
+    let path = PathBuf::from(shellexpand_home()).join(".local/share/opencode/opencode.db");
     path.exists().then_some(path)
 }
 
@@ -27,6 +30,7 @@ fn shellexpand_home() -> String {
     std::env::var("HOME").unwrap_or_else(|_| "/".to_string())
 }
 
+/// List children.
 pub async fn list_children(db: &std::path::Path, parent_id: &str) -> Vec<ChildSession> {
     if !db.exists() {
         return Vec::new();
@@ -36,10 +40,11 @@ pub async fn list_children(db: &std::path::Path, parent_id: &str) -> Vec<ChildSe
         return Vec::new();
     };
 
-    let rows = sqlx::query("SELECT id, title FROM session WHERE parent_id = ? ORDER BY time_created")
-        .bind(parent_id)
-        .fetch_all(&pool)
-        .await;
+    let rows =
+        sqlx::query("SELECT id, title FROM session WHERE parent_id = ? ORDER BY time_created")
+            .bind(parent_id)
+            .fetch_all(&pool)
+            .await;
 
     let Ok(rows) = rows else {
         return Vec::new();

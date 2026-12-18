@@ -1,36 +1,69 @@
+//! Provider implementations and shared plumbing for the OpenCode-compatible
+//! model providers (Anthropic, `OpenAI`, Google, Bedrock, and local engines).
+
+/// Anthropic module.
 pub mod anthropic;
-pub mod identifier;
+/// Auth module.
 pub mod auth;
+/// Azure module.
 pub mod azure;
+/// Bedrock module.
 pub mod bedrock;
+/// Bootstrap module.
 pub mod bootstrap;
+/// Cerebras module.
 pub mod cerebras;
+/// Cohere module.
 pub mod cohere;
+/// Custom fetch module.
 pub mod custom_fetch;
+/// Deepinfra module.
 pub mod deepinfra;
+/// Deepseek module.
 pub mod deepseek;
+/// Github copilot module.
 pub mod github_copilot;
+/// Gitlab module.
 pub mod gitlab;
+/// Google module.
 pub mod google;
+/// Groq module.
 pub mod groq;
+pub mod identifier;
+/// Local ai module.
 pub mod local_ai;
+/// Message module.
 pub mod message;
+/// Mistral module.
 pub mod mistral;
+/// Models module.
 pub mod models;
+/// Openai module.
 pub mod openai;
+/// Openrouter module.
 pub mod openrouter;
+/// Perplexity module.
 pub mod perplexity;
+/// Provider module.
 pub mod provider;
 pub mod responses;
+/// Esponses convert module.
 pub mod responses_convert;
+/// Etry module.
 pub mod retry;
 pub mod session_client;
+/// Stream module.
 pub mod stream;
+/// Together module.
 pub mod together;
 pub mod tools;
+/// Transform module.
 pub mod transform;
+/// Vercel module.
 pub mod vercel;
+/// Vertex module.
 pub mod vertex;
+/// Xai module.
 pub mod xai;
 
 pub use auth::*;

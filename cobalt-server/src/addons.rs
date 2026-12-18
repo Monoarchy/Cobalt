@@ -20,13 +20,13 @@ use crate::config::{home_dir, CobaltServerConfig};
 use crate::engines::resolve_whisper_bin;
 use crate::session::{ensure_runtime_dir, is_pid_alive, kill_pid_graceful, runtime_dir};
 
-pub const ADDONS_REPO: &str = "Monoarchy/Cobalt";
-pub const ADDONS_RAW_BASE: &str =
+pub(crate) const ADDONS_REPO: &str = "Monoarchy/Cobalt";
+pub(crate) const ADDONS_RAW_BASE: &str =
     "https://raw.githubusercontent.com/Monoarchy/Cobalt/main/cobalt-addons";
-pub const WHISPER_ADDON_INTERNAL_PORT: u16 = 18181;
+pub(crate) const WHISPER_ADDON_INTERNAL_PORT: u16 = 18181;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct AddonCatalogEntry {
+pub(crate) struct AddonCatalogEntry {
     pub id: String,
     pub name: String,
     pub version: String,
@@ -40,9 +40,13 @@ pub struct AddonCatalogEntry {
     pub installed: bool,
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "serialized config mirrors independent whisper-server boolean flags"
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(default)]
-pub struct WhisperAddonConfig {
+pub(crate) struct WhisperAddonConfig {
     pub host: String,
     pub port: u16,
     pub model_id: String,
@@ -84,8 +88,12 @@ impl Default for WhisperAddonConfig {
     }
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "JSON API status payload exposes independent boolean status indicators"
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WhisperAddonStatus {
+pub(crate) struct WhisperAddonStatus {
     pub id: String,
     pub installed: bool,
     pub running: bool,
@@ -103,53 +111,57 @@ pub struct WhisperAddonStatus {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct InstalledWhisperModel {
+pub(crate) struct InstalledWhisperModel {
     pub id: String,
     pub filename: String,
     pub path: String,
     pub size_bytes: u64,
 }
 
-pub fn addons_data_dir() -> PathBuf {
+pub(crate) fn addons_data_dir() -> PathBuf {
     dirs::data_local_dir()
         .unwrap_or_else(|| home_dir().join(".local/share"))
         .join("cobalt-server")
         .join("addons")
 }
 
-pub fn addons_config_dir() -> PathBuf {
+pub(crate) fn addons_config_dir() -> PathBuf {
     dirs::config_dir()
         .unwrap_or_else(|| home_dir().join(".config"))
         .join("cobalt-server")
         .join("addons")
 }
 
-pub fn whisper_config_path() -> PathBuf {
+pub(crate) fn whisper_config_path() -> PathBuf {
     addons_config_dir().join("whisper.toml")
 }
 
-pub fn whisper_pid_path() -> PathBuf {
+pub(crate) fn whisper_pid_path() -> PathBuf {
     runtime_dir().join("addon-whisper.pid")
 }
 
-pub fn whisper_child_pid_path() -> PathBuf {
+pub(crate) fn whisper_child_pid_path() -> PathBuf {
     runtime_dir().join("addon-whisper-child.pid")
 }
 
-pub fn whisper_error_path() -> PathBuf {
+pub(crate) fn whisper_error_path() -> PathBuf {
     runtime_dir().join("addon-whisper.err")
 }
 
-pub fn webchat_pid_path() -> PathBuf {
+pub(crate) fn webchat_pid_path() -> PathBuf {
     runtime_dir().join("addon-webchat.pid")
 }
 
-pub fn webchat_error_path() -> PathBuf {
+pub(crate) fn webchat_error_path() -> PathBuf {
     runtime_dir().join("addon-webchat.err")
 }
 
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "JSON API status payload exposes independent boolean status indicators"
+)]
 #[derive(Debug, Clone, Serialize, Deserialize)]
-pub struct WebchatAddonStatus {
+pub(crate) struct WebchatAddonStatus {
     pub id: String,
     pub installed: bool,
     pub running: bool,
@@ -176,11 +188,11 @@ pub struct WebchatAddonStatus {
     pub last_error: Option<String>,
 }
 
-pub fn is_addon_installed(id: &str) -> bool {
+pub(crate) fn is_addon_installed(id: &str) -> bool {
     addons_data_dir().join(id).join("addon.json").is_file()
 }
 
-pub fn builtin_addon_catalog() -> Vec<AddonCatalogEntry> {
+pub(crate) fn builtin_addon_catalog() -> Vec<AddonCatalogEntry> {
     vec![
         AddonCatalogEntry {
             id: "whisper".to_string(),
@@ -208,7 +220,7 @@ pub fn builtin_addon_catalog() -> Vec<AddonCatalogEntry> {
 }
 
 /// Return declared addon dependencies (from installed `addon.json` or built-in catalog).
-pub fn addon_dependencies(id: &str) -> Vec<String> {
+pub(crate) fn addon_dependencies(id: &str) -> Vec<String> {
     let clean = id.trim().to_ascii_lowercase();
     let manifest_path = addons_data_dir().join(&clean).join("addon.json");
     if let Ok(raw) = std::fs::read_to_string(&manifest_path) {
@@ -225,14 +237,13 @@ pub fn addon_dependencies(id: &str) -> Vec<String> {
     builtin_addon_catalog()
         .into_iter()
         .find(|a| a.id == clean)
-        .map(|a| a.dependencies)
-        .unwrap_or_default()
+        .map_or_default(|a| a.dependencies)
 }
 
 /// Fetch the addon catalog from `Monoarchy/Cobalt` on GitHub (falls back to built-in list if offline,
 /// and merges any built-in addons not yet present in remote index.json).
-pub async fn fetch_addon_catalog() -> (Vec<AddonCatalogEntry>, bool) {
-    let url = format!("{}/index.json", ADDONS_RAW_BASE);
+pub(crate) async fn fetch_addon_catalog() -> (Vec<AddonCatalogEntry>, bool) {
+    let url = format!("{ADDONS_RAW_BASE}/index.json");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(6))
         .user_agent("cobalt-server/0.1")
@@ -270,9 +281,69 @@ pub async fn fetch_addon_catalog() -> (Vec<AddonCatalogEntry>, bool) {
 
 /// Download & install an addon folder from `Monoarchy/Cobalt` on GitHub (plus its declared dependencies).
 /// Falls back to built-in embedded assets for bundled addons when offline or not yet pushed to GitHub.
-pub async fn install_addon_from_github(id: &str) -> Result<PathBuf> {
+pub(crate) async fn install_addon_from_github(id: &str) -> Result<PathBuf> {
     let mut visited = std::collections::HashSet::new();
     install_addon_recursive(id, &mut visited).await
+}
+
+async fn fetch_or_fallback_addon_manifest(
+    client: &reqwest::Client,
+    clean: &str,
+    dest: &std::path::Path,
+) -> Result<Value> {
+    let manifest_url = format!("{ADDONS_RAW_BASE}/{clean}/addon.json");
+    if let Ok(resp) = client.get(&manifest_url).send().await {
+        if resp.status().is_success() {
+            if let Ok(manifest_bytes) = resp.bytes().await {
+                if let Ok(v) = serde_json::from_slice::<Value>(&manifest_bytes) {
+                    std::fs::write(dest.join("addon.json"), &manifest_bytes)?;
+                    return Ok(v);
+                }
+            }
+        }
+    }
+
+    // Fallback to embedded manifest/assets for bundled addons (e.g. local build before GitHub push or offline)
+    if clean == "webchat" {
+        let raw = crate::webchat::EMBEDDED_WEBCHAT_MANIFEST;
+        let v: Value =
+            serde_json::from_str(raw).context("Embedded webchat addon.json is invalid JSON")?;
+        std::fs::write(dest.join("addon.json"), raw)?;
+        std::fs::write(
+            dest.join("webchat.html"),
+            crate::webchat::EMBEDDED_WEBCHAT_HTML,
+        )?;
+        Ok(v)
+    } else if clean == "whisper" {
+        let raw = include_str!("../../cobalt-addons/whisper/addon.json");
+        let v: Value =
+            serde_json::from_str(raw).context("Embedded whisper addon.json is invalid JSON")?;
+        std::fs::write(dest.join("addon.json"), raw)?;
+        Ok(v)
+    } else {
+        bail!("Addon '{clean}' not found in {ADDONS_REPO}");
+    }
+}
+
+fn init_default_addon_config(clean: &str) {
+    if clean == "whisper" && !whisper_config_path().is_file() {
+        let mut cfg = WhisperAddonConfig::default();
+        if let Some(first) = list_installed_whisper_models().first() {
+            cfg.model_id.clone_from(&first.id);
+        }
+        let _unused = cfg.save();
+    } else if clean == "webchat" && !crate::webchat::webchat_config_path().is_file() {
+        let mut cfg = crate::webchat::WebchatAddonConfig::default();
+        let models = crate::webchat::list_installed_audiocpp_models();
+        if let Some(first) = models.first() {
+            cfg.tts_model.clone_from(&first.id);
+            let voices = crate::webchat::list_voices_for_model(first);
+            if let Some(v) = voices.first() {
+                cfg.tts_voice.clone_from(v);
+            }
+        }
+        let _unused = cfg.save();
+    }
 }
 
 fn install_addon_recursive<'a>(
@@ -287,7 +358,7 @@ fn install_addon_recursive<'a>(
             .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
             .collect();
         if clean.is_empty() {
-            bail!("Invalid addon id '{}'", id);
+            bail!("Invalid addon id '{id}'");
         }
         if !visited.insert(clean.clone()) {
             return Ok(addons_data_dir().join(&clean));
@@ -301,41 +372,7 @@ fn install_addon_recursive<'a>(
             .user_agent("cobalt-server/0.1")
             .build()?;
 
-        let manifest_url = format!("{}/{}/addon.json", ADDONS_RAW_BASE, clean);
-        let mut manifest_val: Option<Value> = None;
-
-        if let Ok(resp) = client.get(&manifest_url).send().await {
-            if resp.status().is_success() {
-                if let Ok(manifest_bytes) = resp.bytes().await {
-                    if let Ok(v) = serde_json::from_slice::<Value>(&manifest_bytes) {
-                        std::fs::write(dest.join("addon.json"), &manifest_bytes)?;
-                        manifest_val = Some(v);
-                    }
-                }
-            }
-        }
-
-        // Fallback to embedded manifest/assets for bundled addons (e.g. local build before GitHub push or offline)
-        if manifest_val.is_none() {
-            if clean == "webchat" {
-                let raw = crate::webchat::EMBEDDED_WEBCHAT_MANIFEST;
-                let v: Value = serde_json::from_str(raw)
-                    .context("Embedded webchat addon.json is invalid JSON")?;
-                std::fs::write(dest.join("addon.json"), raw)?;
-                std::fs::write(dest.join("webchat.html"), crate::webchat::EMBEDDED_WEBCHAT_HTML)?;
-                manifest_val = Some(v);
-            } else if clean == "whisper" {
-                let raw = include_str!("../../cobalt-addons/whisper/addon.json");
-                let v: Value = serde_json::from_str(raw)
-                    .context("Embedded whisper addon.json is invalid JSON")?;
-                std::fs::write(dest.join("addon.json"), raw)?;
-                manifest_val = Some(v);
-            } else {
-                bail!("Addon '{}' not found in {}", clean, ADDONS_REPO);
-            }
-        }
-
-        let v = manifest_val.unwrap();
+        let v = fetch_or_fallback_addon_manifest(&client, &clean, &dest).await?;
 
         // Download any declared extra asset files (e.g. webchat.html)
         if let Some(assets) = v.get("assets").and_then(|a| a.as_array()) {
@@ -347,25 +384,29 @@ fn install_addon_recursive<'a>(
                 if safe_name.is_empty() {
                     continue;
                 }
-                let asset_url = format!("{}/{}/{}", ADDONS_RAW_BASE, clean, safe_name);
+                let asset_url = format!("{ADDONS_RAW_BASE}/{clean}/{safe_name}");
                 if let Ok(r) = client.get(&asset_url).send().await {
                     if r.status().is_success() {
                         if let Ok(b) = r.bytes().await {
-                            let _ = std::fs::write(dest.join(safe_name), &b);
+                            let _unused = std::fs::write(dest.join(safe_name), &b);
                         }
                     }
-                } else if clean == "webchat" && safe_name == "webchat.html" && !dest.join(safe_name).is_file() {
-                    let _ = std::fs::write(dest.join(safe_name), crate::webchat::EMBEDDED_WEBCHAT_HTML);
+                } else if clean == "webchat"
+                    && safe_name == "webchat.html"
+                    && !dest.join(safe_name).is_file()
+                {
+                    let _unused =
+                        std::fs::write(dest.join(safe_name), crate::webchat::EMBEDDED_WEBCHAT_HTML);
                 }
             }
         }
 
         // Also grab README.md if present (best-effort)
-        let readme_url = format!("{}/{}/README.md", ADDONS_RAW_BASE, clean);
+        let readme_url = format!("{ADDONS_RAW_BASE}/{clean}/README.md");
         if let Ok(r) = client.get(&readme_url).send().await {
             if r.status().is_success() {
                 if let Ok(b) = r.bytes().await {
-                    let _ = std::fs::write(dest.join("README.md"), &b);
+                    let _unused = std::fs::write(dest.join("README.md"), &b);
                 }
             }
         }
@@ -375,36 +416,19 @@ fn install_addon_recursive<'a>(
             for dep in deps.iter().filter_map(|x| x.as_str()) {
                 let dep_clean = dep.trim().to_ascii_lowercase();
                 if !dep_clean.is_empty() && !is_addon_installed(&dep_clean) {
-                    let _ = install_addon_recursive(&dep_clean, visited).await;
+                    let _unused = install_addon_recursive(&dep_clean, visited).await;
                 }
             }
         }
 
-        if clean == "whisper" && !whisper_config_path().is_file() {
-            let mut cfg = WhisperAddonConfig::default();
-            if let Some(first) = list_installed_whisper_models().first() {
-                cfg.model_id = first.id.clone();
-            }
-            let _ = cfg.save();
-        } else if clean == "webchat" && !crate::webchat::webchat_config_path().is_file() {
-            let mut cfg = crate::webchat::WebchatAddonConfig::default();
-            let models = crate::webchat::list_installed_audiocpp_models();
-            if let Some(first) = models.first() {
-                cfg.tts_model = first.id.clone();
-                let voices = crate::webchat::list_voices_for_model(first);
-                if let Some(v) = voices.first() {
-                    cfg.tts_voice = v.clone();
-                }
-            }
-            let _ = cfg.save();
-        }
+        init_default_addon_config(&clean);
 
         Ok(dest)
     })
 }
 
 impl WhisperAddonConfig {
-    pub fn load() -> Self {
+    pub(crate) fn load() -> Self {
         let p = whisper_config_path();
         if let Ok(s) = std::fs::read_to_string(&p) {
             if let Ok(cfg) = toml::from_str::<Self>(&s) {
@@ -413,12 +437,12 @@ impl WhisperAddonConfig {
         }
         let mut def = Self::default();
         if let Some(first) = list_installed_whisper_models().first() {
-            def.model_id = first.id.clone();
+            def.model_id.clone_from(&first.id);
         }
         def
     }
 
-    pub fn save(&self) -> Result<()> {
+    pub(crate) fn save(&self) -> Result<()> {
         let dir = addons_config_dir();
         std::fs::create_dir_all(&dir)?;
         let text = toml::to_string_pretty(self)?;
@@ -427,7 +451,7 @@ impl WhisperAddonConfig {
     }
 
     /// Resolve the configured `model_id` to an actual `.bin` model file on disk.
-    pub fn resolve_model_path(&self) -> Option<PathBuf> {
+    pub(crate) fn resolve_model_path(&self) -> Option<PathBuf> {
         let want = self.model_id.trim();
         let installed = list_installed_whisper_models();
         if !want.is_empty() {
@@ -435,9 +459,10 @@ impl WhisperAddonConfig {
             if direct.is_file() {
                 return Some(direct);
             }
-            if let Some(m) = installed.iter().find(|m| {
-                m.id.eq_ignore_ascii_case(want) || m.filename.eq_ignore_ascii_case(want)
-            }) {
+            if let Some(m) = installed
+                .iter()
+                .find(|m| m.id.eq_ignore_ascii_case(want) || m.filename.eq_ignore_ascii_case(want))
+            {
                 return Some(PathBuf::from(&m.path));
             }
             let want_lo = want.to_ascii_lowercase();
@@ -452,7 +477,11 @@ impl WhisperAddonConfig {
     }
 
     /// Build CLI arguments for `whisper-server` bound to `127.0.0.1:<internal_port>`.
-    pub fn build_whisper_server_args(&self, model_path: &std::path::Path, internal_port: u16) -> Vec<String> {
+    pub(crate) fn build_whisper_server_args(
+        &self,
+        model_path: &std::path::Path,
+        internal_port: u16,
+    ) -> Vec<String> {
         let mut args = vec![
             "-m".to_string(),
             model_path.display().to_string(),
@@ -484,9 +513,7 @@ impl WhisperAddonConfig {
         if self.no_timestamps {
             args.push("-nt".to_string());
         }
-        if !self.use_gpu {
-            args.push("-ng".to_string());
-        } else {
+        if self.use_gpu {
             args.push("-dev".to_string());
             args.push(self.gpu_device.to_string());
             if self.flash_attn {
@@ -494,6 +521,8 @@ impl WhisperAddonConfig {
             } else {
                 args.push("-nfa".to_string());
             }
+        } else {
+            args.push("-ng".to_string());
         }
         if self.suppress_nst {
             args.push("-sns".to_string());
@@ -506,7 +535,7 @@ impl WhisperAddonConfig {
     }
 }
 
-pub fn list_installed_whisper_models() -> Vec<InstalledWhisperModel> {
+pub(crate) fn list_installed_whisper_models() -> Vec<InstalledWhisperModel> {
     let home = home_dir();
     let dirs = [
         home.join("cobalt-server/models/whisper"),
@@ -531,17 +560,15 @@ pub fn list_installed_whisper_models() -> Vec<InstalledWhisperModel> {
                 }
                 let fname = p
                     .file_name()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_default();
+                    .map_or_default(|s| s.to_string_lossy().to_string());
                 if fname.starts_with("for-tests-") {
                     continue;
                 }
                 let stem = p
                     .file_stem()
-                    .map(|s| s.to_string_lossy().to_string())
-                    .unwrap_or_else(|| fname.clone());
+                    .map_or_else(|| fname.clone(), |s| s.to_string_lossy().to_string());
                 if seen.insert(stem.to_ascii_lowercase()) {
-                    let size_bytes = std::fs::metadata(&p).map(|m| m.len()).unwrap_or(0);
+                    let size_bytes = std::fs::metadata(&p).map_or(0, |m| m.len());
                     out.push(InstalledWhisperModel {
                         id: stem,
                         filename: fname,
@@ -562,16 +589,16 @@ fn read_live_pid(path: &PathBuf) -> Option<u32> {
     if is_pid_alive(pid) {
         Some(pid)
     } else {
-        let _ = std::fs::remove_file(path);
+        let _unused = std::fs::remove_file(path);
         None
     }
 }
 
-pub fn active_whisper_addon_pid() -> Option<u32> {
+pub(crate) fn active_whisper_addon_pid() -> Option<u32> {
     read_live_pid(&whisper_pid_path())
 }
 
-pub fn is_whisper_addon_running() -> bool {
+pub(crate) fn is_whisper_addon_running() -> bool {
     active_whisper_addon_pid().is_some()
 }
 
@@ -582,10 +609,12 @@ fn local_hostname() -> Option<String> {
             return Some(t.to_string());
         }
     }
-    std::env::var("HOSTNAME").ok().filter(|s| !s.trim().is_empty())
+    std::env::var("HOSTNAME")
+        .ok()
+        .filter(|s| !s.trim().is_empty())
 }
 
-pub fn whisper_addon_status(cfg: &CobaltServerConfig) -> WhisperAddonStatus {
+pub(crate) fn whisper_addon_status(cfg: &CobaltServerConfig) -> WhisperAddonStatus {
     let wcfg = WhisperAddonConfig::load();
     let pid = active_whisper_addon_pid();
     let child_pid = read_live_pid(&whisper_child_pid_path());
@@ -596,9 +625,7 @@ pub fn whisper_addon_status(cfg: &CobaltServerConfig) -> WhisperAddonStatus {
         .map(|s| s.trim().to_string())
         .filter(|s| !s.is_empty());
     let host_disp = if wcfg.host == "0.0.0.0" {
-        local_hostname()
-            .map(|h| format!("{}.local", h))
-            .unwrap_or_else(|| "127.0.0.1".to_string())
+        local_hostname().map_or_else(|| "127.0.0.1".to_string(), |h| format!("{h}.local"))
     } else {
         wcfg.host.clone()
     };
@@ -620,8 +647,10 @@ pub fn whisper_addon_status(cfg: &CobaltServerConfig) -> WhisperAddonStatus {
     }
 }
 
-/// Start the detached always-on Whisper addon daemon (same path used by CLI `-a whisper -start` and WebApp).
-pub async fn start_whisper_addon(server_cfg: &CobaltServerConfig) -> Result<WhisperAddonStatus> {
+/// Start the detached always-on Whisper addon daemon (same path used by CLI `-a whisper -start` and `WebApp`).
+pub(crate) async fn start_whisper_addon(
+    server_cfg: &CobaltServerConfig,
+) -> Result<WhisperAddonStatus> {
     if active_whisper_addon_pid().is_some() {
         return Ok(whisper_addon_status(server_cfg));
     }
@@ -637,7 +666,7 @@ pub async fn start_whisper_addon(server_cfg: &CobaltServerConfig) -> Result<Whis
     }
 
     ensure_runtime_dir()?;
-    let _ = std::fs::remove_file(whisper_error_path());
+    let _unused = std::fs::remove_file(whisper_error_path());
 
     let exe = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(exe);
@@ -648,7 +677,9 @@ pub async fn start_whisper_addon(server_cfg: &CobaltServerConfig) -> Result<Whis
         .stderr(Stdio::null())
         .process_group(0);
 
-    let child = cmd.spawn().context("Failed to spawn whisper addon daemon")?;
+    let child = cmd
+        .spawn()
+        .context("Failed to spawn whisper addon daemon")?;
     let daemon_pid = child.id();
 
     // Wait up to 20s for internal whisper-server port 18181 to accept connections.
@@ -662,17 +693,16 @@ pub async fn start_whisper_addon(server_cfg: &CobaltServerConfig) -> Result<Whis
             break;
         }
         if !is_pid_alive(daemon_pid) {
-            let err = std::fs::read_to_string(whisper_error_path())
-                .unwrap_or_else(|_| "Whisper addon daemon exited before becoming ready.".to_string());
+            let err = std::fs::read_to_string(whisper_error_path()).unwrap_or_else(|_| {
+                "Whisper addon daemon exited before becoming ready.".to_string()
+            });
             bail!("{}", err.trim());
         }
         tokio::time::sleep(Duration::from_millis(200)).await;
     }
     if !ready {
         bail!(
-            "Whisper addon daemon (PID {}) did not open port {} within 20s",
-            daemon_pid,
-            WHISPER_ADDON_INTERNAL_PORT
+            "Whisper addon daemon (PID {daemon_pid}) did not open port {WHISPER_ADDON_INTERNAL_PORT} within 20s"
         );
     }
 
@@ -680,9 +710,8 @@ pub async fn start_whisper_addon(server_cfg: &CobaltServerConfig) -> Result<Whis
 }
 
 /// Stop the running Whisper addon daemon and its `whisper-server` child process cleanly.
-pub async fn stop_whisper_addon() -> bool {
-    let mut stopped_any = false;
-    if let Some(pid) = active_whisper_addon_pid() {
+pub(crate) async fn stop_whisper_addon() -> bool {
+    let daemon_stopped = if let Some(pid) = active_whisper_addon_pid() {
         kill_pid_graceful(pid);
         for _ in 0..30 {
             if !is_pid_alive(pid) {
@@ -690,14 +719,17 @@ pub async fn stop_whisper_addon() -> bool {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        stopped_any = true;
-    }
-    if let Some(cpid) = read_live_pid(&whisper_child_pid_path()) {
+        true
+    } else {
+        false
+    };
+    let child_stopped = read_live_pid(&whisper_child_pid_path()).is_some_and(|cpid| {
         kill_pid_graceful(cpid);
-        stopped_any = true;
-    }
-    let _ = std::fs::remove_file(whisper_pid_path());
-    let _ = std::fs::remove_file(whisper_child_pid_path());
+        true
+    });
+    let stopped_any = daemon_stopped || child_stopped;
+    let _unused = std::fs::remove_file(whisper_pid_path());
+    let _unused = std::fs::remove_file(whisper_child_pid_path());
     stopped_any
 }
 
@@ -763,29 +795,49 @@ async fn addon_transcribe(
     }
 }
 
+fn spawn_whisper_addon_proxy(
+    bind_addr: String,
+    proxy_state: Arc<AddonProxyState>,
+) -> tokio::task::JoinHandle<()> {
+    tokio::spawn(async move {
+        loop {
+            match tokio::net::TcpListener::bind(&bind_addr).await {
+                Ok(listener) => {
+                    let app = Router::new()
+                        .route("/health", get(addon_health))
+                        .route("/v1/audio/transcriptions", post(addon_transcribe))
+                        .route("/inference", post(addon_transcribe))
+                        .layer(DefaultBodyLimit::max(150 * 1024 * 1024))
+                        .layer(CorsLayer::permissive())
+                        .with_state(proxy_state.clone());
+                    let _unused = axum::serve(listener, app).await;
+                    break;
+                }
+                Err(_) => {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                }
+            }
+        }
+    })
+}
+
 /// Foreground daemon loop invoked by `cobalt-server --addon-daemon whisper`.
-pub async fn run_whisper_addon_daemon(server_cfg: CobaltServerConfig) -> Result<()> {
+pub(crate) async fn run_whisper_addon_daemon(server_cfg: CobaltServerConfig) -> Result<()> {
     ensure_runtime_dir()?;
     std::fs::write(whisper_pid_path(), format!("{}\n", std::process::id()))?;
 
     let wcfg = WhisperAddonConfig::load();
-    let bin = match resolve_whisper_bin(&server_cfg) {
-        Some(b) => b,
-        None => {
-            let msg = "whisper-server binary not found";
-            let _ = std::fs::write(whisper_error_path(), msg);
-            let _ = std::fs::remove_file(whisper_pid_path());
-            bail!("{}", msg);
-        }
+    let Some(bin) = resolve_whisper_bin(&server_cfg) else {
+        let msg = "whisper-server binary not found";
+        let _unused = std::fs::write(whisper_error_path(), msg);
+        let _unused = std::fs::remove_file(whisper_pid_path());
+        bail!("{msg}");
     };
-    let model_path = match wcfg.resolve_model_path() {
-        Some(p) => p,
-        None => {
-            let msg = format!("Whisper model '{}' not found", wcfg.model_id);
-            let _ = std::fs::write(whisper_error_path(), &msg);
-            let _ = std::fs::remove_file(whisper_pid_path());
-            bail!("{}", msg);
-        }
+    let Some(model_path) = wcfg.resolve_model_path() else {
+        let msg = format!("Whisper model '{}' not found", wcfg.model_id);
+        let _unused = std::fs::write(whisper_error_path(), &msg);
+        let _unused = std::fs::remove_file(whisper_pid_path());
+        bail!("{msg}");
     };
 
     let args = wcfg.build_whisper_server_args(&model_path, WHISPER_ADDON_INTERNAL_PORT);
@@ -798,14 +850,14 @@ pub async fn run_whisper_addon_daemon(server_cfg: CobaltServerConfig) -> Result<
     let mut child = match cmd.spawn() {
         Ok(c) => c,
         Err(e) => {
-            let msg = format!("Failed to launch whisper-server: {}", e);
-            let _ = std::fs::write(whisper_error_path(), &msg);
-            let _ = std::fs::remove_file(whisper_pid_path());
-            bail!("{}", msg);
+            let msg = format!("Failed to launch whisper-server: {e}");
+            let _unused = std::fs::write(whisper_error_path(), &msg);
+            let _unused = std::fs::remove_file(whisper_pid_path());
+            bail!("{msg}");
         }
     };
     if let Some(cpid) = child.id() {
-        let _ = std::fs::write(whisper_child_pid_path(), format!("{}\n", cpid));
+        let _unused = std::fs::write(whisper_child_pid_path(), format!("{cpid}\n"));
     }
 
     // Spawn the public HTTP listener on <host>:<port> (default 0.0.0.0:8081).
@@ -821,30 +873,11 @@ pub async fn run_whisper_addon_daemon(server_cfg: CobaltServerConfig) -> Result<
         port: wcfg.port,
         model_id: wcfg.model_id.clone(),
     });
-    let proxy_task = tokio::spawn(async move {
-        loop {
-            match tokio::net::TcpListener::bind(&bind_addr).await {
-                Ok(listener) => {
-                    let app = Router::new()
-                        .route("/health", get(addon_health))
-                        .route("/v1/audio/transcriptions", post(addon_transcribe))
-                        .route("/inference", post(addon_transcribe))
-                        .layer(DefaultBodyLimit::max(150 * 1024 * 1024))
-                        .layer(CorsLayer::permissive())
-                        .with_state(proxy_state.clone());
-                    let _ = axum::serve(listener, app).await;
-                    break;
-                }
-                Err(_) => {
-                    tokio::time::sleep(Duration::from_millis(1500)).await;
-                }
-            }
-        }
-    });
+    let proxy_task = spawn_whisper_addon_proxy(bind_addr, proxy_state);
 
     // Wait for shutdown signal or unexpected whisper-server exit.
     let ctrl_c = async {
-        let _ = tokio::signal::ctrl_c().await;
+        let _unused = tokio::signal::ctrl_c().await;
     };
     #[cfg(unix)]
     let term = async {
@@ -860,55 +893,58 @@ pub async fn run_whisper_addon_daemon(server_cfg: CobaltServerConfig) -> Result<
     let term = std::future::pending::<()>();
 
     tokio::select! {
-        _ = ctrl_c => {},
-        _ = term => {},
+        () = ctrl_c => {},
+        () = term => {},
         status = child.wait() => {
             if let Ok(st) = status {
                 if !st.success() {
-                    let _ = std::fs::write(whisper_error_path(), format!("whisper-server exited with {}", st));
+                    let _unused = std::fs::write(whisper_error_path(), format!("whisper-server exited with {st}"));
                 }
             }
         }
     }
 
     proxy_task.abort();
-    let _ = child.kill().await;
-    let _ = std::fs::remove_file(whisper_pid_path());
-    let _ = std::fs::remove_file(whisper_child_pid_path());
+    let _unused = child.kill().await;
+    let _unused = std::fs::remove_file(whisper_pid_path());
+    let _unused = std::fs::remove_file(whisper_child_pid_path());
     Ok(())
 }
 
 // ── Webchat Addon Lifecycle (Always-On Background Daemon) ─────────────────────
 
-pub fn active_webchat_addon_pid() -> Option<u32> {
+pub(crate) fn active_webchat_addon_pid() -> Option<u32> {
     read_live_pid(&webchat_pid_path())
 }
 
-pub fn is_webchat_addon_running() -> bool {
+pub(crate) fn is_webchat_addon_running() -> bool {
     active_webchat_addon_pid().is_some()
 }
 
-/// Default LAN mDNS hostname for WebChat (e.g. `chat.debian.local`).
-pub fn default_webchat_lan_hostname() -> String {
+/// Default LAN mDNS hostname for `WebChat` (e.g. `chat.debian.local`).
+pub(crate) fn default_webchat_lan_hostname() -> String {
     let base = local_hostname()
         .map(|h| h.trim().trim_end_matches(".local").to_string())
         .filter(|h| !h.is_empty())
         .unwrap_or_else(|| "cobalt".to_string());
-    format!("chat.{}.local", base)
+    format!("chat.{base}.local")
 }
 
-pub fn resolved_webchat_lan_hostname(wcfg: &crate::webchat::WebchatAddonConfig) -> String {
+pub(crate) fn resolved_webchat_lan_hostname(wcfg: &crate::webchat::WebchatAddonConfig) -> String {
     let custom = wcfg.lan_hostname.trim();
     if custom.is_empty() {
         default_webchat_lan_hostname()
-    } else if custom.ends_with(".local") {
+    } else if std::path::Path::new(custom)
+        .extension()
+        .is_some_and(|ext| ext.eq_ignore_ascii_case("local"))
+    {
         custom.to_string()
     } else {
-        format!("{}.local", custom)
+        format!("{custom}.local")
     }
 }
 
-pub fn write_webchat_lan_script() -> Result<PathBuf> {
+pub(crate) fn write_webchat_lan_script() -> Result<PathBuf> {
     let dir = addons_data_dir().join("webchat");
     std::fs::create_dir_all(&dir)?;
     let path = dir.join("setup-lan-hostname.sh");
@@ -916,20 +952,23 @@ pub fn write_webchat_lan_script() -> Result<PathBuf> {
     #[cfg(unix)]
     {
         use std::os::unix::fs::PermissionsExt;
-        let _ = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
+        let _unused = std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o755));
     }
     Ok(path)
 }
 
-pub fn is_webchat_lan_ready(lan_host: &str) -> bool {
-    let avahi_ok = std::fs::read_to_string("/etc/avahi/hosts")
-        .map(|s| s.lines().any(|l| {
+pub(crate) fn is_webchat_lan_ready(lan_host: &str) -> bool {
+    let avahi_ok = std::fs::read_to_string("/etc/avahi/hosts").is_ok_and(|s| {
+        s.lines().any(|l| {
             let trimmed = l.trim();
             !trimmed.starts_with('#')
-                && trimmed.split_whitespace().any(|tok| tok.eq_ignore_ascii_case(lan_host))
-        }))
-        .unwrap_or(false);
-    let socket_ok = std::path::Path::new("/etc/systemd/system/cobalt-webchat-http.socket").is_file()
+                && trimmed
+                    .split_whitespace()
+                    .any(|tok| tok.eq_ignore_ascii_case(lan_host))
+        })
+    });
+    let socket_ok = std::path::Path::new("/etc/systemd/system/cobalt-webchat-http.socket")
+        .is_file()
         && std::net::TcpStream::connect_timeout(
             &std::net::SocketAddr::from(([127, 0, 0, 1], 80)),
             Duration::from_millis(120),
@@ -938,9 +977,9 @@ pub fn is_webchat_lan_ready(lan_host: &str) -> bool {
     avahi_ok && socket_ok
 }
 
-/// Automatically configures `chat.<hostname>.local`, port 80 -> WebChat forwarding, and UFW LAN rules
+/// Automatically configures `chat.<hostname>.local`, port 80 -> `WebChat` forwarding, and UFW LAN rules
 /// when running as root, with passwordless sudo, or from an interactive terminal.
-pub fn ensure_webchat_lan_setup(lan_host: &str, port: u16) -> bool {
+pub(crate) fn ensure_webchat_lan_setup(lan_host: &str, port: u16) -> bool {
     let Ok(script) = write_webchat_lan_script() else {
         return false;
     };
@@ -957,10 +996,9 @@ pub fn ensure_webchat_lan_setup(lan_host: &str, port: u16) -> bool {
             .output()
             .ok()
             .and_then(|o| String::from_utf8(o.stdout).ok())
-            .map(|s| s.trim() == "0")
-            .unwrap_or(false);
+            .is_some_and(|s| s.trim() == "0");
         if is_root {
-            let _ = std::process::Command::new(&script)
+            let _unused = std::process::Command::new(&script)
                 .args([lan_host, &port_s])
                 .status();
             return is_webchat_lan_ready(lan_host);
@@ -972,10 +1010,9 @@ pub fn ensure_webchat_lan_setup(lan_host: &str, port: u16) -> bool {
             .stdout(Stdio::null())
             .stderr(Stdio::null())
             .status()
-            .map(|s| s.success())
-            .unwrap_or(false);
+            .is_ok_and(|s| s.success());
         if has_nopasswd_sudo {
-            let _ = std::process::Command::new("sudo")
+            let _unused = std::process::Command::new("sudo")
                 .arg("-n")
                 .arg(&script)
                 .args([lan_host, &port_s])
@@ -985,10 +1022,9 @@ pub fn ensure_webchat_lan_setup(lan_host: &str, port: u16) -> bool {
         // 3) Interactive terminal (e.g. `cobalt-server -a webchat -start`)
         if std::io::stdin().is_terminal() && std::io::stdout().is_terminal() {
             println!(
-                "Setting up LAN access for http://{} (Avahi + port 80 -> :{} + UFW)...",
-                lan_host, port
+                "Setting up LAN access for http://{lan_host} (Avahi + port 80 -> :{port} + UFW)..."
             );
-            let _ = std::process::Command::new("sudo")
+            let _unused = std::process::Command::new("sudo")
                 .arg(&script)
                 .args([lan_host, &port_s])
                 .status();
@@ -998,7 +1034,7 @@ pub fn ensure_webchat_lan_setup(lan_host: &str, port: u16) -> bool {
     false
 }
 
-pub fn webchat_addon_status(_cfg: &CobaltServerConfig) -> WebchatAddonStatus {
+pub(crate) fn webchat_addon_status(_cfg: &CobaltServerConfig) -> WebchatAddonStatus {
     let wcfg = crate::webchat::WebchatAddonConfig::load();
     let pid = active_webchat_addon_pid();
     let last_error = std::fs::read_to_string(webchat_error_path())
@@ -1017,15 +1053,13 @@ pub fn webchat_addon_status(_cfg: &CobaltServerConfig) -> WebchatAddonStatus {
         wcfg.port
     );
     let host_disp = if wcfg.host == "0.0.0.0" {
-        local_hostname()
-            .map(|h| format!("{}.local", h))
-            .unwrap_or_else(|| "127.0.0.1".to_string())
+        local_hostname().map_or_else(|| "127.0.0.1".to_string(), |h| format!("{h}.local"))
     } else {
         wcfg.host.clone()
     };
     let scheme = if wcfg.https { "https" } else { "http" };
     let endpoint_url = if lan_ready && !wcfg.https {
-        format!("http://{}", lan_hostname)
+        format!("http://{lan_hostname}")
     } else {
         format!("{}://{}:{}", scheme, host_disp, wcfg.port)
     };
@@ -1046,7 +1080,7 @@ pub fn webchat_addon_status(_cfg: &CobaltServerConfig) -> WebchatAddonStatus {
         llm_vram_budget_mb: plan.llm_vram_budget_mib,
         tensor_split: plan.tensor_split,
         tts_model: wcfg.tts_model.clone(),
-        tts_voice: wcfg.tts_voice.clone(),
+        tts_voice: wcfg.tts_voice,
         endpoint_url,
         lan_hostname,
         lan_ready,
@@ -1059,7 +1093,9 @@ pub fn webchat_addon_status(_cfg: &CobaltServerConfig) -> WebchatAddonStatus {
 }
 
 /// Start the detached always-on Webchat addon daemon (auto-installs/starts `whisper` dependency).
-pub async fn start_webchat_addon(server_cfg: &CobaltServerConfig) -> Result<WebchatAddonStatus> {
+pub(crate) async fn start_webchat_addon(
+    server_cfg: &CobaltServerConfig,
+) -> Result<WebchatAddonStatus> {
     let wcfg_pre = crate::webchat::WebchatAddonConfig::load();
     let lan_host = resolved_webchat_lan_hostname(&wcfg_pre);
     let _ = ensure_webchat_lan_setup(&lan_host, wcfg_pre.port);
@@ -1070,35 +1106,35 @@ pub async fn start_webchat_addon(server_cfg: &CobaltServerConfig) -> Result<Webc
 
     // Resolve declared dependencies (webchat -> whisper)
     if !is_addon_installed("webchat") {
-        let _ = install_addon_from_github("webchat").await;
+        let _unused = install_addon_from_github("webchat").await;
     }
     for dep in addon_dependencies("webchat") {
         if !is_addon_installed(&dep) {
-            let _ = install_addon_from_github(&dep).await;
+            let _unused = install_addon_from_github(&dep).await;
         }
         if dep == "whisper" {
             // Pin Whisper to the dedicated Voice VRAM pool GPU so it shares the same
             // dedicated pool as audio.cpp TTS and never steals VRAM from GPU 0 / LLM.
             let plan = crate::webchat::compute_voice_and_llm_vram_plan(&wcfg_pre);
             let mut wh_cfg = WhisperAddonConfig::load();
-            let desired_gpu = plan.voice_gpu as u32;
+            let desired_gpu = u32::try_from(plan.voice_gpu).unwrap_or(0);
             let gpu_changed = wh_cfg.use_gpu && wh_cfg.gpu_device != desired_gpu;
             if gpu_changed {
                 wh_cfg.gpu_device = desired_gpu;
-                let _ = wh_cfg.save();
+                let _unused = wh_cfg.save();
                 if is_whisper_addon_running() {
                     let _ = stop_whisper_addon().await;
                 }
             }
             if !is_whisper_addon_running() {
-                let _ = start_whisper_addon(server_cfg).await;
+                let _unused = start_whisper_addon(server_cfg).await;
             }
         }
     }
 
     let wcfg = crate::webchat::WebchatAddonConfig::load();
     ensure_runtime_dir()?;
-    let _ = std::fs::remove_file(webchat_error_path());
+    let _unused = std::fs::remove_file(webchat_error_path());
 
     let exe = std::env::current_exe()?;
     let mut cmd = std::process::Command::new(exe);
@@ -1109,7 +1145,9 @@ pub async fn start_webchat_addon(server_cfg: &CobaltServerConfig) -> Result<Webc
         .stderr(Stdio::null())
         .process_group(0);
 
-    let child = cmd.spawn().context("Failed to spawn webchat addon daemon")?;
+    let child = cmd
+        .spawn()
+        .context("Failed to spawn webchat addon daemon")?;
     let daemon_pid = child.id();
 
     let mut ready = false;
@@ -1122,8 +1160,9 @@ pub async fn start_webchat_addon(server_cfg: &CobaltServerConfig) -> Result<Webc
             break;
         }
         if !is_pid_alive(daemon_pid) {
-            let err = std::fs::read_to_string(webchat_error_path())
-                .unwrap_or_else(|_| "Webchat addon daemon exited before becoming ready.".to_string());
+            let err = std::fs::read_to_string(webchat_error_path()).unwrap_or_else(|_| {
+                "Webchat addon daemon exited before becoming ready.".to_string()
+            });
             bail!("{}", err.trim());
         }
         tokio::time::sleep(Duration::from_millis(150)).await;
@@ -1140,9 +1179,8 @@ pub async fn start_webchat_addon(server_cfg: &CobaltServerConfig) -> Result<Webc
 }
 
 /// Stop the running Webchat addon daemon cleanly.
-pub async fn stop_webchat_addon() -> bool {
-    let mut stopped_any = false;
-    if let Some(pid) = active_webchat_addon_pid() {
+pub(crate) async fn stop_webchat_addon() -> bool {
+    let stopped_any = if let Some(pid) = active_webchat_addon_pid() {
         kill_pid_graceful(pid);
         for _ in 0..30 {
             if !is_pid_alive(pid) {
@@ -1150,14 +1188,16 @@ pub async fn stop_webchat_addon() -> bool {
             }
             tokio::time::sleep(Duration::from_millis(100)).await;
         }
-        stopped_any = true;
-    }
-    let _ = std::fs::remove_file(webchat_pid_path());
+        true
+    } else {
+        false
+    };
+    let _unused = std::fs::remove_file(webchat_pid_path());
     stopped_any
 }
 
 /// Stop ALL running background addons (`cobalt-server -a '*' -stop` / `-a all -stop`).
-pub async fn stop_all_addons() -> Vec<String> {
+pub(crate) async fn stop_all_addons() -> Vec<String> {
     let mut stopped = Vec::new();
     if stop_webchat_addon().await {
         stopped.push("webchat".to_string());
@@ -1169,16 +1209,16 @@ pub async fn stop_all_addons() -> Vec<String> {
 }
 
 /// Foreground daemon loop invoked by `cobalt-server --addon-daemon webchat`.
-pub async fn run_webchat_addon_daemon(server_cfg: CobaltServerConfig) -> Result<()> {
+pub(crate) async fn run_webchat_addon_daemon(server_cfg: CobaltServerConfig) -> Result<()> {
     ensure_runtime_dir()?;
     std::fs::write(webchat_pid_path(), format!("{}\n", std::process::id()))?;
 
     let wcfg = crate::webchat::WebchatAddonConfig::load();
     let res = crate::webchat::serve_webchat(server_cfg, wcfg).await;
     if let Err(ref e) = res {
-        let _ = std::fs::write(webchat_error_path(), format!("{}", e));
+        let _unused = std::fs::write(webchat_error_path(), format!("{e}"));
     }
-    let _ = std::fs::remove_file(webchat_pid_path());
+    let _unused = std::fs::remove_file(webchat_pid_path());
     res
 }
 
@@ -1227,8 +1267,10 @@ mod tests {
 
     #[test]
     fn whisper_addon_cpu_mode_passes_no_gpu() {
-        let mut cfg = WhisperAddonConfig::default();
-        cfg.use_gpu = false;
+        let cfg = WhisperAddonConfig {
+            use_gpu: false,
+            ..Default::default()
+        };
         let args = cfg.build_whisper_server_args(std::path::Path::new("/tmp/m.bin"), 18181);
         assert!(args.contains(&"-ng".to_string()));
         assert!(!args.contains(&"-fa".to_string()));

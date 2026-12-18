@@ -8,6 +8,7 @@ use ratatui::{
 
 use crate::theme::Theme;
 
+#[derive(Debug)]
 pub enum AlertType {
     Info,
     Success,
@@ -15,6 +16,8 @@ pub enum AlertType {
     Error,
 }
 
+/// Alert dialog.
+#[derive(Debug)]
 pub struct AlertDialog {
     title: String,
     message: String,
@@ -23,6 +26,8 @@ pub struct AlertDialog {
 }
 
 impl AlertDialog {
+    #[must_use]
+    /// New.
     pub fn new(title: &str, message: &str, alert_type: AlertType) -> Self {
         Self {
             title: title.to_string(),
@@ -32,43 +37,58 @@ impl AlertDialog {
         }
     }
 
+    #[must_use]
+    /// Info.
     pub fn info(message: &str) -> Self {
         Self::new("Info", message, AlertType::Info)
     }
 
+    #[must_use]
+    /// Success.
     pub fn success(message: &str) -> Self {
         Self::new("Success", message, AlertType::Success)
     }
 
+    #[must_use]
+    /// Warning.
     pub fn warning(message: &str) -> Self {
         Self::new("Warning", message, AlertType::Warning)
     }
 
+    #[must_use]
+    /// Error.
     pub fn error(message: &str) -> Self {
         Self::new("Error", message, AlertType::Error)
     }
 
-    pub fn open(&mut self) {
+    /// Open.
+    pub const fn open(&mut self) {
         self.open = true;
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Set message.
     pub fn set_message(&mut self, message: &str) {
         self.message = message.to_string();
     }
 
+    #[must_use]
+    /// Message.
     pub fn message(&self) -> &str {
         &self.message
     }
 
-    fn get_color(&self, theme: &Theme) -> ratatui::style::Color {
+    const fn get_color(&self, theme: &Theme) -> ratatui::style::Color {
         match self.alert_type {
             AlertType::Info => theme.info,
             AlertType::Success => theme.success,
@@ -77,7 +97,7 @@ impl AlertDialog {
         }
     }
 
-    fn get_icon(&self) -> &str {
+    const fn get_icon(&self) -> &str {
         match self.alert_type {
             AlertType::Info => "ℹ",
             AlertType::Success => "✓",
@@ -86,7 +106,8 @@ impl AlertDialog {
         }
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -96,7 +117,7 @@ impl AlertDialog {
 
         let line_count = self.message.lines().count().max(1);
         let dialog_width = 50.min(area.width.saturating_sub(4));
-        let dialog_height = (line_count + 6).min(16) as u16;
+        let dialog_height = u16::try_from(line_count.saturating_add(6).min(16)).unwrap_or(16);
 
         let dialog_area = centered_rect(dialog_width, dialog_height, area);
 
@@ -171,4 +192,3 @@ impl Default for AlertDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

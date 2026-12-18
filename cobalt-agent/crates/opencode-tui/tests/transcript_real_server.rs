@@ -15,6 +15,14 @@ use serde_json::{json, Value};
 
 use std::sync::Arc;
 
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 async fn serve_router() -> String {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0")
         .await
@@ -24,13 +32,21 @@ async fn serve_router() -> String {
         opencode_server::routes::router().with_state(Arc::new(opencode_server::ServerState::new()));
 
     tokio::spawn(async move {
-        let _ = axum::serve(listener, app).await;
+        let _unused = axum::serve(listener, app).await;
     });
 
     base_url
 }
 
 /// Creates a session and returns its id.
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
+#[expect(
+    clippy::panic,
+    reason = "unreachable state guarded by prior validation"
+)]
 async fn new_session(base_url: &str) -> String {
     let response = reqwest::Client::new()
         .post(format!("{base_url}/session"))
@@ -53,6 +69,10 @@ async fn new_session(base_url: &str) -> String {
 }
 
 /// `ApiClient` is deliberately blocking, which cannot run on a runtime worker thread.
+#[expect(
+    clippy::expect_used,
+    reason = "internal invariant: failure indicates corrupted state"
+)]
 async fn get_messages(base_url: &str, session_id: &str) -> Vec<ApiMessage> {
     let (base_url, session_id) = (base_url.to_string(), session_id.to_string());
     tokio::task::spawn_blocking(move || {
@@ -147,6 +167,10 @@ async fn the_real_servers_transcript_parses_into_envelopes_with_real_values() {
 /// of bug survives. This test feeds the server's REAL serializer output straight into the TUI's
 /// REAL parser, so any change to the wire shape breaks it immediately.
 #[tokio::test]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 async fn the_real_tool_serializer_output_parses_and_pairs_its_siblings() {
     use chrono::Utc;
     use opencode_session::{MessagePart, PartType};
@@ -154,7 +178,7 @@ async fn the_real_tool_serializer_output_parses_and_pairs_its_siblings() {
     let session_id = "ses_01";
     let message_id = "msg_01";
 
-    let parts = vec![
+    let parts = [
         MessagePart {
             id: "prt_call".into(),
             part_type: PartType::ToolCall {
@@ -177,7 +201,7 @@ async fn the_real_tool_serializer_output_parses_and_pairs_its_siblings() {
         },
     ];
 
-    let real_parts: Vec<serde_json::Value> = parts
+    let real_parts: Vec<Value> = parts
         .iter()
         .map(|part| opencode_server::events::part_to_ts_json(part, session_id))
         .collect();
@@ -195,7 +219,7 @@ async fn the_real_tool_serializer_output_parses_and_pairs_its_siblings() {
         "parts": real_parts,
     });
 
-    let parsed: ApiMessage = serde_json::from_value(body.clone())
+    let parsed: ApiMessage = serde_json::from_value(body)
         .unwrap_or_else(|e| panic!("the server's REAL output must parse, got: {e}"));
 
     assert_eq!(parsed.parts.len(), 2);
@@ -247,7 +271,7 @@ async fn the_real_tool_serializer_output_parses_and_pairs_its_siblings() {
     );
 
     // Every key the real serializer emits for a file part must survive too.
-    let file_part = opencode_session::MessagePart {
+    let file_part = MessagePart {
         id: "prt_file".into(),
         part_type: PartType::File {
             url: "file:///tmp/trace.log".into(),

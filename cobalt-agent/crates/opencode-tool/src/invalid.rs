@@ -4,21 +4,27 @@ use serde::{Deserialize, Serialize};
 use crate::{Metadata, Tool, ToolContext, ToolError, ToolResult};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Invalid params.
 pub struct InvalidParams {
+    /// Tool name.
     pub tool_name: String,
+    /// Error message.
     pub error_message: String,
+    /// Eceived args.
     pub received_args: Option<serde_json::Value>,
 }
 
+/// Invalid tool.
+#[derive(Debug)]
 pub struct InvalidTool;
 
 #[async_trait]
 impl Tool for InvalidTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "invalid"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Handle invalid tool calls. This tool is used when an invalid or unknown tool is requested."
     }
 
@@ -49,7 +55,7 @@ impl Tool for InvalidTool {
         _ctx: ToolContext,
     ) -> Result<ToolResult, ToolError> {
         let params: InvalidParams = serde_json::from_value(args)
-            .map_err(|e| ToolError::InvalidArguments(format!("Invalid parameters: {}", e)))?;
+            .map_err(|e| ToolError::InvalidArguments(format!("Invalid parameters: {e}")))?;
 
         let output = format!(
             "⚠️ Invalid Tool Call\n\nTool: {}\nError: {}\n\nPlease check the available tools and try again with a valid tool name.",

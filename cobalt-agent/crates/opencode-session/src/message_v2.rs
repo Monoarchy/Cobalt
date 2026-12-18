@@ -7,493 +7,770 @@ use opencode_provider::{
     ToolResult as ProviderToolResult, ToolUse,
 };
 
-
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
+/// File part source.
 pub enum FilePartSource {
     #[serde(rename = "file")]
-    File { path: String, text: FileSourceText },
-    #[serde(rename = "symbol")]
-    Symbol {
+    /// File variant.
+    File {
+        /// path.
         path: String,
+        /// text.
+        text: FileSourceText,
+    },
+    #[serde(rename = "symbol")]
+    /// Symbol variant.
+    Symbol {
+        /// Path.
+        path: String,
+        /// Name.
         name: String,
+        /// Kind.
         kind: i32,
+        /// Ange.
         range: LspRange,
+        /// Text.
         text: FileSourceText,
     },
     #[serde(rename = "resource")]
+    /// Resource variant.
     Resource {
+        /// Client name.
         client_name: String,
+        /// Uri.
         uri: String,
+        /// Text.
         text: FileSourceText,
     },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// File source text.
 pub struct FileSourceText {
+    /// Value.
     pub value: String,
+    /// Start.
     pub start: i32,
+    /// End.
     pub end: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Lsp range.
 pub struct LspRange {
+    /// Start.
     pub start: LspPosition,
+    /// End.
     pub end: LspPosition,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Lsp position.
 pub struct LspPosition {
+    /// Line.
     pub line: i32,
+    /// Character.
     pub character: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// File part.
 pub struct FilePart {
+    /// Id.
     pub id: String,
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
+    /// Mime.
     pub mime: String,
+    /// Url.
     pub url: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Filename.
     pub filename: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Source.
     pub source: Option<FilePartSource>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Agent part.
 pub struct AgentPart {
+    /// Id.
     pub id: String,
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
+    /// Name.
     pub name: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Source.
     pub source: Option<AgentSource>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Agent source.
 pub struct AgentSource {
+    /// Value.
     pub value: String,
+    /// Start.
     pub start: i32,
+    /// End.
     pub end: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Compaction part.
 pub struct CompactionPart {
+    /// Id.
     pub id: String,
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
+    /// Auto.
     pub auto: bool,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Subtask part.
 pub struct SubtaskPart {
+    /// Id.
     pub id: String,
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
+    /// Prompt.
     pub prompt: String,
+    /// Description.
     pub description: String,
+    /// Agent.
     pub agent: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model.
     pub model: Option<ModelRef>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Command.
     pub command: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Model ref.
 pub struct ModelRef {
+    /// Provider id.
     pub provider_id: String,
+    /// Model id.
     pub model_id: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Retry part.
 pub struct RetryPart {
+    /// Id.
     pub id: String,
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
+    /// Attempt.
     pub attempt: i32,
+    /// Error.
     pub error: ApiError,
+    /// Time.
     pub time: RetryTime,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Retry time.
 pub struct RetryTime {
+    /// Created.
     pub created: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Step start part.
 pub struct StepStartPart {
+    /// Id.
     pub id: String,
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Snapshot.
     pub snapshot: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Step finish part.
 pub struct StepFinishPart {
+    /// Id.
     pub id: String,
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
+    /// Eason.
     pub reason: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Snapshot.
     pub snapshot: Option<String>,
+    /// Cost.
     pub cost: f64,
+    /// Tokens.
     pub tokens: StepTokens,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Step tokens.
 pub struct StepTokens {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Total.
     pub total: Option<i32>,
+    /// Input.
     pub input: i32,
+    /// Output.
     pub output: i32,
+    /// Easoning.
     pub reasoning: i32,
+    /// Cache.
     pub cache: CacheTokens,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Cache tokens.
 pub struct CacheTokens {
+    /// Ead.
     pub read: i32,
+    /// Write.
     pub write: i32,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "status")]
+/// Tool state.
 pub enum ToolState {
     #[serde(rename = "pending")]
+    /// Pending variant.
     Pending {
+        /// Input.
         input: serde_json::Value,
+        /// Aw.
         raw: String,
     },
     #[serde(rename = "running")]
+    /// Running variant.
     Running {
+        /// Input.
         input: serde_json::Value,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Title.
         title: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Metadata.
         metadata: Option<HashMap<String, serde_json::Value>>,
+        /// Time.
         time: RunningTime,
     },
     #[serde(rename = "completed")]
+    /// Completed variant.
     Completed {
+        /// Input.
         input: serde_json::Value,
+        /// Output.
         output: String,
+        /// Title.
         title: String,
+        /// Metadata.
         metadata: HashMap<String, serde_json::Value>,
+        /// Time.
         time: CompletedTime,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Attachments.
         attachments: Option<Vec<FilePart>>,
     },
     #[serde(rename = "error")]
+    /// Error variant.
     Error {
+        /// Input.
         input: serde_json::Value,
+        /// Error.
         error: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Metadata.
         metadata: Option<HashMap<String, serde_json::Value>>,
+        /// Time.
         time: ErrorTime,
     },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Running time.
 pub struct RunningTime {
+    /// Start.
     pub start: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Completed time.
 pub struct CompletedTime {
+    /// Start.
     pub start: i64,
+    /// End.
     pub end: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Compacted.
     pub compacted: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Error time.
 pub struct ErrorTime {
+    /// Start.
     pub start: i64,
+    /// End.
     pub end: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Tool part.
 pub struct ToolPart {
+    /// Id.
     pub id: String,
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
+    /// Call id.
     pub call_id: String,
+    /// Tool.
     pub tool: String,
+    /// State.
     pub state: ToolState,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Metadata.
     pub metadata: Option<HashMap<String, serde_json::Value>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "role")]
+/// Message info.
 pub enum MessageInfo {
     #[serde(rename = "user")]
+    /// User variant.
     User {
+        /// Id.
         id: String,
+        /// Session id.
         session_id: String,
+        /// Time.
         time: UserTime,
+        /// Agent.
         agent: String,
+        /// Model.
         model: ModelRef,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Format.
         format: Option<OutputFormat>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Summary.
         summary: Option<UserSummary>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// System.
         system: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Tools.
         tools: Option<HashMap<String, bool>>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Variant.
         variant: Option<String>,
     },
     #[serde(rename = "assistant")]
+    /// Assistant variant.
     Assistant {
+        /// Id.
         id: String,
+        /// Session id.
         session_id: String,
+        /// Time.
         time: AssistantTime,
+        /// Parent id.
         parent_id: String,
+        /// Model id.
         model_id: String,
+        /// Provider id.
         provider_id: String,
+        /// Mode.
         mode: String,
+        /// Agent.
         agent: String,
+        /// Path.
         path: MessagePath,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Summary.
         summary: Option<bool>,
+        /// Cost.
         cost: f64,
+        /// Tokens.
         tokens: AssistantTokens,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Error.
         error: Option<MessageError>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Structured.
         structured: Option<serde_json::Value>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Variant.
         variant: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Finish.
         finish: Option<String>,
     },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// User time.
 pub struct UserTime {
+    /// Created.
     pub created: i64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// User summary.
 pub struct UserSummary {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Title.
     pub title: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Body.
     pub body: Option<String>,
+    /// Diffs.
     pub diffs: Vec<FileDiff>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// File diff.
 pub struct FileDiff {
+    /// Path.
     pub path: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Old content.
     pub old_content: Option<String>,
+    /// New content.
     pub new_content: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Assistant time.
 pub struct AssistantTime {
+    /// Created.
     pub created: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Completed.
     pub completed: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Message path.
 pub struct MessagePath {
+    /// Cwd.
     pub cwd: String,
+    /// Oot.
     pub root: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Assistant tokens.
 pub struct AssistantTokens {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Total.
     pub total: Option<i32>,
+    /// Input.
     pub input: i32,
+    /// Output.
     pub output: i32,
+    /// Easoning.
     pub reasoning: i32,
+    /// Cache.
     pub cache: CacheTokens,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "name")]
+/// Message error.
 pub enum MessageError {
     #[serde(rename = "OutputLengthError")]
-    OutputLengthError { message: String },
+    /// Output length error variant.
+    OutputLengthError {
+        /// message.
+        message: String,
+    },
     #[serde(rename = "AbortedError")]
-    AbortedError { message: String },
+    /// Aborted error variant.
+    AbortedError {
+        /// message.
+        message: String,
+    },
     #[serde(rename = "StructuredOutputError")]
-    StructuredOutputError { message: String, retries: i32 },
+    /// Structured output error variant.
+    StructuredOutputError {
+        /// message.
+        message: String,
+        /// retries.
+        retries: i32,
+    },
     #[serde(rename = "AuthError")]
+    /// Auth error variant.
     AuthError {
+        /// Provider id.
         provider_id: String,
+        /// Message.
         message: String,
     },
     #[serde(rename = "APIError")]
+    /// Api error variant.
     ApiError {
+        /// Message.
         message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Status code.
         status_code: Option<i32>,
+        /// Is retryable.
         is_retryable: bool,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Esponse headers.
         response_headers: Option<HashMap<String, String>>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Esponse body.
         response_body: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Metadata.
         metadata: Option<HashMap<String, String>>,
     },
     #[serde(rename = "ContextOverflowError")]
+    /// Context overflow error variant.
     ContextOverflowError {
+        /// Message.
         message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Esponse body.
         response_body: Option<String>,
     },
     #[serde(rename = "UnknownError")]
-    Unknown { message: String },
+    /// Unknown variant.
+    Unknown {
+        /// message.
+        message: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
+/// Output format.
 pub enum OutputFormat {
     #[serde(rename = "text")]
+    /// Text variant.
     Text,
     #[serde(rename = "json_schema")]
+    /// Json schema variant.
     JsonSchema {
+        /// Schema.
         schema: serde_json::Value,
         #[serde(default = "default_retry_count")]
+        /// Etry count.
         retry_count: i32,
     },
 }
 
-fn default_retry_count() -> i32 {
+const fn default_retry_count() -> i32 {
     2
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Message with parts.
 pub struct MessageWithParts {
+    /// Info.
     pub info: MessageInfo,
+    /// Parts.
     pub parts: Vec<Part>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
+/// Part.
 pub enum Part {
     #[serde(rename = "text")]
+    /// Text variant.
     Text {
+        /// Id.
         id: String,
+        /// Session id.
         session_id: String,
+        /// Message id.
         message_id: String,
+        /// Text.
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Synthetic.
         synthetic: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Ignored.
         ignored: Option<bool>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Time.
         time: Option<TextTime>,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Metadata.
         metadata: Option<HashMap<String, serde_json::Value>>,
     },
     #[serde(rename = "subtask")]
+    /// Subtask variant.
     Subtask(SubtaskPart),
     #[serde(rename = "reasoning")]
+    /// Reasoning variant.
     Reasoning {
+        /// Id.
         id: String,
+        /// Session id.
         session_id: String,
+        /// Message id.
         message_id: String,
+        /// Text.
         text: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Metadata.
         metadata: Option<HashMap<String, serde_json::Value>>,
+        /// Time.
         time: ReasoningTime,
     },
     #[serde(rename = "file")]
+    /// File variant.
     File(FilePart),
     #[serde(rename = "tool")]
+    /// Tool variant.
     Tool(ToolPart),
     #[serde(rename = "step-start")]
+    /// Step start variant.
     StepStart(StepStartPart),
     #[serde(rename = "step-finish")]
+    /// Step finish variant.
     StepFinish(StepFinishPart),
     #[serde(rename = "snapshot")]
+    /// Snapshot variant.
     Snapshot {
+        /// Id.
         id: String,
+        /// Session id.
         session_id: String,
+        /// Message id.
         message_id: String,
+        /// Snapshot.
         snapshot: String,
     },
     #[serde(rename = "patch")]
+    /// Patch variant.
     Patch {
+        /// Id.
         id: String,
+        /// Session id.
         session_id: String,
+        /// Message id.
         message_id: String,
+        /// Hash.
         hash: String,
+        /// Files.
         files: Vec<String>,
     },
     #[serde(rename = "agent")]
+    /// Agent variant.
     Agent(AgentPart),
     #[serde(rename = "retry")]
+    /// Retry variant.
     Retry(RetryPart),
     #[serde(rename = "compaction")]
+    /// Compaction variant.
     Compaction(CompactionPart),
 }
 
 impl Part {
     /// Get the ID of this part, regardless of variant
+    #[must_use]
     pub fn id(&self) -> Option<&str> {
         match self {
-            Part::Text { id, .. } => Some(id),
-            Part::Subtask(p) => Some(&p.id),
-            Part::Reasoning { id, .. } => Some(id),
-            Part::File(p) => Some(&p.id),
-            Part::Tool(p) => Some(&p.id),
-            Part::StepStart(p) => Some(&p.id),
-            Part::StepFinish(p) => Some(&p.id),
-            Part::Snapshot { id, .. } => Some(id),
-            Part::Patch { id, .. } => Some(id),
-            Part::Agent(p) => Some(&p.id),
-            Part::Retry(p) => Some(&p.id),
-            Part::Compaction(p) => Some(&p.id),
+            Self::Subtask(p) => Some(&p.id),
+            Self::File(p) => Some(&p.id),
+            Self::Tool(p) => Some(&p.id),
+            Self::StepStart(p) => Some(&p.id),
+            Self::StepFinish(p) => Some(&p.id),
+            Self::Text { id, .. }
+            | Self::Reasoning { id, .. }
+            | Self::Snapshot { id, .. }
+            | Self::Patch { id, .. } => Some(id),
+            Self::Agent(p) => Some(&p.id),
+            Self::Retry(p) => Some(&p.id),
+            Self::Compaction(p) => Some(&p.id),
         }
     }
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Text time.
 pub struct TextTime {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Start.
     pub start: Option<i64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// End.
     pub end: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Reasoning time.
 pub struct ReasoningTime {
+    /// Start.
     pub start: i64,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// End.
     pub end: Option<i64>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Api error.
 pub struct ApiError {
+    /// Message.
     pub message: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Status code.
     pub status_code: Option<i32>,
+    /// Is retryable.
     pub is_retryable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Esponse headers.
     pub response_headers: Option<HashMap<String, String>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Esponse body.
     pub response_body: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Metadata.
     pub metadata: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Part delta.
 pub struct PartDelta {
+    /// Session id.
     pub session_id: String,
+    /// Message id.
     pub message_id: String,
+    /// Part id.
     pub part_id: String,
+    /// Field.
     pub field: String,
+    /// Delta.
     pub delta: String,
 }
 
@@ -502,26 +779,47 @@ pub struct PartDelta {
 #[serde(tag = "type")]
 pub enum MessageEvent {
     #[serde(rename = "message.updated")]
-    Updated { info: MessageInfo },
+    /// Updated variant.
+    Updated {
+        /// info.
+        info: MessageInfo,
+    },
     #[serde(rename = "message.removed")]
+    /// Removed variant.
     Removed {
+        /// Session id.
         session_id: String,
+        /// Message id.
         message_id: String,
     },
     #[serde(rename = "message.part.updated")]
-    PartUpdated { part: Part },
+    /// Part updated variant.
+    PartUpdated {
+        /// part.
+        part: Part,
+    },
     #[serde(rename = "message.part.delta")]
+    /// Part delta variant.
     PartDelta {
+        /// Session id.
         session_id: String,
+        /// Message id.
         message_id: String,
+        /// Part id.
         part_id: String,
+        /// Field.
         field: String,
+        /// Delta.
         delta: String,
     },
     #[serde(rename = "message.part.removed")]
+    /// Part removed variant.
     PartRemoved {
+        /// Session id.
         session_id: String,
+        /// Message id.
         message_id: String,
+        /// Part id.
         part_id: String,
     },
 }
@@ -551,6 +849,10 @@ pub struct ModelContext {
 /// backend make eager loading into a Vec both simpler and efficient enough for
 /// typical session sizes. The functional semantics (newest-first iteration,
 /// early break on compaction boundary, final reverse) are identical.
+#[expect(
+    clippy::unused_async,
+    reason = "async signature required by trait or caller compatibility"
+)]
 pub async fn filter_compacted(messages: Vec<MessageWithParts>) -> Vec<MessageWithParts> {
     let mut result = Vec::new();
     let mut completed = std::collections::HashSet::new();
@@ -589,6 +891,11 @@ pub async fn filter_compacted(messages: Vec<MessageWithParts>) -> Vec<MessageWit
 ///
 /// This mirrors the TS `MessageV2.fromError` function. It inspects the error
 /// chain for well-known provider error types and falls back to `Unknown`.
+#[must_use]
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "signature keeps caller ergonomics and mirrors owned API"
+)]
 pub fn error_from_anyhow(e: anyhow::Error, provider_id: &str) -> MessageError {
     let err_str = e.to_string();
 
@@ -628,7 +935,7 @@ pub fn error_from_anyhow(e: anyhow::Error, provider_id: &str) -> MessageError {
     {
         let mut metadata = HashMap::new();
         metadata.insert("code".to_string(), "ECONNRESET".to_string());
-        metadata.insert("message".to_string(), err_str.clone());
+        metadata.insert("message".to_string(), err_str);
         return MessageError::ApiError {
             message: "Connection reset by server".to_string(),
             status_code: None,
@@ -659,7 +966,7 @@ pub fn error_from_anyhow(e: anyhow::Error, provider_id: &str) -> MessageError {
                 metadata,
             } => MessageError::ApiError {
                 message,
-                status_code: status_code.map(|s| s as i32),
+                status_code: status_code.map(i32::from),
                 is_retryable,
                 response_headers,
                 response_body,
@@ -749,13 +1056,13 @@ fn supports_media_in_tool_results(api_npm: &str, api_id: &str) -> bool {
 
 /// Extract the base64 payload from a `data:` URL, stripping the prefix.
 // TODO: Wire for file attachment support
-#[allow(dead_code)]
+#[allow(dead_code, reason = "kept for API/serde compatibility")]
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 fn extract_base64_data(url: &str) -> &str {
-    if let Some(comma_idx) = url.find(',') {
-        &url[comma_idx + 1..]
-    } else {
-        url
-    }
+    url.find(',').map_or(url, |comma_idx| &url[comma_idx + 1..])
 }
 
 /// Convert a tool output value into provider-level content parts.
@@ -831,6 +1138,11 @@ struct MediaAttachment {
 /// - Extracts media from tool results for providers that don't support inline
 ///   media, injecting them as separate user messages.
 /// - Skips assistant messages that have errors (unless aborted with real parts).
+#[must_use]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 pub fn to_model_messages(input: &[MessageWithParts], model: &ModelContext) -> Vec<ProviderMessage> {
     let mut result: Vec<ProviderMessage> = Vec::new();
     let supports_media = supports_media_in_tool_results(&model.api_npm, &model.api_id);
@@ -911,7 +1223,7 @@ pub fn to_model_messages(input: &[MessageWithParts], model: &ModelContext) -> Ve
                 error,
                 ..
             } => {
-                let different_model = model_key != format!("{}/{}", provider_id, msg_model_id);
+                let different_model = model_key != format!("{provider_id}/{msg_model_id}");
 
                 // Skip messages with errors, unless it's an AbortedError and
                 // the message has substantive parts (not just step-start / reasoning).
@@ -949,9 +1261,6 @@ pub fn to_model_messages(input: &[MessageWithParts], model: &ModelContext) -> Ve
                                 ..Default::default()
                             });
                         }
-                        Part::StepStart(_) => {
-                            // step-start is a UI-only marker; skip for model messages
-                        }
                         Part::Tool(tp) => {
                             let call_meta = if different_model {
                                 None
@@ -971,7 +1280,7 @@ pub fn to_model_messages(input: &[MessageWithParts], model: &ModelContext) -> Ve
                                         | ToolState::Error { input, .. } => input.clone(),
                                     },
                                 }),
-                                provider_options: call_meta.clone(),
+                                provider_options: call_meta,
                                 ..Default::default()
                             });
 

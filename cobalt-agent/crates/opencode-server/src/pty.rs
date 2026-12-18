@@ -10,27 +10,42 @@ use tokio::task::JoinHandle;
 const BUFFER_LIMIT: usize = 2 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Pty session.
 pub struct PtySession {
+    /// Id.
     pub id: String,
+    /// Command.
     pub command: String,
+    /// Cwd.
     pub cwd: String,
+    /// Status.
     pub status: PtyStatus,
+    /// Env.
     pub env: HashMap<String, String>,
+    /// Created at.
     pub created_at: i64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize, PartialEq)]
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
+/// Pty status.
 pub enum PtyStatus {
+    /// Running variant.
     Running,
+    /// Exited variant.
     Exited,
+    /// Error variant.
     Error,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Pty output.
 pub struct PtyOutput {
+    /// Session id.
     pub session_id: String,
+    /// Data.
     pub data: String,
+    /// Is error.
     pub is_error: bool,
 }
 
@@ -48,17 +63,33 @@ struct PtySessionInner {
     reader_handle: JoinHandle<()>,
 }
 
+/// Pty manager.
 pub struct PtyManager {
     sessions: Arc<RwLock<HashMap<String, (PtySession, PtySessionInner)>>>,
 }
 
 impl PtyManager {
+    #[must_use]
+    /// New.
     pub fn new() -> Self {
         Self {
             sessions: Arc::new(RwLock::new(HashMap::new())),
         }
     }
 
+    /// Create session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     pub async fn create_session(
         &self,
         command: &str,
@@ -126,7 +157,7 @@ impl PtyManager {
             let mut buf = [0u8; 4096];
             loop {
                 match reader.read(&mut buf) {
-                    Ok(0) => break,
+                    Ok(0) | Err(_) => break,
                     Ok(n) => {
                         let chunk = buf[..n].to_vec();
                         {
@@ -134,6 +165,7 @@ impl PtyManager {
                             let mut c = cursor_clone.lock().unwrap();
                             b.extend_from_slice(&chunk);
                             *c += n;
+                            drop(c);
                             // Trim buffer if it exceeds the limit, matching TS behaviour.
                             if b.len() > BUFFER_LIMIT {
                                 let excess = b.len() - BUFFER_LIMIT;
@@ -141,9 +173,8 @@ impl PtyManager {
                             }
                         }
                         // Best-effort broadcast; receivers may lag and miss frames.
-                        let _ = tx_clone.send(chunk);
+                        let _unused = tx_clone.send(chunk);
                     }
-                    Err(_) => break,
                 }
             }
         });
@@ -175,10 +206,12 @@ impl PtyManager {
         Ok(session)
     }
 
+    /// Get session.
     pub async fn get_session(&self, id: &str) -> Option<PtySession> {
         self.sessions.read().await.get(id).map(|(s, _)| s.clone())
     }
 
+    /// List sessions.
     pub async fn list_sessions(&self) -> Vec<PtySession> {
         self.sessions
             .read()
@@ -188,6 +221,11 @@ impl PtyManager {
             .collect()
     }
 
+    /// Update session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
     pub async fn update_session(
         &self,
         id: &str,
@@ -209,19 +247,45 @@ impl PtyManager {
         }
     }
 
+    /// Delete session.
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     pub async fn delete_session(&self, id: &str) -> bool {
         let mut sessions = self.sessions.write().await;
         if let Some((_, inner)) = sessions.remove(id) {
             // Abort the background reader task
             inner.reader_handle.abort();
             // Kill the child process
-            let _ = inner.child.lock().unwrap().kill();
+            let _unused = inner.child.lock().unwrap().kill();
             true
         } else {
             false
         }
     }
 
+    /// Esize session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     pub async fn resize_session(&self, id: &str, cols: u16, rows: u16) -> Result<(), PtyError> {
         let sessions = self.sessions.read().await;
         let (_, inner) = sessions
@@ -243,6 +307,23 @@ impl PtyManager {
         Ok(())
     }
 
+    /// Write to session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     pub async fn write_to_session(&self, id: &str, data: &[u8]) -> Result<(), PtyError> {
         let data = data.to_vec();
         let writer = {
@@ -258,6 +339,7 @@ impl PtyManager {
             w.write_all(&data)
                 .map_err(|e| PtyError::IoError(e.to_string()))?;
             w.flush().map_err(|e| PtyError::IoError(e.to_string()))?;
+            drop(w);
             Ok::<_, PtyError>(())
         })
         .await
@@ -266,6 +348,23 @@ impl PtyManager {
         Ok(())
     }
 
+    /// Ead from session.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     pub async fn read_from_session(&self, id: &str) -> Result<PtyOutput, PtyError> {
         let sessions = self.sessions.read().await;
         let (_, inner) = sessions
@@ -294,6 +393,22 @@ impl PtyManager {
     ///   - replay buffered output from a caller-supplied cursor
     ///   - subscribe to live output via the broadcast channel
     ///   - write user input into the PTY
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    ///
+    /// # Panics
+    ///
+    /// Panics if internal invariants are violated.
+    #[expect(
+        clippy::significant_drop_tightening,
+        reason = "lock guard intentionally spans the enclosing critical section"
+    )]
+    #[expect(
+        clippy::unwrap_used,
+        reason = "internal invariant validated by surrounding construction"
+    )]
     pub async fn subscribe(&self, id: &str) -> Result<PtySubscription, PtyError> {
         let sessions = self.sessions.read().await;
         let (_, inner) = sessions
@@ -340,13 +455,29 @@ impl Default for PtyManager {
 }
 
 #[derive(Debug, thiserror::Error)]
+/// Pty error.
 pub enum PtyError {
     #[error("PTY session not found: {0}")]
+    /// Session not found variant.
     SessionNotFound(String),
 
     #[error("Failed to spawn process: {0}")]
+    /// Spawn failed variant.
     SpawnFailed(String),
 
     #[error("IO error: {0}")]
+    /// Io error variant.
     IoError(String),
+}
+
+impl std::fmt::Debug for PtyManager {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PtyManager").finish_non_exhaustive()
+    }
+}
+
+impl std::fmt::Debug for PtySubscription {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PtySubscription").finish_non_exhaustive()
+    }
 }

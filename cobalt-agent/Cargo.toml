@@ -80,3 +80,54 @@ sha2 = "0.10"
 base64 = "0.22"
 tree-sitter = "0.24"
 tree-sitter-bash = "0.23"
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+missing_docs = "warn"
+unsafe_op_in_unsafe_fn = "deny"
+non_ascii_idents = "forbid"
+rust_2018_idioms = { level = "warn", priority = -1 }
+missing_debug_implementations = "warn"
+unreachable_pub = "warn"
+unused_qualifications = "warn"
+trivial_casts = "warn"
+trivial_numeric_casts = "warn"
+let_underscore_drop = "warn"
+unused_lifetimes = "warn"
+redundant_lifetimes = "warn"
+meta_variable_misuse = "warn"
+unit_bindings = "warn"
+
+[workspace.lints.clippy]
+all = { level = "warn", priority = -1 }
+pedantic = { level = "warn", priority = -1 }
+nursery = { level = "warn", priority = -1 }
+unwrap_used = "warn"
+expect_used = "warn"
+panic = "warn"
+todo = "warn"
+unimplemented = "warn"
+dbg_macro = "warn"
+mem_forget = "warn"
+exit = "warn"
+string_slice = "warn"
+get_unwrap = "warn"
+unwrap_in_result = "warn"
+rc_mutex = "warn"
+lossy_float_literal = "warn"
+float_cmp_const = "warn"
+infinite_loop = "warn"
+rest_pat_in_fully_bound_structs = "warn"
+fn_to_numeric_cast_any = "warn"
+as_ptr_cast_mut = "warn"
+allow_attributes_without_reason = "warn"
+redundant_pub_crate = "allow"
+
+[profile.dev]
+opt-level = 0
+debug = "line-tables-only"
+
+[profile.release]
+codegen-units = 1
+lto = "fat"
+panic = "abort"

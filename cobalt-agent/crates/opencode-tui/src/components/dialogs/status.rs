@@ -19,12 +19,16 @@ pub enum StatusLineKind {
 }
 
 #[derive(Clone, Debug)]
+/// Status line.
 pub struct StatusLine {
+    /// Text.
     pub text: String,
+    /// Kind.
     pub kind: StatusLineKind,
 }
 
 impl StatusLine {
+    /// Title.
     pub fn title(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -32,6 +36,7 @@ impl StatusLine {
         }
     }
 
+    /// Normal.
     pub fn normal(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -39,6 +44,7 @@ impl StatusLine {
         }
     }
 
+    /// Muted.
     pub fn muted(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -46,6 +52,7 @@ impl StatusLine {
         }
     }
 
+    /// Success.
     pub fn success(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -53,6 +60,7 @@ impl StatusLine {
         }
     }
 
+    /// Warning.
     pub fn warning(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -60,6 +68,7 @@ impl StatusLine {
         }
     }
 
+    /// Error.
     pub fn error(text: impl Into<String>) -> Self {
         Self {
             text: text.into(),
@@ -68,40 +77,51 @@ impl StatusLine {
     }
 }
 
+/// Status dialog.
+#[derive(Debug)]
 pub struct StatusDialog {
     lines: Vec<StatusLine>,
     open: bool,
 }
 
 impl StatusDialog {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self {
             lines: Vec::new(),
             open: false,
         }
     }
 
+    /// Set lines.
     pub fn set_lines(&mut self, lines: Vec<String>) {
         self.lines = lines.into_iter().map(StatusLine::normal).collect();
     }
 
+    /// Set status lines.
     pub fn set_status_lines(&mut self, lines: Vec<StatusLine>) {
         self.lines = lines;
     }
 
-    pub fn open(&mut self) {
+    /// Open.
+    pub const fn open(&mut self) {
         self.open = true;
     }
 
-    pub fn close(&mut self) {
+    /// Close.
+    pub const fn close(&mut self) {
         self.open = false;
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -171,4 +191,3 @@ impl Default for StatusDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

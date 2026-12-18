@@ -1,4 +1,4 @@
-//! OpenAI Responses API types and streaming support.
+//! `OpenAI` Responses API types and streaming support.
 //!
 //! This module provides full feature parity with the TypeScript SDK's
 //! `openai-responses-language-model.ts`, including:
@@ -33,18 +33,25 @@ use crate::tools::{prepare_responses_tools, InputTool, InputToolChoice, Response
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub enum ResponsesIncludeValue {
     #[serde(rename = "web_search_call.action.sources")]
+    /// Web search call action sources variant.
     WebSearchCallActionSources,
     #[serde(rename = "code_interpreter_call.outputs")]
+    /// Code interpreter call outputs variant.
     CodeInterpreterCallOutputs,
     #[serde(rename = "computer_call_output.output.image_url")]
+    /// Computer call output image url variant.
     ComputerCallOutputImageUrl,
     #[serde(rename = "file_search_call.results")]
+    /// File search call results variant.
     FileSearchCallResults,
     #[serde(rename = "message.input_image.image_url")]
+    /// Message input image url variant.
     MessageInputImageUrl,
     #[serde(rename = "message.output_text.logprobs")]
+    /// Message output text logprobs variant.
     MessageOutputTextLogprobs,
     #[serde(rename = "reasoning.encrypted_content")]
+    /// Reasoning encrypted content variant.
     ReasoningEncryptedContent,
 }
 
@@ -52,8 +59,11 @@ pub enum ResponsesIncludeValue {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ServiceTier {
+    /// Auto variant.
     Auto,
+    /// Flex variant.
     Flex,
+    /// Priority variant.
     Priority,
 }
 
@@ -61,8 +71,11 @@ pub enum ServiceTier {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum TextVerbosity {
+    /// Low variant.
     Low,
+    /// Medium variant.
     Medium,
+    /// High variant.
     High,
 }
 
@@ -70,8 +83,11 @@ pub enum TextVerbosity {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningEffort {
+    /// Low variant.
     Low,
+    /// Medium variant.
     Medium,
+    /// High variant.
     High,
 }
 
@@ -79,47 +95,65 @@ pub enum ReasoningEffort {
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "lowercase")]
 pub enum ReasoningSummary {
+    /// Auto variant.
     Auto,
+    /// Concise variant.
     Concise,
+    /// Detailed variant.
     Detailed,
 }
 
-/// Provider-specific options for the OpenAI Responses API.
+/// Provider-specific options for the `OpenAI` Responses API.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct ResponsesProviderOptions {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Include.
     pub include: Option<Vec<ResponsesIncludeValue>>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Instructions.
     pub instructions: Option<String>,
     /// Return log probabilities. `true` = max (20), or a number 1..=20.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub logprobs: Option<LogprobsSetting>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Max tool calls.
     pub max_tool_calls: Option<u32>,
     #[serde(skip_serializing_if = "Option::is_none")]
-    pub metadata: Option<serde_json::Value>,
+    /// Metadata.
+    pub metadata: Option<Value>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Parallel tool calls.
     pub parallel_tool_calls: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Previous response id.
     pub previous_response_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Prompt cache key.
     pub prompt_cache_key: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Easoning effort.
     pub reasoning_effort: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Easoning summary.
     pub reasoning_summary: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Safety identifier.
     pub safety_identifier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Service tier.
     pub service_tier: Option<ServiceTier>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Store.
     pub store: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Strict json schema.
     pub strict_json_schema: Option<bool>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Text verbosity.
     pub text_verbosity: Option<TextVerbosity>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// User.
     pub user: Option<String>,
 }
 
@@ -127,20 +161,25 @@ pub struct ResponsesProviderOptions {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(untagged)]
 pub enum LogprobsSetting {
+    /// Enabled variant.
     Enabled(bool),
+    /// Top n variant.
     TopN(u8),
 }
 
 impl LogprobsSetting {
-    pub fn top_logprobs(&self) -> Option<u8> {
+    #[must_use]
+    /// Top logprobs.
+    pub const fn top_logprobs(&self) -> Option<u8> {
         match self {
-            LogprobsSetting::Enabled(true) => Some(TOP_LOGPROBS_MAX),
-            LogprobsSetting::Enabled(false) => None,
-            LogprobsSetting::TopN(n) => Some(*n),
+            Self::Enabled(true) => Some(TOP_LOGPROBS_MAX),
+            Self::Enabled(false) => None,
+            Self::TopN(n) => Some(*n),
         }
     }
 }
 
+/// Top logprobs max constant.
 pub const TOP_LOGPROBS_MAX: u8 = 20;
 
 // ---------------------------------------------------------------------------
@@ -149,23 +188,37 @@ pub const TOP_LOGPROBS_MAX: u8 = 20;
 
 /// Determines model capabilities based on model ID.
 #[derive(Debug, Clone)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "mirrors configuration schema with independent flags"
+)]
 pub struct ResponsesModelConfig {
+    /// Is reasoning model.
     pub is_reasoning_model: bool,
+    /// System message mode.
     pub system_message_mode: SystemMessageMode,
+    /// Equired auto truncation.
     pub required_auto_truncation: bool,
+    /// Supports flex processing.
     pub supports_flex_processing: bool,
+    /// Supports priority processing.
     pub supports_priority_processing: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// System message mode.
 pub enum SystemMessageMode {
+    /// System variant.
     System,
+    /// Developer variant.
     Developer,
+    /// Remove variant.
     Remove,
 }
 
 /// Determine model capabilities from model ID string.
 /// Mirrors the TS `getResponsesModelConfig()`.
+#[must_use]
 pub fn get_responses_model_config(model_id: &str) -> ResponsesModelConfig {
     let supports_flex = model_id.starts_with("o3")
         || model_id.starts_with("o4-mini")
@@ -220,8 +273,9 @@ pub fn get_responses_model_config(model_id: &str) -> ResponsesModelConfig {
 // Finish Reason Mapping
 // ---------------------------------------------------------------------------
 
-/// Maps OpenAI Responses API incomplete_details.reason to a finish reason.
+/// Maps `OpenAI` Responses API `incomplete_details.reason` to a finish reason.
 /// Mirrors TS `mapOpenAIResponseFinishReason()`.
+#[must_use]
 pub fn map_openai_response_finish_reason(
     finish_reason: Option<&str>,
     has_function_call: bool,
@@ -246,26 +300,34 @@ pub fn map_openai_response_finish_reason(
     }
 }
 
-/// Maps OpenAI Compatible chat finish_reason strings.
+/// Maps `OpenAI` Compatible chat `finish_reason` strings.
 /// Mirrors TS `mapOpenAICompatibleFinishReason()`.
+#[must_use]
 pub fn map_openai_compatible_finish_reason(finish_reason: Option<&str>) -> FinishReason {
     match finish_reason {
         Some("stop") => FinishReason::Stop,
         Some("length") => FinishReason::Length,
         Some("content_filter") => FinishReason::ContentFilter,
-        Some("function_call") | Some("tool_calls") => FinishReason::ToolCalls,
+        Some("function_call" | "tool_calls") => FinishReason::ToolCalls,
         _ => FinishReason::Unknown,
     }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
+/// Finish reason.
 pub enum FinishReason {
+    /// Stop variant.
     Stop,
+    /// Length variant.
     Length,
+    /// Content filter variant.
     ContentFilter,
+    /// Tool calls variant.
     ToolCalls,
+    /// Error variant.
     Error,
+    /// Unknown variant.
     Unknown,
 }
 
@@ -277,11 +339,17 @@ pub enum FinishReason {
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ResponsesInputItem {
+    /// Function call variant.
     FunctionCall(ResponsesFunctionCall),
+    /// Function call output variant.
     FunctionCallOutput(ResponsesFunctionCallOutput),
+    /// Local shell call variant.
     LocalShellCall(ResponsesLocalShellCall),
+    /// Local shell call output variant.
     LocalShellCallOutput(ResponsesLocalShellCallOutput),
+    /// Reasoning variant.
     Reasoning(ResponsesReasoning),
+    /// Item reference variant.
     ItemReference(ResponsesItemReference),
     /// System or developer message (role-based, not type-tagged).
     #[serde(untagged)]
@@ -290,88 +358,129 @@ pub enum ResponsesInputItem {
 
 /// We need a custom serialization approach since the input items mix
 /// tagged and untagged variants. Use `serde_json::Value` as the wire type.
-pub type ResponsesInput = Vec<serde_json::Value>;
+pub type ResponsesInput = Vec<Value>;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Responses role message.
 pub struct ResponsesRoleMessage {
+    /// Ole.
     pub role: String, // "system" | "developer" | "user" | "assistant"
-    pub content: serde_json::Value,
+    /// Content.
+    pub content: Value,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Id.
     pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Responses function call.
 pub struct ResponsesFunctionCall {
     #[serde(rename = "type")]
+    /// Item type.
     pub item_type: String, // "function_call"
+    /// Call id.
     pub call_id: String,
+    /// Name.
     pub name: String,
+    /// Arguments.
     pub arguments: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Id.
     pub id: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Responses function call output.
 pub struct ResponsesFunctionCallOutput {
     #[serde(rename = "type")]
+    /// Item type.
     pub item_type: String, // "function_call_output"
+    /// Call id.
     pub call_id: String,
+    /// Output.
     pub output: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Responses local shell call.
 pub struct ResponsesLocalShellCall {
     #[serde(rename = "type")]
+    /// Item type.
     pub item_type: String, // "local_shell_call"
+    /// Id.
     pub id: Option<String>,
+    /// Call id.
     pub call_id: String,
+    /// Action.
     pub action: LocalShellAction,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Local shell action.
 pub struct LocalShellAction {
     #[serde(rename = "type")]
+    /// Action type.
     pub action_type: String, // "exec"
+    /// Command.
     pub command: Vec<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Timeout ms.
     pub timeout_ms: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// User.
     pub user: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Working directory.
     pub working_directory: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Env.
     pub env: Option<HashMap<String, String>>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Responses local shell call output.
 pub struct ResponsesLocalShellCallOutput {
     #[serde(rename = "type")]
+    /// Item type.
     pub item_type: String, // "local_shell_call_output"
+    /// Call id.
     pub call_id: String,
+    /// Output.
     pub output: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Responses reasoning.
 pub struct ResponsesReasoning {
     #[serde(rename = "type")]
+    /// Item type.
     pub item_type: String, // "reasoning"
+    /// Id.
     pub id: String,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Encrypted content.
     pub encrypted_content: Option<String>,
+    /// Summary.
     pub summary: Vec<ReasoningSummaryText>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Reasoning summary text.
 pub struct ReasoningSummaryText {
     #[serde(rename = "type")]
+    /// Text type.
     pub text_type: String, // "summary_text"
+    /// Text.
     pub text: String,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Responses item reference.
 pub struct ResponsesItemReference {
     #[serde(rename = "type")]
+    /// Item type.
     pub item_type: String, // "item_reference"
+    /// Id.
     pub id: String,
 }
 
@@ -382,23 +491,31 @@ pub struct ResponsesItemReference {
 /// Usage information from the Responses API.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ResponsesUsage {
+    /// Input tokens.
     pub input_tokens: u64,
     #[serde(default)]
+    /// Input tokens details.
     pub input_tokens_details: Option<InputTokensDetails>,
+    /// Output tokens.
     pub output_tokens: u64,
     #[serde(default)]
+    /// Output tokens details.
     pub output_tokens_details: Option<OutputTokensDetails>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Input tokens details.
 pub struct InputTokensDetails {
     #[serde(default)]
+    /// Cached tokens.
     pub cached_tokens: Option<u64>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+/// Output tokens details.
 pub struct OutputTokensDetails {
     #[serde(default)]
+    /// Easoning tokens.
     pub reasoning_tokens: Option<u64>,
 }
 
@@ -414,95 +531,136 @@ pub enum ResponsesStreamChunk {
     /// `response.output_text.delta`
     #[serde(rename = "response.output_text.delta")]
     TextDelta {
+        /// Item id.
         item_id: String,
+        /// Delta.
         delta: String,
         #[serde(default)]
+        /// Logprobs.
         logprobs: Option<Vec<LogprobEntry>>,
     },
 
     /// `response.created`
     #[serde(rename = "response.created")]
-    ResponseCreated { response: ResponseCreatedData },
+    ResponseCreated {
+        /// response.
+        response: ResponseCreatedData,
+    },
 
     /// `response.completed` or `response.incomplete`
     #[serde(rename = "response.completed")]
-    ResponseCompleted { response: ResponseFinishedData },
+    ResponseCompleted {
+        /// response.
+        response: ResponseFinishedData,
+    },
     #[serde(rename = "response.incomplete")]
-    ResponseIncomplete { response: ResponseFinishedData },
+    /// Response incomplete variant.
+    ResponseIncomplete {
+        /// response.
+        response: ResponseFinishedData,
+    },
 
     /// `response.output_item.added`
     #[serde(rename = "response.output_item.added")]
     OutputItemAdded {
+        /// Output index.
         output_index: usize,
+        /// Item.
         item: OutputItemAddedItem,
     },
 
     /// `response.output_item.done`
     #[serde(rename = "response.output_item.done")]
     OutputItemDone {
+        /// Output index.
         output_index: usize,
+        /// Item.
         item: OutputItemDoneItem,
     },
 
     /// `response.function_call_arguments.delta`
     #[serde(rename = "response.function_call_arguments.delta")]
     FunctionCallArgumentsDelta {
+        /// Item id.
         item_id: String,
+        /// Output index.
         output_index: usize,
+        /// Delta.
         delta: String,
     },
 
     /// `response.image_generation_call.partial_image`
     #[serde(rename = "response.image_generation_call.partial_image")]
     ImageGenerationPartialImage {
+        /// Item id.
         item_id: String,
+        /// Output index.
         output_index: usize,
+        /// Partial image b64.
         partial_image_b64: String,
     },
 
     /// `response.code_interpreter_call_code.delta`
     #[serde(rename = "response.code_interpreter_call_code.delta")]
     CodeInterpreterCodeDelta {
+        /// Item id.
         item_id: String,
+        /// Output index.
         output_index: usize,
+        /// Delta.
         delta: String,
     },
 
     /// `response.code_interpreter_call_code.done`
     #[serde(rename = "response.code_interpreter_call_code.done")]
     CodeInterpreterCodeDone {
+        /// Item id.
         item_id: String,
+        /// Output index.
         output_index: usize,
+        /// Code.
         code: String,
     },
 
     /// `response.output_text.annotation.added`
     #[serde(rename = "response.output_text.annotation.added")]
-    AnnotationAdded { annotation: AnnotationItem },
+    AnnotationAdded {
+        /// annotation.
+        annotation: AnnotationItem,
+    },
 
     /// `response.reasoning_summary_part.added`
     #[serde(rename = "response.reasoning_summary_part.added")]
     ReasoningSummaryPartAdded {
+        /// Item id.
         item_id: String,
+        /// Summary index.
         summary_index: usize,
     },
 
     /// `response.reasoning_summary_text.delta`
     #[serde(rename = "response.reasoning_summary_text.delta")]
     ReasoningSummaryTextDelta {
+        /// Item id.
         item_id: String,
+        /// Summary index.
         summary_index: usize,
+        /// Delta.
         delta: String,
     },
 
     /// `error`
     #[serde(rename = "error")]
     Error {
+        /// Code.
         code: String,
+        /// Message.
         message: String,
         #[serde(default)]
+        /// Param.
         param: Option<String>,
         #[serde(default)]
+        /// Sequence number.
         sequence_number: Option<u64>,
     },
 
@@ -516,38 +674,56 @@ pub enum ResponsesStreamChunk {
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Logprob entry.
 pub struct LogprobEntry {
+    /// Token.
     pub token: String,
+    /// Logprob.
     pub logprob: f64,
+    /// Top logprobs.
     pub top_logprobs: Vec<TopLogprob>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Top logprob.
 pub struct TopLogprob {
+    /// Token.
     pub token: String,
+    /// Logprob.
     pub logprob: f64,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Response created data.
 pub struct ResponseCreatedData {
+    /// Id.
     pub id: String,
+    /// Created at.
     pub created_at: u64,
+    /// Model.
     pub model: String,
     #[serde(default)]
+    /// Service tier.
     pub service_tier: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Response finished data.
 pub struct ResponseFinishedData {
     #[serde(default)]
+    /// Incomplete details.
     pub incomplete_details: Option<IncompleteDetails>,
+    /// Usage.
     pub usage: ResponsesUsage,
     #[serde(default)]
+    /// Service tier.
     pub service_tier: Option<String>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// Incomplete details.
 pub struct IncompleteDetails {
+    /// Eason.
     pub reason: String,
 }
 
@@ -556,42 +732,78 @@ pub struct IncompleteDetails {
 #[serde(tag = "type")]
 pub enum OutputItemAddedItem {
     #[serde(rename = "message")]
-    Message { id: String },
+    /// Message variant.
+    Message {
+        /// id.
+        id: String,
+    },
     #[serde(rename = "reasoning")]
+    /// Reasoning variant.
     Reasoning {
+        /// Id.
         id: String,
         #[serde(default)]
+        /// Encrypted content.
         encrypted_content: Option<String>,
     },
     #[serde(rename = "function_call")]
+    /// Function call variant.
     FunctionCall {
+        /// Id.
         id: String,
+        /// Call id.
         call_id: String,
+        /// Name.
         name: String,
+        /// Arguments.
         arguments: String,
     },
     #[serde(rename = "web_search_call")]
+    /// Web search call variant.
     WebSearchCall {
+        /// Id.
         id: String,
+        /// Status.
         status: String,
         #[serde(default)]
-        action: Option<serde_json::Value>,
+        /// Action.
+        action: Option<Value>,
     },
     #[serde(rename = "computer_call")]
-    ComputerCall { id: String, status: String },
-    #[serde(rename = "file_search_call")]
-    FileSearchCall { id: String },
-    #[serde(rename = "image_generation_call")]
-    ImageGenerationCall { id: String },
-    #[serde(rename = "code_interpreter_call")]
-    CodeInterpreterCall {
+    /// Computer call variant.
+    ComputerCall {
+        /// id.
         id: String,
+        /// status.
+        status: String,
+    },
+    #[serde(rename = "file_search_call")]
+    /// File search call variant.
+    FileSearchCall {
+        /// id.
+        id: String,
+    },
+    #[serde(rename = "image_generation_call")]
+    /// Image generation call variant.
+    ImageGenerationCall {
+        /// id.
+        id: String,
+    },
+    #[serde(rename = "code_interpreter_call")]
+    /// Code interpreter call variant.
+    CodeInterpreterCall {
+        /// Id.
+        id: String,
+        /// Container id.
         container_id: String,
         #[serde(default)]
+        /// Code.
         code: Option<String>,
         #[serde(default)]
+        /// Outputs.
         outputs: Option<Vec<CodeInterpreterOutput>>,
         #[serde(default)]
+        /// Status.
         status: Option<String>,
     },
 }
@@ -601,78 +813,132 @@ pub enum OutputItemAddedItem {
 #[serde(tag = "type")]
 pub enum OutputItemDoneItem {
     #[serde(rename = "message")]
-    Message { id: String },
+    /// Message variant.
+    Message {
+        /// id.
+        id: String,
+    },
     #[serde(rename = "reasoning")]
+    /// Reasoning variant.
     Reasoning {
+        /// Id.
         id: String,
         #[serde(default)]
+        /// Encrypted content.
         encrypted_content: Option<String>,
     },
     #[serde(rename = "function_call")]
+    /// Function call variant.
     FunctionCall {
+        /// Id.
         id: String,
+        /// Call id.
         call_id: String,
+        /// Name.
         name: String,
+        /// Arguments.
         arguments: String,
         #[serde(default)]
+        /// Status.
         status: Option<String>,
     },
     #[serde(rename = "web_search_call")]
+    /// Web search call variant.
     WebSearchCall {
+        /// Id.
         id: String,
+        /// Status.
         status: String,
         #[serde(default)]
-        action: Option<serde_json::Value>,
+        /// Action.
+        action: Option<Value>,
     },
     #[serde(rename = "file_search_call")]
+    /// File search call variant.
     FileSearchCall {
+        /// Id.
         id: String,
         #[serde(default)]
+        /// Queries.
         queries: Option<Vec<String>>,
         #[serde(default)]
+        /// Esults.
         results: Option<Vec<FileSearchResult>>,
     },
     #[serde(rename = "code_interpreter_call")]
+    /// Code interpreter call variant.
     CodeInterpreterCall {
+        /// Id.
         id: String,
         #[serde(default)]
+        /// Code.
         code: Option<String>,
+        /// Container id.
         container_id: String,
         #[serde(default)]
+        /// Outputs.
         outputs: Option<Vec<CodeInterpreterOutput>>,
     },
     #[serde(rename = "image_generation_call")]
-    ImageGenerationCall { id: String, result: String },
-    #[serde(rename = "local_shell_call")]
-    LocalShellCall {
+    /// Image generation call variant.
+    ImageGenerationCall {
+        /// id.
         id: String,
+        /// result.
+        result: String,
+    },
+    #[serde(rename = "local_shell_call")]
+    /// Local shell call variant.
+    LocalShellCall {
+        /// Id.
+        id: String,
+        /// Call id.
         call_id: String,
+        /// Action.
         action: LocalShellAction,
     },
     #[serde(rename = "computer_call")]
+    /// Computer call variant.
     ComputerCall {
+        /// Id.
         id: String,
         #[serde(default)]
+        /// Status.
         status: Option<String>,
     },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 #[serde(tag = "type")]
+/// Code interpreter output.
 pub enum CodeInterpreterOutput {
     #[serde(rename = "logs")]
-    Logs { logs: String },
+    /// Logs variant.
+    Logs {
+        /// logs.
+        logs: String,
+    },
     #[serde(rename = "image")]
-    Image { url: String },
+    /// Image variant.
+    Image {
+        /// url.
+        url: String,
+    },
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+/// File search result.
 pub struct FileSearchResult {
     #[serde(default)]
-    pub attributes: HashMap<String, serde_json::Value>,
+    /// Attributes.
+    pub attributes: HashMap<String, Value>,
+    /// File id.
     pub file_id: String,
+    /// Filename.
     pub filename: String,
+    /// Score.
     pub score: f64,
+    /// Text.
     pub text: String,
 }
 
@@ -681,19 +947,32 @@ pub struct FileSearchResult {
 #[serde(tag = "type")]
 pub enum AnnotationItem {
     #[serde(rename = "url_citation")]
-    UrlCitation { url: String, title: String },
+    /// Url citation variant.
+    UrlCitation {
+        /// url.
+        url: String,
+        /// title.
+        title: String,
+    },
     #[serde(rename = "file_citation")]
+    /// File citation variant.
     FileCitation {
+        /// File id.
         file_id: String,
         #[serde(default)]
+        /// Filename.
         filename: Option<String>,
         #[serde(default)]
+        /// Index.
         index: Option<u64>,
         #[serde(default)]
+        /// Start index.
         start_index: Option<u64>,
         #[serde(default)]
+        /// End index.
         end_index: Option<u64>,
         #[serde(default)]
+        /// Quote.
         quote: Option<String>,
     },
 }
@@ -705,24 +984,31 @@ pub enum AnnotationItem {
 /// Tracks state for an ongoing tool call during streaming.
 #[derive(Debug, Clone)]
 pub struct OngoingToolCall {
+    /// Tool name.
     pub tool_name: String,
+    /// Tool call id.
     pub tool_call_id: String,
+    /// Code interpreter.
     pub code_interpreter: Option<CodeInterpreterState>,
 }
 
 #[derive(Debug, Clone)]
+/// Code interpreter state.
 pub struct CodeInterpreterState {
+    /// Container id.
     pub container_id: String,
 }
 
-/// Tracks active reasoning by output_index.
+/// Tracks active reasoning by `output_index`.
 /// GitHub Copilot rotates encrypted item IDs on every event,
-/// so we track by output_index instead of item_id.
+/// so we track by `output_index` instead of `item_id`.
 #[derive(Debug, Clone)]
 pub struct ActiveReasoning {
-    /// The item.id from output_item.added
+    /// The item.id from `output_item.added`
     pub canonical_id: String,
+    /// Encrypted content.
     pub encrypted_content: Option<String>,
+    /// Summary parts.
     pub summary_parts: Vec<usize>,
 }
 
@@ -734,10 +1020,7 @@ pub struct ActiveReasoning {
 /// Mirrors the TS `MetadataExtractor` type.
 pub trait MetadataExtractor: Send + Sync {
     /// Extract metadata from a complete (non-streaming) response body.
-    fn extract_metadata(
-        &self,
-        parsed_body: &serde_json::Value,
-    ) -> Option<HashMap<String, serde_json::Value>>;
+    fn extract_metadata(&self, parsed_body: &Value) -> Option<HashMap<String, Value>>;
 
     /// Create a stream extractor for processing chunks.
     fn create_stream_extractor(&self) -> Box<dyn StreamMetadataExtractor>;
@@ -745,8 +1028,10 @@ pub trait MetadataExtractor: Send + Sync {
 
 /// Processes individual chunks and builds final metadata from accumulated stream data.
 pub trait StreamMetadataExtractor: Send + Sync {
-    fn process_chunk(&mut self, parsed_chunk: &serde_json::Value);
-    fn build_metadata(&self) -> Option<HashMap<String, serde_json::Value>>;
+    /// Process chunk.
+    fn process_chunk(&mut self, parsed_chunk: &Value);
+    /// Build metadata.
+    fn build_metadata(&self) -> Option<HashMap<String, Value>>;
 }
 
 // ---------------------------------------------------------------------------
@@ -757,14 +1042,19 @@ pub trait StreamMetadataExtractor: Send + Sync {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct ResponseMetadata {
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Esponse id.
     pub response_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Model id.
     pub model_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Timestamp.
     pub timestamp: Option<u64>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Service tier.
     pub service_tier: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
+    /// Logprobs.
     pub logprobs: Option<Vec<Vec<LogprobEntry>>>,
 }
 
@@ -772,10 +1062,13 @@ pub struct ResponseMetadata {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct CompletionTokenDetails {
     #[serde(default)]
+    /// Easoning tokens.
     pub reasoning_tokens: Option<u64>,
     #[serde(default)]
+    /// Accepted prediction tokens.
     pub accepted_prediction_tokens: Option<u64>,
     #[serde(default)]
+    /// Ejected prediction tokens.
     pub rejected_prediction_tokens: Option<u64>,
 }
 
@@ -783,19 +1076,21 @@ pub struct CompletionTokenDetails {
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
 pub struct PromptTokenDetails {
     #[serde(default)]
+    /// Cached tokens.
     pub cached_tokens: Option<u64>,
 }
 
 /// Get response metadata from a chat completion response.
 /// Mirrors TS `getResponseMetadata()`.
+#[must_use]
 pub fn get_response_metadata(
     id: Option<&str>,
     model: Option<&str>,
     created: Option<u64>,
 ) -> ResponseMetadata {
     ResponseMetadata {
-        response_id: id.map(|s| s.to_string()),
-        model_id: model.map(|s| s.to_string()),
+        response_id: id.map(ToString::to_string),
+        model_id: model.map(ToString::to_string),
         timestamp: created,
         service_tier: None,
         logprobs: None,
@@ -812,18 +1107,27 @@ pub fn get_response_metadata(
 #[serde(tag = "type")]
 pub enum CallWarning {
     #[serde(rename = "unsupported-setting")]
+    /// Unsupported setting variant.
     UnsupportedSetting {
+        /// Setting.
         setting: String,
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Details.
         details: Option<String>,
     },
     #[serde(rename = "unsupported-tool")]
+    /// Unsupported tool variant.
     UnsupportedTool {
         #[serde(skip_serializing_if = "Option::is_none")]
+        /// Tool name.
         tool_name: Option<String>,
     },
     #[serde(rename = "other")]
-    Other { message: String },
+    /// Other variant.
+    Other {
+        /// message.
+        message: String,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -832,6 +1136,11 @@ pub enum CallWarning {
 
 /// Generate warnings for unsupported settings.
 /// Mirrors the TS `getArgs()` warning logic.
+#[must_use]
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors external API/CLI signature"
+)]
 pub fn validate_responses_settings(
     model_config: &ResponsesModelConfig,
     options: &ResponsesProviderOptions,
@@ -939,21 +1248,36 @@ pub fn validate_responses_settings(
 // OpenAI Responses Runtime
 // ---------------------------------------------------------------------------
 
+/// Url builder type alias.
 pub type UrlBuilder = Arc<dyn Fn(&str, &str) -> String + Send + Sync>;
+/// Headers builder type alias.
 pub type HeadersBuilder = Arc<dyn Fn() -> HashMap<String, String> + Send + Sync>;
+/// Id generator type alias.
 pub type IdGenerator = Arc<dyn Fn() -> String + Send + Sync>;
 
 #[derive(Clone)]
+/// Open ai responses config.
 pub struct OpenAIResponsesConfig {
+    /// Provider.
     pub provider: String,
+    /// Url.
     pub url: UrlBuilder,
+    /// Headers.
     pub headers: HeadersBuilder,
+    /// Client.
     pub client: Option<Client>,
+    /// File id prefixes.
     pub file_id_prefixes: Option<Vec<String>>,
+    /// Generate id.
     pub generate_id: Option<IdGenerator>,
+    /// Metadata extractor.
     pub metadata_extractor: Option<Arc<dyn MetadataExtractor>>,
 }
 
+#[expect(
+    clippy::missing_fields_in_debug,
+    reason = "Debug representation deliberately omits internal fields"
+)]
 impl std::fmt::Debug for OpenAIResponsesConfig {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         f.debug_struct("OpenAIResponsesConfig")
@@ -967,7 +1291,7 @@ impl Default for OpenAIResponsesConfig {
     fn default() -> Self {
         Self {
             provider: "openai".to_string(),
-            url: Arc::new(|path, _model| format!("https://api.openai.com/v1{}", path)),
+            url: Arc::new(|path, _model| format!("https://api.openai.com/v1{path}")),
             headers: Arc::new(HashMap::new),
             client: None,
             file_id_prefixes: None,
@@ -978,8 +1302,11 @@ impl Default for OpenAIResponsesConfig {
 }
 
 #[derive(Clone)]
+/// Open ai responses language model.
 pub struct OpenAIResponsesLanguageModel {
+    /// Model id.
     pub model_id: String,
+    /// Config.
     pub config: OpenAIResponsesConfig,
 }
 
@@ -993,44 +1320,71 @@ impl std::fmt::Debug for OpenAIResponsesLanguageModel {
 }
 
 #[derive(Debug, Clone, Default)]
+/// Generate options.
 pub struct GenerateOptions {
+    /// Prompt.
     pub prompt: Vec<Message>,
+    /// Tools.
     pub tools: Option<Vec<InputTool>>,
+    /// Tool choice.
     pub tool_choice: Option<InputToolChoice>,
+    /// Max output tokens.
     pub max_output_tokens: Option<u64>,
+    /// Temperature.
     pub temperature: Option<f32>,
+    /// Top p.
     pub top_p: Option<f32>,
+    /// Top k.
     pub top_k: Option<f32>,
+    /// Seed.
     pub seed: Option<u64>,
+    /// Presence penalty.
     pub presence_penalty: Option<f32>,
+    /// Frequency penalty.
     pub frequency_penalty: Option<f32>,
+    /// Stop sequences.
     pub stop_sequences: Option<Vec<String>>,
+    /// Provider options.
     pub provider_options: Option<ResponsesProviderOptions>,
+    /// Esponse format.
     pub response_format: Option<Value>,
 }
 
 #[derive(Debug, Clone, Default)]
+/// Stream options.
 pub struct StreamOptions {
+    /// Generate.
     pub generate: GenerateOptions,
 }
 
 #[derive(Debug, Clone)]
+/// Prepared args.
 pub struct PreparedArgs {
+    /// Web search tool name.
     pub web_search_tool_name: Option<String>,
+    /// Body.
     pub body: Value,
+    /// Warnings.
     pub warnings: Vec<CallWarning>,
 }
 
 #[derive(Debug, Clone)]
+/// Responses generate result.
 pub struct ResponsesGenerateResult {
+    /// Message.
     pub message: Message,
+    /// Finish reason.
     pub finish_reason: FinishReason,
+    /// Usage.
     pub usage: ResponsesUsage,
+    /// Metadata.
     pub metadata: ResponseMetadata,
+    /// Warnings.
     pub warnings: Vec<CallWarning>,
 }
 
 impl OpenAIResponsesLanguageModel {
+    /// New.
     pub fn new(model_id: impl Into<String>, config: OpenAIResponsesConfig) -> Self {
         Self {
             model_id: model_id.into(),
@@ -1047,6 +1401,15 @@ impl OpenAIResponsesLanguageModel {
         headers
     }
 
+    /// Get args.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     pub async fn get_args(&self, options: &GenerateOptions) -> Result<PreparedArgs, ProviderError> {
         let model_config = get_responses_model_config(&self.model_id);
         let provider_options = options.provider_options.clone().unwrap_or_default();
@@ -1069,15 +1432,11 @@ impl OpenAIResponsesLanguageModel {
             strict_json_schema,
         );
 
-        let has_local_shell_tool = prepared_tools
-            .tools
-            .as_ref()
-            .map(|tools| {
-                tools
-                    .iter()
-                    .any(|tool| matches!(tool, ResponsesTool::LocalShell {}))
-            })
-            .unwrap_or(false);
+        let has_local_shell_tool = prepared_tools.tools.as_ref().is_some_and(|tools| {
+            tools
+                .iter()
+                .any(|tool| matches!(tool, ResponsesTool::LocalShell {}))
+        });
 
         let store = provider_options.store.unwrap_or(true);
         let (input, convert_warnings) = convert_to_openai_responses_input(
@@ -1141,7 +1500,7 @@ impl OpenAIResponsesLanguageModel {
             obj.insert(
                 "tools".to_string(),
                 serde_json::to_value(tools).map_err(|e| {
-                    ProviderError::InvalidRequest(format!("failed to serialize tools: {}", e))
+                    ProviderError::InvalidRequest(format!("failed to serialize tools: {e}"))
                 })?,
             );
         }
@@ -1149,7 +1508,7 @@ impl OpenAIResponsesLanguageModel {
             obj.insert(
                 "tool_choice".to_string(),
                 serde_json::to_value(tool_choice).map_err(|e| {
-                    ProviderError::InvalidRequest(format!("failed to serialize tool choice: {}", e))
+                    ProviderError::InvalidRequest(format!("failed to serialize tool choice: {e}"))
                 })?,
             );
         }
@@ -1175,7 +1534,7 @@ impl OpenAIResponsesLanguageModel {
             obj.insert(
                 "include".to_string(),
                 serde_json::to_value(include).map_err(|e| {
-                    ProviderError::InvalidRequest(format!("failed to serialize include: {}", e))
+                    ProviderError::InvalidRequest(format!("failed to serialize include: {e}"))
                 })?,
             );
         }
@@ -1194,8 +1553,7 @@ impl OpenAIResponsesLanguageModel {
                 "verbosity".to_string(),
                 serde_json::to_value(verbosity).map_err(|e| {
                     ProviderError::InvalidRequest(format!(
-                        "failed to serialize text verbosity: {}",
-                        e
+                        "failed to serialize text verbosity: {e}"
                     ))
                 })?,
             );
@@ -1243,10 +1601,7 @@ impl OpenAIResponsesLanguageModel {
             obj.insert(
                 "service_tier".to_string(),
                 serde_json::to_value(service_tier).map_err(|e| {
-                    ProviderError::InvalidRequest(format!(
-                        "failed to serialize service tier: {}",
-                        e
-                    ))
+                    ProviderError::InvalidRequest(format!("failed to serialize service tier: {e}"))
                 })?,
             );
         }
@@ -1271,6 +1626,15 @@ impl OpenAIResponsesLanguageModel {
         })
     }
 
+    /// Do generate.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     pub async fn do_generate(
         &self,
         options: GenerateOptions,
@@ -1279,7 +1643,7 @@ impl OpenAIResponsesLanguageModel {
         let url = (self.config.url)("/responses", &self.model_id);
         let headers = self.build_headers("application/json");
         let request_body = serde_json::to_string(&prepared.body)
-            .map_err(|e| ProviderError::InvalidRequest(format!("failed to encode body: {}", e)))?;
+            .map_err(|e| ProviderError::InvalidRequest(format!("failed to encode body: {e}")))?;
 
         let (status_code, raw) = if let Some(proxy) = get_custom_fetch_proxy(&self.config.provider)
         {
@@ -1304,19 +1668,16 @@ impl OpenAIResponsesLanguageModel {
                 .await
                 .map_err(|e| ProviderError::NetworkError(e.to_string()))?;
             let status = response.status().as_u16();
-            let body = response
-                .text()
-                .await
-                .map_err(|e| {
-                    let mut msg = e.to_string();
-                    let mut source = std::error::Error::source(&e);
-                    while let Some(cause) = source {
-                        msg.push_str(": ");
-                        msg.push_str(&cause.to_string());
-                        source = cause.source();
-                    }
-                    ProviderError::ApiError(msg)
-                })?;
+            let body = response.text().await.map_err(|e| {
+                let mut msg = e.to_string();
+                let mut source = std::error::Error::source(&e);
+                while let Some(cause) = source {
+                    msg.push_str(": ");
+                    msg.push_str(&cause.to_string());
+                    source = cause.source();
+                }
+                ProviderError::ApiError(msg)
+            })?;
             (status, body)
         };
         if status_code >= 400 {
@@ -1327,7 +1688,7 @@ impl OpenAIResponsesLanguageModel {
         }
 
         let body: Value = serde_json::from_str(&raw)
-            .map_err(|e| ProviderError::ApiError(format!("invalid responses payload: {}", e)))?;
+            .map_err(|e| ProviderError::ApiError(format!("invalid responses payload: {e}")))?;
 
         let output = body
             .get("output")
@@ -1390,6 +1751,15 @@ impl OpenAIResponsesLanguageModel {
         })
     }
 
+    /// Do stream.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the operation fails.
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive single-purpose routine kept together for readability"
+    )]
     pub async fn do_stream(&self, options: StreamOptions) -> Result<StreamResult, ProviderError> {
         let mut prepared = self.get_args(&options.generate).await?;
         let body_obj = prepared.body.as_object_mut().ok_or_else(|| {
@@ -1400,7 +1770,7 @@ impl OpenAIResponsesLanguageModel {
         let url = (self.config.url)("/responses", &self.model_id);
         let headers = self.build_headers("text/event-stream");
         let request_body = serde_json::to_string(&prepared.body)
-            .map_err(|e| ProviderError::InvalidRequest(format!("failed to encode body: {}", e)))?;
+            .map_err(|e| ProviderError::InvalidRequest(format!("failed to encode body: {e}")))?;
         let text_stream: Pin<Box<dyn Stream<Item = Result<String, ProviderError>> + Send>> =
             if let Some(proxy) = get_custom_fetch_proxy(&self.config.provider) {
                 let response = proxy
@@ -1457,8 +1827,8 @@ impl OpenAIResponsesLanguageModel {
 
         let (tx, rx) = mpsc::channel::<Result<StreamEvent, ProviderError>>(256);
         tokio::spawn(async move {
-            let _ = tx.send(Ok(StreamEvent::Start)).await;
-            let _ = tx.send(Ok(StreamEvent::StartStep)).await;
+            let _unused = tx.send(Ok(StreamEvent::Start)).await;
+            let _unused = tx.send(Ok(StreamEvent::StartStep)).await;
 
             let tx = tx;
             let mut text_stream = text_stream;
@@ -1482,7 +1852,7 @@ impl OpenAIResponsesLanguageModel {
                 let chunk = match chunk_result {
                     Ok(text) => text,
                     Err(err) => {
-                        let _ = tx.send(Err(err)).await;
+                        let _unused = tx.send(Err(err)).await;
                         return;
                     }
                 };
@@ -1529,10 +1899,8 @@ impl OpenAIResponsesLanguageModel {
                 }
             }
 
-            if text_open {
-                if tx.send(Ok(StreamEvent::TextEnd)).await.is_err() {
-                    return;
-                }
+            if text_open && tx.send(Ok(StreamEvent::TextEnd)).await.is_err() {
+                return;
             }
             for ongoing in ongoing_tool_calls.into_values() {
                 if tx
@@ -1592,14 +1960,18 @@ impl OpenAIResponsesLanguageModel {
             if tx.send(Ok(StreamEvent::Finish)).await.is_err() {
                 return;
             }
-            let _ = tx.send(Ok(StreamEvent::Done)).await;
+            let _unused = tx.send(Ok(StreamEvent::Done)).await;
         });
 
         Ok(Box::pin(ReceiverStream::new(rx)))
     }
 }
 
-#[allow(clippy::too_many_arguments)]
+#[allow(clippy::too_many_arguments, reason = "mirrors external API signature")]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 fn process_stream_chunk(
     chunk: ResponsesStreamChunk,
     finish_reason: &mut FinishReason,
@@ -1654,7 +2026,7 @@ fn process_stream_chunk(
                     },
                 );
                 events.push(StreamEvent::ToolInputStart {
-                    id: id,
+                    id,
                     tool_name: "web_search_call".to_string(),
                 });
             }
@@ -1751,8 +2123,8 @@ fn process_stream_chunk(
                     id: call_id.clone(),
                 });
                 events.push(StreamEvent::ToolCallEnd {
-                    id: call_id.clone(),
-                    name: name.clone(),
+                    id: call_id,
+                    name,
                     input: parse_json_or_string(arguments),
                 });
                 *has_function_call = true;
@@ -1864,7 +2236,7 @@ fn process_stream_chunk(
                     id: call_id.clone(),
                 });
                 events.push(StreamEvent::ToolCallEnd {
-                    id: call_id.clone(),
+                    id: call_id,
                     name: "local_shell".to_string(),
                     input: json!({ "action": action }),
                 });
@@ -1908,15 +2280,8 @@ fn process_stream_chunk(
             output_index,
             delta,
             ..
-        } => {
-            if let Some(call) = ongoing_tool_calls.get(&output_index) {
-                events.push(StreamEvent::ToolInputDelta {
-                    id: call.tool_call_id.clone(),
-                    delta,
-                });
-            }
         }
-        ResponsesStreamChunk::CodeInterpreterCodeDelta {
+        | ResponsesStreamChunk::CodeInterpreterCodeDelta {
             output_index,
             delta,
             ..
@@ -2041,17 +2406,20 @@ fn process_stream_chunk(
                 *has_function_call,
             );
         }
-        ResponsesStreamChunk::AnnotationAdded { .. } => {}
+        ResponsesStreamChunk::AnnotationAdded { .. } | ResponsesStreamChunk::Unknown => {}
         ResponsesStreamChunk::Error { message, .. } => {
             events.push(StreamEvent::Error(message));
             *finish_reason = FinishReason::Error;
         }
-        ResponsesStreamChunk::Unknown => {}
     }
 
     events
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 fn parse_output_items(output: &[Value]) -> (Vec<ContentPart>, bool, Vec<Vec<LogprobEntry>>) {
     let mut parts = Vec::new();
     let mut has_function_call = false;
@@ -2075,14 +2443,13 @@ fn parse_output_items(output: &[Value]) -> (Vec<ContentPart>, bool, Vec<Vec<Logp
                 let summary = item
                     .get("summary")
                     .and_then(Value::as_array)
-                    .map(|parts| {
+                    .map_or_default(|parts| {
                         parts
                             .iter()
                             .filter_map(|p| p.get("text").and_then(Value::as_str))
                             .collect::<Vec<_>>()
                             .join("\n")
-                    })
-                    .unwrap_or_default();
+                    });
 
                 let mut provider_options = HashMap::new();
                 if !id.is_empty() {
@@ -2276,6 +2643,10 @@ fn parse_output_items(output: &[Value]) -> (Vec<ContentPart>, bool, Vec<Vec<Logp
     (parts, has_function_call, logprobs)
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "signature keeps caller ergonomics and mirrors owned API"
+)]
 fn provider_executed_tool_parts(
     id: String,
     tool_name: &str,
@@ -2351,9 +2722,13 @@ fn insert_opt_value(obj: &mut serde_json::Map<String, Value>, key: &str, value: 
 }
 
 fn parse_json_or_string(raw: String) -> Value {
-    serde_json::from_str::<Value>(&raw).unwrap_or_else(|_| Value::String(raw))
+    serde_json::from_str::<Value>(&raw).unwrap_or(Value::String(raw))
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 fn drain_next_sse_frame(buffer: &mut String) -> Option<String> {
     let lf = buffer.find("\n\n");
     let crlf = buffer.find("\r\n\r\n");
@@ -2386,7 +2761,7 @@ fn extract_sse_data(frame: &str) -> Option<String> {
     }
 }
 
-fn finish_reason_label(reason: FinishReason) -> &'static str {
+const fn finish_reason_label(reason: FinishReason) -> &'static str {
     match reason {
         FinishReason::Stop => "stop",
         FinishReason::Length => "length",
@@ -2564,6 +2939,10 @@ mod runtime_tests {
     }
 
     #[tokio::test]
+    #[expect(
+        clippy::match_wildcard_for_single_variants,
+        reason = "wildcard is future-proof against enum additions"
+    )]
     async fn test_do_generate_uses_registered_custom_fetch_proxy() {
         register_custom_fetch_proxy("test-provider", Arc::new(FakeCustomFetchProxy));
 

@@ -8,17 +8,28 @@ use ratatui::{
 
 use crate::theme::Theme;
 
+/// Session export dialog.
+#[derive(Debug)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "dialog visibility plus three independent export option toggles"
+)]
 pub struct SessionExportDialog {
     open: bool,
     session_id: Option<String>,
     filename: String,
+    /// Include thinking.
     pub include_thinking: bool,
+    /// Include tool details.
     pub include_tool_details: bool,
+    /// Include metadata.
     pub include_metadata: bool,
 }
 
 impl SessionExportDialog {
-    pub fn new() -> Self {
+    #[must_use]
+    /// New.
+    pub const fn new() -> Self {
         Self {
             open: false,
             session_id: None,
@@ -29,22 +40,27 @@ impl SessionExportDialog {
         }
     }
 
+    /// Open.
     pub fn open(&mut self, session_id: String, default_filename: String) {
         self.open = true;
         self.session_id = Some(session_id);
         self.filename = default_filename;
     }
 
+    /// Close.
     pub fn close(&mut self) {
         self.open = false;
         self.session_id = None;
         self.filename.clear();
     }
 
-    pub fn is_open(&self) -> bool {
+    #[must_use]
+    /// Is open.
+    pub const fn is_open(&self) -> bool {
         self.open
     }
 
+    /// Handle input.
     pub fn handle_input(&mut self, c: char) {
         match c {
             '1' => self.include_thinking = !self.include_thinking,
@@ -54,19 +70,25 @@ impl SessionExportDialog {
         }
     }
 
+    /// Handle backspace.
     pub fn handle_backspace(&mut self) {
         self.filename.pop();
     }
 
+    #[must_use]
+    /// Session id.
     pub fn session_id(&self) -> Option<&str> {
         self.session_id.as_deref()
     }
 
+    #[must_use]
+    /// Filename.
     pub fn filename(&self) -> &str {
         &self.filename
     }
 
-    pub fn render(&self, frame: &mut Frame, area: Rect, theme: &Theme) {
+    /// Ender.
+    pub fn render(&self, frame: &mut Frame<'_>, area: Rect, theme: &Theme) {
         if !self.open {
             return;
         }
@@ -165,4 +187,3 @@ impl Default for SessionExportDialog {
 fn centered_rect(width: u16, height: u16, area: Rect) -> Rect {
     super::centered_rect(width, height, area)
 }
-

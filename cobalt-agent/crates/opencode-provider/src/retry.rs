@@ -7,9 +7,13 @@ use tracing::warn;
 // Constants (ported from SessionRetry namespace)
 // ---------------------------------------------------------------------------
 
+/// Retry initial delay constant.
 pub const RETRY_INITIAL_DELAY: u64 = 2000;
+/// Retry backoff factor constant.
 pub const RETRY_BACKOFF_FACTOR: u64 = 2;
+/// Retry max delay no headers constant.
 pub const RETRY_MAX_DELAY_NO_HEADERS: u64 = 30_000;
+/// Retry max delay constant.
 pub const RETRY_MAX_DELAY: u64 = 2_147_483_647;
 
 // ---------------------------------------------------------------------------
@@ -17,11 +21,17 @@ pub const RETRY_MAX_DELAY: u64 = 2_147_483_647;
 // ---------------------------------------------------------------------------
 
 #[derive(Debug, Clone)]
+/// Retry config.
 pub struct RetryConfig {
+    /// Max attempts.
     pub max_attempts: u32,
+    /// Initial delay.
     pub initial_delay: u64,
+    /// Backoff factor.
     pub backoff_factor: u64,
+    /// Max delay no headers.
     pub max_delay_no_headers: u64,
+    /// Max delay.
     pub max_delay: u64,
 }
 
@@ -44,6 +54,7 @@ impl Default for RetryConfig {
 /// Implement this on error types so the retry helpers know whether to retry.
 /// Return `Some(message)` when the error is retryable, `None` otherwise.
 pub trait IsRetryable {
+    /// Is retryable.
     fn is_retryable(&self) -> Option<String>;
 }
 // ---------------------------------------------------------------------------
@@ -57,8 +68,8 @@ pub async fn sleep(ms: u64, mut cancel: watch::Receiver<bool>) {
     let duration = std::time::Duration::from_millis(capped);
 
     tokio::select! {
-        _ = tokio::time::sleep(duration) => {}
-        _ = async {
+        () = tokio::time::sleep(duration) => {}
+        () = async {
             while !*cancel.borrow_and_update() {
                 if cancel.changed().await.is_err() {
                     // Sender dropped – treat as cancellation.
@@ -82,6 +93,19 @@ pub async fn sleep(ms: u64, mut cancel: watch::Receiver<bool>) {
 ///
 /// When headers are present the delay is uncapped (up to `RETRY_MAX_DELAY`).
 /// Without headers the delay is capped at `RETRY_MAX_DELAY_NO_HEADERS`.
+#[must_use]
+#[expect(
+    clippy::implicit_hasher,
+    reason = "concrete default hasher is part of the public API"
+)]
+#[expect(
+    clippy::cast_possible_truncation,
+    reason = "value is bounded by domain constraints; cast is intentional"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "value is non-negative by construction; cast is intentional"
+)]
 pub fn delay(attempt: u32, response_headers: Option<&HashMap<String, String>>) -> u64 {
     if let Some(headers) = response_headers {
         // 1. retry-after-ms
@@ -142,6 +166,10 @@ fn exponential_backoff(attempt: u32, initial: u64, factor: u64, max: u64) -> u64
 /// The closure `f` is called on each attempt. If it returns `Err(e)` and
 /// `e.is_retryable()` returns `Some(_)`, the helper sleeps for the computed
 /// delay and tries again. Otherwise the error is returned immediately.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn with_retry<F, Fut, T, E>(config: &RetryConfig, mut f: F) -> Result<T, E>
 where
     F: FnMut() -> Fut,
@@ -179,6 +207,10 @@ where
 
 /// Same as [`with_retry`] but calls `hook(attempt, &error, delay_ms)` before
 /// each retry sleep, giving the caller a chance to log or update UI.
+///
+/// # Errors
+///
+/// Returns an error if the operation fails.
 pub async fn with_retry_and_hook<F, Fut, T, E, H>(
     config: &RetryConfig,
     mut f: F,

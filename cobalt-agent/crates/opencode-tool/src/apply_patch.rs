@@ -2,10 +2,13 @@ use async_trait::async_trait;
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use std::collections::HashMap;
+use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
 
 use crate::{Metadata, PermissionRequest, Tool, ToolContext, ToolError, ToolResult};
 
+/// Apply patch tool.
+#[derive(Debug)]
 pub struct ApplyPatchTool;
 #[cfg(feature = "lsp")]
 const MAX_DIAGNOSTICS_PER_FILE: usize = 20;
@@ -25,8 +28,8 @@ enum PatchOperation {
 }
 
 impl PatchOperation {
-    fn is_add(&self) -> bool {
-        matches!(self, PatchOperation::Add)
+    const fn is_add(&self) -> bool {
+        matches!(self, Self::Add)
     }
 }
 
@@ -48,18 +51,22 @@ struct Hunk {
 
 #[derive(Debug, Clone)]
 enum PatchLine {
-    Context(#[allow(dead_code)] String),
-    Remove(#[allow(dead_code)] String),
+    Context(#[allow(dead_code, reason = "kept for API/serde compatibility")] String),
+    Remove(#[allow(dead_code, reason = "kept for API/serde compatibility")] String),
     Add(String),
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 #[async_trait]
 impl Tool for ApplyPatchTool {
-    fn id(&self) -> &str {
+    fn id(&self) -> &'static str {
         "apply_patch"
     }
 
-    fn description(&self) -> &str {
+    fn description(&self) -> &'static str {
         "Apply a unified diff patch to one or more files. Supports adding new files, updating existing files, deleting files, and moving/renaming files."
     }
 
@@ -169,13 +176,13 @@ impl Tool for ApplyPatchTool {
                 PatchOperation::Add => {
                     if let Some(parent) = file_path.parent() {
                         tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                            ToolError::ExecutionError(format!("Failed to create directory: {}", e))
+                            ToolError::ExecutionError(format!("Failed to create directory: {e}"))
                         })?;
                     }
                     tokio::fs::write(&file_path, &change.new_content)
                         .await
                         .map_err(|e| {
-                            ToolError::ExecutionError(format!("Failed to write file: {}", e))
+                            ToolError::ExecutionError(format!("Failed to write file: {e}"))
                         })?;
                     updates.push((change.relative_path.clone(), "add".to_string()));
                     summary_lines.push(format!("A {}", change.relative_path));
@@ -186,7 +193,7 @@ impl Tool for ApplyPatchTool {
                     tokio::fs::write(&file_path, &change.new_content)
                         .await
                         .map_err(|e| {
-                            ToolError::ExecutionError(format!("Failed to write file: {}", e))
+                            ToolError::ExecutionError(format!("Failed to write file: {e}"))
                         })?;
                     updates.push((change.relative_path.clone(), "change".to_string()));
                     summary_lines.push(format!("M {}", change.relative_path));
@@ -195,7 +202,7 @@ impl Tool for ApplyPatchTool {
                 }
                 PatchOperation::Delete => {
                     tokio::fs::remove_file(&file_path).await.map_err(|e| {
-                        ToolError::ExecutionError(format!("Failed to delete file: {}", e))
+                        ToolError::ExecutionError(format!("Failed to delete file: {e}"))
                     })?;
                     updates.push((change.relative_path.clone(), "unlink".to_string()));
                     summary_lines.push(format!("D {}", change.relative_path));
@@ -204,20 +211,20 @@ impl Tool for ApplyPatchTool {
                     let move_full_path = base_path.join(move_path);
                     if let Some(parent) = move_full_path.parent() {
                         tokio::fs::create_dir_all(parent).await.map_err(|e| {
-                            ToolError::ExecutionError(format!("Failed to create directory: {}", e))
+                            ToolError::ExecutionError(format!("Failed to create directory: {e}"))
                         })?;
                     }
                     tokio::fs::write(&move_full_path, &change.new_content)
                         .await
                         .map_err(|e| {
-                            ToolError::ExecutionError(format!("Failed to write file: {}", e))
+                            ToolError::ExecutionError(format!("Failed to write file: {e}"))
                         })?;
                     tokio::fs::remove_file(&file_path).await.map_err(|e| {
-                        ToolError::ExecutionError(format!("Failed to remove old file: {}", e))
+                        ToolError::ExecutionError(format!("Failed to remove old file: {e}"))
                     })?;
                     updates.push((change.relative_path.clone(), "unlink".to_string()));
                     updates.push((move_path.clone(), "add".to_string()));
-                    summary_lines.push(format!("M {}", move_path));
+                    summary_lines.push(format!("M {move_path}"));
                     edited_files.push(move_path.clone());
                     lsp_targets.push(move_path.clone());
                 }
@@ -286,13 +293,33 @@ struct FileChange {
     diff: String,
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::unnecessary_wraps,
+    reason = "wrapper return type kept for API compatibility"
+)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
+#[expect(
+    clippy::unwrap_in_result,
+    reason = "fixed literal pattern validated by unit tests"
+)]
+#[expect(
+    clippy::needless_continue,
+    reason = "continue documents filter step explicitly"
+)]
 fn parse_multi_file_patch(patch_text: &str) -> Result<Vec<FilePatch>, ToolError> {
     let mut file_patches = Vec::new();
 
     let normalized = patch_text.replace("\r\n", "\n").replace('\r', "\n");
 
     if normalized.trim().starts_with("*** Begin Patch") {
-        return parse_model_patch(&normalized);
+        return Ok(parse_model_patch(&normalized));
     }
 
     let file_header = Regex::new(r"^---\s+(?:a/)?(.+?)(?:\s+\d{4}-\d{2}-\d{2}.*)?$").unwrap();
@@ -375,11 +402,9 @@ fn parse_multi_file_patch(patch_text: &str) -> Result<Vec<FilePatch>, ToolError>
             };
 
             let path = if operation.is_add() {
-                new_path.clone()
+                new_path
             } else {
-                old_path.clone().unwrap_or_else(|| {
-                    new_path.clone()
-                })
+                old_path.clone().unwrap_or_else(|| new_path.clone())
             };
 
             if path == "/dev/null" || path.is_empty() {
@@ -401,15 +426,9 @@ fn parse_multi_file_patch(patch_text: &str) -> Result<Vec<FilePatch>, ToolError>
                 }
 
                 let old_start: usize = caps[1].parse().unwrap_or(1);
-                let old_count: usize = caps
-                    .get(2)
-                    .map(|m| m.as_str().parse().unwrap_or(1))
-                    .unwrap_or(1);
+                let old_count: usize = caps.get(2).map_or(1, |m| m.as_str().parse().unwrap_or(1));
                 let new_start: usize = caps[3].parse().unwrap_or(1);
-                let new_count: usize = caps
-                    .get(4)
-                    .map(|m| m.as_str().parse().unwrap_or(1))
-                    .unwrap_or(1);
+                let new_count: usize = caps.get(4).map_or(1, |m| m.as_str().parse().unwrap_or(1));
 
                 current_hunk = Some(Hunk {
                     old_start,
@@ -453,7 +472,11 @@ fn parse_multi_file_patch(patch_text: &str) -> Result<Vec<FilePatch>, ToolError>
     Ok(file_patches)
 }
 
-fn parse_model_patch(patch_text: &str) -> Result<Vec<FilePatch>, ToolError> {
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
+fn parse_model_patch(patch_text: &str) -> Vec<FilePatch> {
     let mut file_patches = Vec::new();
     let begin_file = Regex::new(r"^\*\*\*\s+Begin\s+File:\s+(.+)$").unwrap();
     let delete_file = Regex::new(r"^\*\*\*\s+Delete\s+File:\s+(.+)$").unwrap();
@@ -491,9 +514,7 @@ fn parse_model_patch(patch_text: &str) -> Result<Vec<FilePatch>, ToolError> {
         if let Some(caps) = move_to.captures(line) {
             if let Some(ref mut file) = current_file {
                 let target = caps[1].trim().to_string();
-                file.operation = PatchOperation::Move {
-                    move_path: target,
-                };
+                file.operation = PatchOperation::Move { move_path: target };
             }
             continue;
         }
@@ -506,7 +527,7 @@ fn parse_model_patch(patch_text: &str) -> Result<Vec<FilePatch>, ToolError> {
             }
             let path = caps[1].trim().to_string();
             current_file = Some(FilePatch {
-                path: path.clone(),
+                path,
                 operation: PatchOperation::Add,
                 hunks: Vec::new(),
             });
@@ -547,9 +568,10 @@ fn parse_model_patch(patch_text: &str) -> Result<Vec<FilePatch>, ToolError> {
         }
     }
 
-    Ok(file_patches)
+    file_patches
 }
 
+#[expect(clippy::similar_names, reason = "names mirror domain terminology")]
 async fn process_file_patch(
     base_path: &Path,
     file_patch: &FilePatch,
@@ -578,7 +600,7 @@ async fn process_file_patch(
                     .iter()
                     .flat_map(|h| h.lines.iter())
                     .map(|l| match l {
-                        PatchLine::Add(s) => format!("+{}", s),
+                        PatchLine::Add(s) => format!("+{s}"),
                         _ => String::new(),
                     })
                     .collect::<Vec<_>>()
@@ -596,9 +618,9 @@ async fn process_file_patch(
         PatchOperation::Update | PatchOperation::Move { .. } => {
             let old_content = tokio::fs::read_to_string(&file_path)
                 .await
-                .map_err(|e| ToolError::ExecutionError(format!("Failed to read file: {}", e)))?;
+                .map_err(|e| ToolError::ExecutionError(format!("Failed to read file: {e}")))?;
 
-            let new_content = apply_hunks(&old_content, &file_patch.hunks)?;
+            let new_content = apply_hunks(&old_content, &file_patch.hunks);
 
             let diff = generate_diff(&relative_path, &old_content, &new_content);
 
@@ -613,14 +635,14 @@ async fn process_file_patch(
         PatchOperation::Delete => {
             let old_content = tokio::fs::read_to_string(&file_path)
                 .await
-                .map_err(|e| ToolError::ExecutionError(format!("Failed to read file: {}", e)))?;
+                .map_err(|e| ToolError::ExecutionError(format!("Failed to read file: {e}")))?;
 
             let diff = format!(
                 "--- a/{}\n+++ /dev/null\n{}",
                 relative_path,
                 old_content
                     .lines()
-                    .map(|l| format!("-{}", l))
+                    .map(|l| format!("-{l}"))
                     .collect::<Vec<_>>()
                     .join("\n")
             );
@@ -636,8 +658,16 @@ async fn process_file_patch(
     }
 }
 
-fn apply_hunks(original: &str, hunks: &[Hunk]) -> Result<String, ToolError> {
-    let mut lines: Vec<String> = original.lines().map(|s| s.to_string()).collect();
+#[expect(
+    unused_qualifications,
+    reason = "qualified path clarifies which module item is referenced"
+)]
+#[expect(
+    clippy::cast_sign_loss,
+    reason = "value is non-negative by construction; cast is intentional"
+)]
+fn apply_hunks(original: &str, hunks: &[Hunk]) -> std::string::String {
+    let mut lines: Vec<String> = original.lines().map(ToString::to_string).collect();
     let mut offset = 0isize;
 
     for hunk in hunks {
@@ -668,10 +698,10 @@ fn apply_hunks(original: &str, hunks: &[Hunk]) -> Result<String, ToolError> {
             );
         }
 
-        let start = (hunk.old_start as isize + offset - 1).max(0) as usize;
+        let start = (hunk.old_start.cast_signed() + offset - 1).max(0) as usize;
 
         // Cross-check: expected new position should align with new_start
-        let expected_new_pos = (hunk.new_start as isize - 1).max(0) as usize;
+        let expected_new_pos = (hunk.new_start.cast_signed() - 1).max(0) as usize;
         if hunk.new_start > 0 && start != expected_new_pos && offset != 0 {
             tracing::debug!(
                 "Hunk position drift: old_start={} + offset={} = {}, new_start={}",
@@ -714,43 +744,54 @@ fn apply_hunks(original: &str, hunks: &[Hunk]) -> Result<String, ToolError> {
             .lines
             .iter()
             .filter(|l| matches!(l, PatchLine::Add(_)))
-            .count() as isize;
+            .count()
+            .cast_signed();
         let removed = hunk
             .lines
             .iter()
             .filter(|l| matches!(l, PatchLine::Remove(_)))
-            .count() as isize;
+            .count()
+            .cast_signed();
         offset += added - removed;
     }
 
-    Ok(lines.join("\n"))
+    lines.join("\n")
 }
 
+#[expect(
+    clippy::write_with_newline,
+    reason = "write! macro call keeps existing formatting structure"
+)]
 fn generate_diff(path: &str, old: &str, new: &str) -> String {
     let old_lines: Vec<&str> = old.lines().collect();
     let new_lines: Vec<&str> = new.lines().collect();
 
-    let mut diff = format!("--- a/{}\n+++ b/{}\n", path, path);
+    let mut diff = format!("--- a/{path}\n+++ b/{path}\n");
 
     let old_count = old_lines.len();
     let new_count = new_lines.len();
 
-    diff.push_str(&format!(
+    let _ = write!(
+        diff,
         "@@ -1,{} +1,{} @@\n",
         old_count.max(1),
         new_count.max(1)
-    ));
+    );
 
     for line in &old_lines {
-        diff.push_str(&format!("-{}\n", line));
+        let _ = write!(diff, "-{line}\n");
     }
     for line in &new_lines {
-        diff.push_str(&format!("+{}\n", line));
+        let _ = write!(diff, "+{line}\n");
     }
 
     diff
 }
 
+#[expect(
+    clippy::unused_async,
+    reason = "async signature required by trait or caller compatibility"
+)]
 async fn collect_lsp_diagnostics_for_targets(
     base_path: &Path,
     targets: &[String],

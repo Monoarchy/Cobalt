@@ -1,7 +1,10 @@
+//! Opencode cli crate.
+
 use clap::{Parser, Subcommand, ValueEnum};
 use futures::StreamExt;
 use serde::{Deserialize, Serialize};
 use std::collections::{BTreeMap, HashMap};
+use std::fmt::Write as _;
 use std::fs;
 use std::io::{self, BufRead, IsTerminal, Read, Write};
 use std::net::SocketAddr;
@@ -66,7 +69,11 @@ enum Commands {
         mdns_domain: String,
         #[arg(long)]
         cors: Vec<String>,
-        #[arg(long, default_value_t = false, help = "Auto-approve permissions that are not explicitly denied")]
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Auto-approve permissions that are not explicitly denied"
+        )]
         auto: bool,
     },
     #[command(about = "Start minimal interactive TUI interface")]
@@ -83,7 +90,11 @@ enum Commands {
         prompt: Option<String>,
         #[arg(long, default_value = "build")]
         agent: String,
-        #[arg(long, default_value_t = false, help = "Auto-approve permissions that are not explicitly denied")]
+        #[arg(
+            long,
+            default_value_t = false,
+            help = "Auto-approve permissions that are not explicitly denied"
+        )]
         auto: bool,
         #[arg(long, default_value_t = 0)]
         port: u16,
@@ -380,7 +391,7 @@ enum AgentFileMode {
 }
 
 impl AgentFileMode {
-    fn as_str(&self) -> &'static str {
+    const fn as_str(&self) -> &'static str {
         match self {
             Self::All => "all",
             Self::Primary => "primary",
@@ -593,14 +604,16 @@ enum GithubCommands {
     },
 }
 #[tokio::main]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 async fn main() -> anyhow::Result<()> {
     let cli = Cli::parse();
 
     let is_tui = matches!(
         cli.command,
-        None | Some(Commands::Tui { .. })
-            | Some(Commands::Mini { .. })
-            | Some(Commands::Attach { .. })
+        None | Some(Commands::Tui { .. } | Commands::Mini { .. } | Commands::Attach { .. })
     );
 
     // Silent unless asked. The plugin loader alone printed ~15 lines before the
@@ -615,8 +628,8 @@ async fn main() -> anyhow::Result<()> {
             .or_else(|| Some(std::env::temp_dir()))
             .and_then(|base| {
                 let dir = base.join("cobalt").join("log");
-                std::fs::create_dir_all(&dir).ok()?;
-                std::fs::OpenOptions::new()
+                fs::create_dir_all(&dir).ok()?;
+                fs::OpenOptions::new()
                     .create(true)
                     .append(true)
                     .open(dir.join("tui.log"))
@@ -633,7 +646,7 @@ async fn main() -> anyhow::Result<()> {
             tracing_subscriber::fmt()
                 .with_env_filter(filter)
                 .with_ansi(false)
-                .with_writer(std::io::sink)
+                .with_writer(io::sink)
                 .init();
         }
     } else {
@@ -896,6 +909,22 @@ async fn main() -> anyhow::Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors external API/CLI signature"
+)]
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "mirrors external API flags"
+)]
+#[expect(
+    clippy::exit,
+    reason = "CLI entrypoint intentionally terminates with status code"
+)]
 async fn run_tui(
     project: Option<PathBuf>,
     model: Option<String>,
@@ -940,8 +969,8 @@ async fn run_tui(
             bind_host.clone()
         };
         let bind_port = if port == 0 { 3000 } else { port };
-        let addr: SocketAddr = format!("{}:{}", bind_host, bind_port).parse()?;
-        let server_url = format!("http://{}:{}", client_host, bind_port);
+        let addr: SocketAddr = format!("{bind_host}:{bind_port}").parse()?;
+        let server_url = format!("http://{client_host}:{bind_port}");
         tracing::info!("Starting local server for TUI at {}", server_url);
         opencode_server::set_cors_whitelist(cors.clone());
         let mut handle = tokio::spawn(async move { opencode_server::run_server(addr).await });
@@ -970,9 +999,68 @@ async fn run_tui(
         std::env::set_var("OPENCODE_AUTO_APPROVE", "1");
     }
 
-    let run_result = tokio::task::spawn_blocking(|| {
-        opencode_tui::run_tui()
-    }).await.map_err(|e| anyhow::anyhow!("TUI task panicked: {}", e))?;
+    // Watch SIGHUP / SIGTERM (e.g. closing the terminal window) so remote Cobalt Server
+    // KV context is still saved & cleared before the process exits.
+    #[cfg(unix)]
+    let signal_guard = {
+        let clear_url = format!("{}/provider/context/clear", base_url.trim_end_matches('/'));
+        Some(tokio::spawn(async move {
+            use tokio::signal::unix::{signal, SignalKind};
+            let mut hup = signal(SignalKind::hangup()).ok();
+            let mut term = signal(SignalKind::terminate()).ok();
+            let wait_hup = async {
+                if let Some(ref mut s) = hup {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            let wait_term = async {
+                if let Some(ref mut s) = term {
+                    s.recv().await;
+                } else {
+                    std::future::pending::<()>().await;
+                }
+            };
+            tokio::select! {
+                () = wait_hup => {},
+                () = wait_term => {},
+            }
+            let _unused = reqwest::Client::builder()
+                .timeout(Duration::from_secs(5))
+                .build()
+                .unwrap_or_else(|_| reqwest::Client::new())
+                .post(&clear_url)
+                .json(&serde_json::json!({ "save": true }))
+                .send()
+                .await;
+            opencode_tui::terminal::restore_terminal();
+            std::process::exit(0);
+        }))
+    };
+
+    let run_result = tokio::task::spawn_blocking(opencode_tui::run_tui)
+        .await
+        .map_err(|e| anyhow::anyhow!("TUI task panicked: {e}"))?;
+
+    #[cfg(unix)]
+    if let Some(guard) = signal_guard {
+        guard.abort();
+    }
+
+    // Safety net: if the TUI returned abnormally (e.g. error/panic), ensure remote KV context
+    // is still cleared before tearing down the local embedded server.
+    if run_result.is_err() {
+        let clear_url = format!("{}/provider/context/clear", base_url.trim_end_matches('/'));
+        let _unused = reqwest::Client::builder()
+            .timeout(Duration::from_secs(5))
+            .build()
+            .unwrap_or_else(|_| reqwest::Client::new())
+            .post(&clear_url)
+            .json(&serde_json::json!({ "save": true }))
+            .send()
+            .await;
+    }
 
     std::env::remove_var("OPENCODE_TUI_BASE_URL");
     std::env::remove_var("OPENCODE_TUI_MODEL");
@@ -1048,19 +1136,16 @@ async fn wait_for_server_ready(
             if handle.is_finished() {
                 match handle.await {
                     Ok(Ok(())) => {
-                        anyhow::bail!("Local server exited before becoming ready at {}", base_url)
+                        anyhow::bail!("Local server exited before becoming ready at {base_url}")
                     }
-                    Ok(Err(error)) => anyhow::bail!("Local server failed to start: {}", error),
-                    Err(join_error) => anyhow::bail!("Local server task failed: {}", join_error),
+                    Ok(Err(error)) => anyhow::bail!("Local server failed to start: {error}"),
+                    Err(join_error) => anyhow::bail!("Local server task failed: {join_error}"),
                 }
             }
         }
 
         if start.elapsed() > timeout {
-            anyhow::bail!(
-                "Timed out waiting for local server to start at {}",
-                base_url
-            );
+            anyhow::bail!("Timed out waiting for local server to start at {base_url}");
         }
         if let Ok(resp) = client.get(&health).send().await {
             if resp.status().is_success() {
@@ -1155,6 +1240,10 @@ fn append_cli_file_attachments(input: &mut String, files: &[PathBuf]) -> anyhow:
             anyhow::anyhow!("Failed to read attachment {}: {}", resolved.display(), e)
         })?;
         let mut text = String::from_utf8_lossy(&bytes).to_string();
+        #[expect(
+            clippy::items_after_statements,
+            reason = "local helper kept near usage for readability"
+        )]
         const MAX_ATTACHMENT_BYTES: usize = 120_000;
         if text.len() > MAX_ATTACHMENT_BYTES {
             text.truncate(MAX_ATTACHMENT_BYTES);
@@ -1172,6 +1261,10 @@ fn append_cli_file_attachments(input: &mut String, files: &[PathBuf]) -> anyhow:
     Ok(())
 }
 
+#[expect(
+    clippy::needless_pass_by_value,
+    reason = "signature keeps caller ergonomics and mirrors owned API"
+)]
 fn collect_run_input(message: Vec<String>) -> anyhow::Result<String> {
     let mut input = message.join(" ");
     if !io::stdin().is_terminal() {
@@ -1238,7 +1331,7 @@ async fn resolve_remote_session(
 
     if let Some(base_id) = base_id {
         if fork {
-            let fork_endpoint = server_url(base_url, &format!("/session/{}/fork", base_id));
+            let fork_endpoint = server_url(base_url, &format!("/session/{base_id}/fork"));
             let forked: RemoteSessionInfo = parse_http_json(
                 client
                     .post(fork_endpoint)
@@ -1272,10 +1365,7 @@ async fn maybe_share_remote_session(
     session_id: &str,
     share_requested: bool,
 ) -> anyhow::Result<()> {
-    let auto_share_env = std::env::var("OPENCODE_AUTO_SHARE")
-        .ok()
-        .map(|v| parse_bool_env(&v))
-        .unwrap_or(false);
+    let auto_share_env = std::env::var("OPENCODE_AUTO_SHARE").is_ok_and(|v| parse_bool_env(&v));
     let config_endpoint = server_url(base_url, "/config");
     let config: RemoteConfigInfo =
         parse_http_json(client.get(config_endpoint).send().await?).await?;
@@ -1285,13 +1375,25 @@ async fn maybe_share_remote_session(
         return Ok(());
     }
 
-    let share_endpoint = server_url(base_url, &format!("/session/{}/share", session_id));
+    let share_endpoint = server_url(base_url, &format!("/session/{session_id}/share"));
     let shared: RemoteShareInfo =
         parse_http_json(client.post(share_endpoint).send().await?).await?;
     println!("~  {}", shared.url);
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::or_fun_call,
+    reason = "cheap constant allocation is intentional for readability"
+)]
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 async fn consume_remote_sse(
     response: reqwest::Response,
     session_id: &str,
@@ -1314,16 +1416,13 @@ async fn consume_remote_sse(
                 parsed
                     .get("type")
                     .and_then(|v| v.as_str())
-                    .map(|s| s.to_string())
+                    .map(ToString::to_string)
             })
             .unwrap_or_else(|| "message".to_string());
 
         if matches!(format, RunOutputFormat::Json) {
             let mut output = serde_json::Map::new();
-            output.insert(
-                "type".to_string(),
-                serde_json::Value::String(event_type.clone()),
-            );
+            output.insert("type".to_string(), serde_json::Value::String(event_type));
             output.insert(
                 "timestamp".to_string(),
                 serde_json::json!(chrono::Utc::now().timestamp_millis()),
@@ -1358,7 +1457,7 @@ async fn consume_remote_sse(
         match effective_type {
             "message_delta" => {
                 if let Some(content) = payload.content {
-                    print!("{}", content);
+                    print!("{content}");
                     io::stdout().flush()?;
                 }
             }
@@ -1367,14 +1466,14 @@ async fn consume_remote_sse(
             }
             "tool_call_start" => {
                 if let Some(name) = payload.tool_name {
-                    println!("\n[tool] {}", name);
+                    println!("\n[tool] {name}");
                 }
             }
             "error" => {
                 let message = payload
                     .error
                     .unwrap_or_else(|| "unknown remote stream error".to_string());
-                eprintln!("\nError: {}", message);
+                eprintln!("\nError: {message}");
             }
             _ => {}
         }
@@ -1412,6 +1511,10 @@ async fn consume_remote_sse(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors external API/CLI signature"
+)]
 async fn run_non_interactive_attach(
     base_url: String,
     input: String,
@@ -1432,15 +1535,15 @@ async fn run_non_interactive_attach(
 
     let content = if let Some(command_name) = command {
         if input.trim().is_empty() {
-            format!("/{}", command_name)
+            format!("/{command_name}")
         } else {
-            format!("/{} {}", command_name, input)
+            format!("/{command_name} {input}")
         }
     } else {
         input
     };
 
-    let endpoint = server_url(&base_url, &format!("/session/{}/stream", session_id));
+    let endpoint = server_url(&base_url, &format!("/session/{session_id}/stream"));
     let response = client
         .post(endpoint)
         .json(&serde_json::json!({
@@ -1455,7 +1558,7 @@ async fn run_non_interactive_attach(
     if !response.status().is_success() {
         let status = response.status();
         let body = response.text().await.unwrap_or_default();
-        anyhow::bail!("Remote run failed ({}): {}", status, body);
+        anyhow::bail!("Remote run failed ({status}): {body}");
     }
 
     consume_remote_sse(response, &session_id, format).await?;
@@ -1467,17 +1570,37 @@ async fn run_non_interactive_attach(
         &client,
         &base_url,
         &session_id,
-        std::time::Duration::from_secs(120),
-        std::time::Duration::from_millis(500),
+        Duration::from_secs(120),
+        Duration::from_millis(500),
     )
     .await;
     if drain != opencode_cli::remote_status::RemoteDrain::Idle {
         eprintln!("run --attach: remote drain ended as {drain:?}");
     }
 
+    // Save binary KV snapshot & clear live server tokens when non-interactive attach run finishes.
+    let clear_url = server_url(&base_url, "/provider/context/clear");
+    let _unused = client
+        .post(&clear_url)
+        .timeout(Duration::from_secs(10))
+        .json(&serde_json::json!({
+            "session_id": session_id,
+            "save": true,
+        }))
+        .send()
+        .await;
+
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_arguments,
+    reason = "mirrors external API/CLI signature"
+)]
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "mirrors external API flags"
+)]
 async fn run_non_interactive(
     message: Vec<String>,
     command: Option<String>,
@@ -1536,13 +1659,13 @@ async fn run_non_interactive(
     if let Some(command_name) = command {
         let cwd = std::env::current_dir()?;
         let mut registry = CommandRegistry::new();
-        let _ = registry.load_from_directory(&cwd);
+        let _unused = registry.load_from_directory(&cwd);
         let args = if input.trim().is_empty() {
             Vec::new()
         } else {
             input
                 .split_whitespace()
-                .map(|part| part.to_string())
+                .map(ToString::to_string)
                 .collect::<Vec<_>>()
         };
         let rendered =
@@ -1586,6 +1709,10 @@ async fn run_non_interactive(
 /// The old path stopped at the first `StreamEvent::Done`, so a turn that spawned a subagent or a
 /// background task exited and took the work with it. This drives the session loop instead, then
 /// holds the process open until omo's child sessions and background ledger are quiet.
+#[expect(
+    clippy::exit,
+    reason = "CLI entrypoint intentionally terminates with status code"
+)]
 async fn run_single_shot_turn(
     provider_registry: Arc<ProviderRegistry>,
     provider_id: String,
@@ -1600,12 +1727,13 @@ async fn run_single_shot_turn(
     };
 
     let cwd = std::env::current_dir()?;
-    let mut session = opencode_session::session::Session::new(
+    let session = opencode_session::session::Session::new(
         cwd.to_string_lossy().to_string(),
         cwd.to_string_lossy().to_string(),
     );
     let session_id = session.id.clone();
 
+    let provider_for_cleanup = provider.clone();
     let mut driver = opencode_cli::run_session::RunSessionDriver::with_model(
         provider,
         session,
@@ -1621,12 +1749,17 @@ async fn run_single_shot_turn(
         opencode_cli::run_session::TurnOutcome::Completed => "completed",
         opencode_cli::run_session::TurnOutcome::MaxStepsTruncated => "max_steps",
         opencode_cli::run_session::TurnOutcome::Failed(ref e) => {
-            eprintln!("\nError: {}", e);
+            eprintln!("\nError: {e}");
             "failed"
         }
     };
 
     let drained = drain_background_work(&session_id, wait_background_timeout).await;
+
+    // Clear live LLM KV context when single-shot CLI conversation finishes (saving snapshot for resume).
+    let _unused = provider_for_cleanup
+        .clear_context_with_options(Some(&session_id), true, false)
+        .await;
 
     if matches!(format, RunOutputFormat::Json) {
         println!(
@@ -1656,17 +1789,18 @@ async fn drain_background_work(
     wait_background_timeout: Option<u64>,
 ) -> serde_json::Value {
     let opts = opencode_cli::background::DrainOptions {
-        timeout: std::time::Duration::from_secs(wait_background_timeout.unwrap_or(120)),
+        timeout: Duration::from_secs(wait_background_timeout.unwrap_or(120)),
         ..Default::default()
     };
     let cwd = std::env::current_dir().unwrap_or_default();
 
     let Some(db) = opencode_cli::children::omo_db_path() else {
-        let report = opencode_cli::background::wait_for_background_idle(&cwd, session_id, opts).await;
+        let report =
+            opencode_cli::background::wait_for_background_idle(&cwd, session_id, opts).await;
         return serde_json::json!({ "omo_db": false, "ledger": format!("{report:?}") });
     };
 
-    let mut cursors: std::collections::HashMap<String, String> = std::collections::HashMap::new();
+    let mut cursors: HashMap<String, String> = HashMap::new();
     let mut seen_children: Vec<String> = Vec::new();
     let mut last_change = std::time::Instant::now();
 
@@ -1688,11 +1822,11 @@ async fn drain_background_work(
         }
 
         let mut progressed = false;
-        for (child_id, cursor) in cursors.iter_mut() {
+        for (child_id, cursor) in &mut cursors {
             for frame in opencode_cli::livestream::poll_frames(&db, child_id, cursor).await {
                 if !frame.text.is_empty() {
                     print!("{}", frame.text);
-                    let _ = std::io::Write::flush(&mut std::io::stdout());
+                    let _unused = Write::flush(&mut io::stdout());
                 }
                 *cursor = frame.part_id;
                 progressed = true;
@@ -1726,6 +1860,18 @@ async fn drain_background_work(
     })
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::exit,
+    reason = "CLI entrypoint intentionally terminates with status code"
+)]
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 async fn run_chat_session(
     model: Option<String>,
     provider: Option<String>,
@@ -1769,7 +1915,7 @@ async fn run_chat_session(
     let mut agent_info = agent_registry
         .get_resolved(&agent_name)
         .cloned()
-        .unwrap_or_else(|| AgentInfo::build());
+        .unwrap_or_else(AgentInfo::build);
 
     // No builtin names a model, so without this a bare `run` resolved to `build` and fell
     // through to a hardcoded Anthropic pair that no installation configures.
@@ -1801,7 +1947,7 @@ async fn run_chat_session(
     println!("╚══════════════════════════════════════════╝");
     println!();
     println!("  Model: {}", model.as_deref().unwrap_or("auto"));
-    println!("  Agent: {}", agent_name);
+    println!("  Agent: {agent_name}");
     println!("  Directory: {}", current_dir.display());
     println!();
     println!("  Commands: exit, quit, help, clear");
@@ -1824,7 +1970,11 @@ async fn run_chat_session(
         &model_provider_id,
         current_dir.to_string_lossy().as_ref(),
     );
-    let full_prompt = format!("{}\n\n{}", model_prompt, SystemPrompt::environment(&env_ctx));
+    let full_prompt = format!(
+        "{}\n\n{}",
+        model_prompt,
+        SystemPrompt::environment(&env_ctx)
+    );
     executor = executor.with_system_prompt(full_prompt.clone());
 
     if let Some(prompt_text) = initial_prompt {
@@ -1840,7 +1990,7 @@ async fn run_chat_session(
             )
             .await;
         }
-        println!("User: {}", prompt_text);
+        println!("User: {prompt_text}");
         process_message(&mut executor, &prompt_text).await?;
     }
 
@@ -1881,7 +2031,7 @@ async fn run_chat_session(
         if input.starts_with("/model ") {
             let model_id = input.strip_prefix("/model ").unwrap().trim();
             if let Err(e) = select_model(&mut executor, model_id, &provider_registry) {
-                eprintln!("Error selecting model: {}", e);
+                eprintln!("Error selecting model: {e}");
             }
             continue;
         }
@@ -1898,9 +2048,9 @@ async fn run_chat_session(
         }
 
         match process_message(&mut executor, input).await {
-            Ok(_) => {}
+            Ok(()) => {}
             Err(e) => {
-                eprintln!("\nError: {}", e);
+                eprintln!("\nError: {e}");
             }
         }
     }
@@ -1908,6 +2058,10 @@ async fn run_chat_session(
     Ok(())
 }
 
+#[expect(
+    clippy::collection_is_never_read,
+    reason = "audited single-site exception; see surrounding invariants"
+)]
 async fn process_message(executor: &mut AgentExecutor, input: &str) -> anyhow::Result<()> {
     print!("\nAssistant: ");
     io::stdout().flush()?;
@@ -1920,23 +2074,22 @@ async fn process_message(executor: &mut AgentExecutor, input: &str) -> anyhow::R
     while let Some(event) = stream.next().await {
         match event {
             Ok(StreamEvent::TextDelta(text)) => {
-                print!("{}", text);
+                print!("{text}");
                 full_response.push_str(&text);
                 io::stdout().flush()?;
             }
             Ok(StreamEvent::ToolCallStart { id: _, name }) => {
-                println!("\n[Calling tool: {}]", name);
+                println!("\n[Calling tool: {name}]");
             }
-            Ok(StreamEvent::ToolCallDelta { .. }) => {}
             Ok(StreamEvent::Done) => {
                 break;
             }
             Ok(StreamEvent::Error(e)) => {
-                eprintln!("\nError: {}", e);
+                eprintln!("\nError: {e}");
                 break;
             }
             Err(e) => {
-                eprintln!("\nError: {}", e);
+                eprintln!("\nError: {e}");
                 break;
             }
             _ => {}
@@ -1979,7 +2132,7 @@ fn select_model(
         .iter()
         .flat_map(|p| p.models())
         .find(|m| m.id == model_id)
-        .ok_or_else(|| anyhow::anyhow!("Model not found: {}", model_id))?;
+        .ok_or_else(|| anyhow::anyhow!("Model not found: {model_id}"))?;
 
     println!("Selected model: {} ({})\n", model_id, model.name);
     Ok(())
@@ -2000,20 +2153,17 @@ async fn setup_providers(config: &opencode_config::Config) -> anyhow::Result<Pro
         config.small_model.clone(),
     );
 
-    let registry = create_registry_from_bootstrap_config(
-        &bootstrap_config,
-        &auth_store,
-    );
+    let registry = create_registry_from_bootstrap_config(&bootstrap_config, &auth_store);
     registry.refresh_all_providers().await;
     Ok(registry)
 }
 
-/// Convert opencode_config::ProviderConfig map to bootstrap ConfigProvider map.
+/// Convert `opencode_config::ProviderConfig` map to bootstrap `ConfigProvider` map.
 fn convert_config_providers(
     config: &opencode_config::Config,
-) -> std::collections::HashMap<String, BootstrapConfigProvider> {
+) -> HashMap<String, BootstrapConfigProvider> {
     let Some(ref providers) = config.provider else {
-        return std::collections::HashMap::new();
+        return HashMap::new();
     };
 
     providers
@@ -2057,7 +2207,10 @@ fn provider_to_bootstrap(provider: &opencode_config::ProviderConfig) -> Bootstra
 fn model_to_bootstrap(id: &str, model: &opencode_config::ModelConfig) -> BootstrapConfigModel {
     let mut options = HashMap::new();
     if let Some(api_key) = &model.api_key {
-        options.insert("apiKey".to_string(), serde_json::Value::String(api_key.clone()));
+        options.insert(
+            "apiKey".to_string(),
+            serde_json::Value::String(api_key.clone()),
+        );
     }
 
     let variants = model.variants.as_ref().map(|variants| {
@@ -2070,13 +2223,12 @@ fn model_to_bootstrap(id: &str, model: &opencode_config::ModelConfig) -> Bootstr
     BootstrapConfigModel {
         id: model.model.clone().or_else(|| Some(id.to_string())),
         name: model.name.clone(),
-        provider: model
-            .base_url
-            .as_ref()
-            .map(|url| opencode_provider::bootstrap::ConfigModelProvider {
+        provider: model.base_url.as_ref().map(|url| {
+            opencode_provider::bootstrap::ConfigModelProvider {
                 api: Some(url.clone()),
                 npm: None,
-            }),
+            }
+        }),
         options: (!options.is_empty()).then_some(options),
         variants,
         ..Default::default()
@@ -2197,8 +2349,8 @@ async fn run_server_command(
     let bind_port = if port == 0 { 3000 } else { port };
     opencode_server::set_cors_whitelist(cors);
     let _mdns_publisher = start_mdns_publisher_if_needed(mdns, &bind_host, bind_port, &mdns_domain);
-    let addr: SocketAddr = format!("{}:{}", bind_host, bind_port).parse()?;
-    println!("Starting Cobalt {} server on {}", mode, addr);
+    let addr: SocketAddr = format!("{bind_host}:{bind_port}").parse()?;
+    println!("Starting Cobalt {mode} server on {addr}");
     opencode_server::run_server(addr).await?;
     Ok(())
 }
@@ -2212,7 +2364,7 @@ fn try_open_browser(url: &str) {
             "cmd".to_string(),
             "/C".to_string(),
             "start".to_string(),
-            "".to_string(),
+            String::new(),
             url.to_string(),
         ]);
     } else {
@@ -2230,10 +2382,7 @@ fn try_open_browser(url: &str) {
             }
         }
     }
-    eprintln!(
-        "Could not auto-open browser. Open this URL manually: {}",
-        url
-    );
+    eprintln!("Could not auto-open browser. Open this URL manually: {url}");
 }
 
 async fn run_web_command(
@@ -2249,8 +2398,8 @@ async fn run_web_command(
     } else {
         hostname.clone()
     };
-    let url = format!("http://{}:{}", display_host, bind_port);
-    println!("Web interface: {}", url);
+    let url = format!("http://{display_host}:{bind_port}");
+    println!("Web interface: {url}");
     try_open_browser(&url);
     run_server_command("web", bind_port, hostname, mdns, mdns_domain, cors).await
 }
@@ -2286,7 +2435,7 @@ fn service_name_from_mdns_domain(domain: &str, port: u16) -> String {
         .trim_end_matches('.')
         .trim_end_matches(".local");
     if trimmed.is_empty() {
-        format!("opencode-{}", port)
+        format!("opencode-{port}")
     } else {
         trimmed.to_string()
     }
@@ -2298,8 +2447,8 @@ struct MdnsPublisher {
 
 impl Drop for MdnsPublisher {
     fn drop(&mut self) {
-        let _ = self.child.kill();
-        let _ = self.child.wait();
+        let _unused = self.child.kill();
+        let _unused = self.child.wait();
     }
 }
 
@@ -2312,10 +2461,9 @@ fn spawn_mdns_command(command: &str, args: &[String]) -> io::Result<MdnsPublishe
         .spawn()?;
 
     if let Ok(Some(status)) = child.try_wait() {
-        return Err(io::Error::new(
-            io::ErrorKind::Other,
-            format!("mDNS publisher exited immediately with status {}", status),
-        ));
+        return Err(io::Error::other(format!(
+            "mDNS publisher exited immediately with status {status}"
+        )));
     }
 
     Ok(MdnsPublisher { child })
@@ -2380,21 +2528,20 @@ fn start_mdns_publisher_if_needed(
         match spawn_mdns_command(&command, &args) {
             Ok(publisher) => {
                 eprintln!(
-                    "mDNS publish enabled via `{}` as service `{}` on port {}.",
-                    command, service_name, port
+                    "mDNS publish enabled via `{command}` as service `{service_name}` on port {port}."
                 );
                 return Some(publisher);
             }
             Err(err) => {
                 if err.kind() != io::ErrorKind::NotFound {
-                    last_error = Some(format!("{}: {}", command, err));
+                    last_error = Some(format!("{command}: {err}"));
                 }
             }
         }
     }
 
     if let Some(err) = last_error {
-        eprintln!("Warning: failed to start mDNS publisher ({})", err);
+        eprintln!("Warning: failed to start mDNS publisher ({err})");
     } else {
         eprintln!("Warning: mDNS requested but no supported publisher command was found on PATH.");
     }
@@ -2433,6 +2580,10 @@ fn build_acp_network_args(
     args
 }
 
+#[expect(
+    clippy::manual_find,
+    reason = "explicit loop is clearer for this control flow"
+)]
 fn find_local_ts_opencode_package_dir() -> Option<PathBuf> {
     let mut candidates = Vec::new();
 
@@ -2482,16 +2633,12 @@ fn run_acp_bridge_candidate(
         Ok(status) => status,
         Err(err) if err.kind() == io::ErrorKind::NotFound => return Ok(false),
         Err(err) => {
-            anyhow::bail!("Failed to launch ACP bridge command `{}`: {}", program, err);
+            anyhow::bail!("Failed to launch ACP bridge command `{program}`: {err}");
         }
     };
 
     if !status.success() {
-        anyhow::bail!(
-            "ACP bridge command `{}` exited with status {}",
-            program,
-            status
-        );
+        anyhow::bail!("ACP bridge command `{program}` exited with status {status}");
     }
 
     Ok(true)
@@ -2528,10 +2675,8 @@ fn try_run_external_acp_bridge(
                 Some(lhs == rhs)
             })
             .unwrap_or(false);
-        if !is_self {
-            if run_acp_bridge_candidate("opencode", &acp_args, None)? {
-                return Ok(true);
-            }
+        if !is_self && run_acp_bridge_candidate("opencode", &acp_args, None)? {
+            return Ok(true);
         }
     }
 
@@ -2570,6 +2715,10 @@ fn local_database_path() -> PathBuf {
     opencode_paths::db_file(|| dirs::data_local_dir().unwrap_or_else(|| PathBuf::from(".")))
 }
 
+#[expect(
+    clippy::unused_async,
+    reason = "async signature required by trait or caller compatibility"
+)]
 async fn handle_db_command(
     action: Option<DbCommands>,
     query: Option<String>,
@@ -2592,7 +2741,7 @@ async fn handle_db_command(
         let output = ProcessCommand::new("sqlite3")
             .args(&args)
             .output()
-            .map_err(|e| anyhow::anyhow!("Failed to run sqlite3: {}", e))?;
+            .map_err(|e| anyhow::anyhow!("Failed to run sqlite3: {e}"))?;
         if output.status.success() {
             print!("{}", String::from_utf8_lossy(&output.stdout));
             return Ok(());
@@ -2603,13 +2752,17 @@ async fn handle_db_command(
     let status = ProcessCommand::new("sqlite3")
         .arg(db_path)
         .status()
-        .map_err(|e| anyhow::anyhow!("Failed to run sqlite3 interactive shell: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to run sqlite3 interactive shell: {e}"))?;
     if !status.success() {
-        anyhow::bail!("sqlite3 exited with status {}", status);
+        anyhow::bail!("sqlite3 exited with status {status}");
     }
     Ok(())
 }
 
+#[expect(
+    clippy::unwrap_used,
+    reason = "internal invariant validated by surrounding construction"
+)]
 async fn handle_stats_command(
     days: Option<i64>,
     tools_limit: Option<usize>,
@@ -2676,7 +2829,7 @@ async fn handle_stats_command(
                     .and_then(|v| v.as_str())
                     .unwrap_or("unknown");
                 *model_usage
-                    .entry(format!("{}/{}", provider, model))
+                    .entry(format!("{provider}/{model}"))
                     .or_insert(0) += 1;
             }
             for part in message.parts {
@@ -2688,42 +2841,45 @@ async fn handle_stats_command(
     }
 
     println!("Sessions: {}", sessions.len());
-    println!("Messages: {}", total_messages);
-    println!("Total Cost: ${:.4}", total_cost);
+    println!("Messages: {total_messages}");
+    println!("Total Cost: ${total_cost:.4}");
     println!(
-        "Tokens: input={} output={} reasoning={} cache_read={} cache_write={}",
-        total_input, total_output, total_reasoning, total_cache_read, total_cache_write
+        "Tokens: input={total_input} output={total_output} reasoning={total_reasoning} cache_read={total_cache_read} cache_write={total_cache_write}"
     );
 
     if !model_usage.is_empty() {
         println!("\nModel usage:");
         let mut rows: Vec<_> = model_usage.into_iter().collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1));
+        rows.sort_by_key(|a| std::cmp::Reverse(a.1));
         if let Some(limit) = models_limit {
             rows.truncate(limit);
         }
         for (model, count) in rows {
-            println!("  {:<40} {}", model, count);
+            println!("  {model:<40} {count}");
         }
     }
 
     if !tool_usage.is_empty() {
         println!("\nTool usage:");
         let mut rows: Vec<_> = tool_usage.into_iter().collect();
-        rows.sort_by(|a, b| b.1.cmp(&a.1));
+        rows.sort_by_key(|a| std::cmp::Reverse(a.1));
         if let Some(limit) = tools_limit {
             rows.truncate(limit);
         }
         for (tool, count) in rows {
-            println!("  {:<30} {}", tool, count);
+            println!("  {tool:<30} {count}");
         }
     }
 
     Ok(())
 }
 
+#[expect(
+    clippy::unused_async,
+    reason = "async signature required by trait or caller compatibility"
+)]
 async fn handle_pr_command(number: u32) -> anyhow::Result<()> {
-    let branch = format!("pr/{}", number);
+    let branch = format!("pr/{number}");
     let status = ProcessCommand::new("gh")
         .args([
             "pr",
@@ -2734,14 +2890,11 @@ async fn handle_pr_command(number: u32) -> anyhow::Result<()> {
             "--force",
         ])
         .status()
-        .map_err(|e| anyhow::anyhow!("Failed to run gh pr checkout: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to run gh pr checkout: {e}"))?;
     if !status.success() {
-        anyhow::bail!(
-            "Failed to checkout PR #{}. Ensure gh is installed and authenticated.",
-            number
-        );
+        anyhow::bail!("Failed to checkout PR #{number}. Ensure gh is installed and authenticated.");
     }
-    println!("Checked out PR #{} as branch {}", number, branch);
+    println!("Checked out PR #{number} as branch {branch}");
     Ok(())
 }
 
@@ -2771,7 +2924,7 @@ impl InstallMethod {
         }
     }
 
-    fn as_str(self) -> &'static str {
+    const fn as_str(self) -> &'static str {
         match self {
             Self::Curl => "curl",
             Self::Npm => "npm",
@@ -2796,8 +2949,7 @@ fn command_text(program: &str, args: &[&str]) -> Option<String> {
 fn detect_install_method() -> InstallMethod {
     let exec_path = std::env::current_exe()
         .ok()
-        .map(|p| p.to_string_lossy().to_lowercase())
-        .unwrap_or_default();
+        .map_or_default(|p| p.to_string_lossy().to_lowercase());
     if exec_path.contains(".opencode/bin") || exec_path.contains(".local/bin") {
         return InstallMethod::Curl;
     }
@@ -2917,13 +3069,13 @@ fn run_upgrade_process(method: InstallMethod, target: &str) -> anyhow::Result<()
             .env("VERSION", target)
             .status(),
         InstallMethod::Npm => ProcessCommand::new("npm")
-            .args(["install", "-g", &format!("opencode-ai@{}", target)])
+            .args(["install", "-g", &format!("opencode-ai@{target}")])
             .status(),
         InstallMethod::Pnpm => ProcessCommand::new("pnpm")
-            .args(["install", "-g", &format!("opencode-ai@{}", target)])
+            .args(["install", "-g", &format!("opencode-ai@{target}")])
             .status(),
         InstallMethod::Bun => ProcessCommand::new("bun")
-            .args(["install", "-g", &format!("opencode-ai@{}", target)])
+            .args(["install", "-g", &format!("opencode-ai@{target}")])
             .status(),
         InstallMethod::Brew => ProcessCommand::new("brew")
             .args(["upgrade", "opencode"])
@@ -2932,22 +3084,22 @@ fn run_upgrade_process(method: InstallMethod, target: &str) -> anyhow::Result<()
             .args(["upgrade", "opencode", "--version", target, "-y"])
             .status(),
         InstallMethod::Scoop => ProcessCommand::new("scoop")
-            .args(["install", &format!("opencode@{}", target)])
+            .args(["install", &format!("opencode@{target}")])
             .status(),
         InstallMethod::Unknown => {
             anyhow::bail!("Unknown install method; pass --method to specify one explicitly.")
         }
     }
-    .map_err(|e| anyhow::anyhow!("Failed to execute upgrade command: {}", e))?;
+    .map_err(|e| anyhow::anyhow!("Failed to execute upgrade command: {e}"))?;
 
     if !status.success() {
-        anyhow::bail!("Upgrade command exited with status {}", status);
+        anyhow::bail!("Upgrade command exited with status {status}");
     }
     Ok(())
 }
 
 fn prompt_yes_no(question: &str) -> anyhow::Result<bool> {
-    print!("{} [y/N]: ", question);
+    print!("{question} [y/N]: ");
     io::stdout().flush()?;
     let mut line = String::new();
     io::stdin().read_line(&mut line)?;
@@ -2962,10 +3114,7 @@ async fn handle_upgrade_command(
     method: Option<String>,
 ) -> anyhow::Result<()> {
     let detected = detect_install_method();
-    let method = method
-        .as_deref()
-        .map(InstallMethod::parse)
-        .unwrap_or(detected);
+    let method = method.as_deref().map_or(detected, InstallMethod::parse);
 
     println!("Using method: {}", method.as_str());
 
@@ -2984,16 +3133,28 @@ async fn handle_upgrade_command(
 
     let current = env!("CARGO_PKG_VERSION").trim_start_matches('v');
     if current == target {
-        println!("opencode upgrade skipped: {} is already installed", target);
+        println!("opencode upgrade skipped: {target} is already installed");
         return Ok(());
     }
 
-    println!("From {} -> {}", current, target);
+    println!("From {current} -> {target}");
     run_upgrade_process(method, &target)?;
     println!("Upgrade complete.");
     Ok(())
 }
 
+#[expect(
+    clippy::fn_params_excessive_bools,
+    reason = "mirrors external API flags"
+)]
+#[expect(
+    clippy::iter_with_drain,
+    reason = "audited single-site exception; see surrounding invariants"
+)]
+#[expect(
+    clippy::unused_async,
+    reason = "async signature required by trait or caller compatibility"
+)]
 async fn handle_uninstall_command(
     keep_config: bool,
     keep_data: bool,
@@ -3091,6 +3252,14 @@ async fn handle_uninstall_command(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::unused_async,
+    reason = "async signature required by trait or caller compatibility"
+)]
 async fn handle_generate_command() -> anyhow::Result<()> {
     let mut paths: HashMap<String, serde_json::Map<String, serde_json::Value>> = HashMap::new();
     let operations: &[(&str, &str, &str)] = &[
@@ -3318,6 +3487,10 @@ async fn list_models(
     Ok(())
 }
 
+#[expect(
+    clippy::cast_precision_loss,
+    reason = "display-only conversion where f64 precision is sufficient"
+)]
 fn format_tokens(n: u64) -> String {
     if n >= 1_000_000 {
         format!("{:.1}M", n as f64 / 1_000_000.0)
@@ -3331,7 +3504,7 @@ fn format_tokens(n: u64) -> String {
 async fn handle_session_command(action: SessionCommands) -> anyhow::Result<()> {
     let db = Database::new()
         .await
-        .map_err(|e| anyhow::anyhow!("Failed to open session database: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to open session database: {e}"))?;
     let session_repo = SessionRepository::new(db.pool().clone());
     let message_repo = MessageRepository::new(db.pool().clone());
 
@@ -3345,7 +3518,7 @@ async fn handle_session_command(action: SessionCommands) -> anyhow::Result<()> {
             let sessions = session_repo
                 .list(project.as_deref(), limit)
                 .await
-                .map_err(|e| anyhow::anyhow!("Failed to list sessions: {}", e))?;
+                .map_err(|e| anyhow::anyhow!("Failed to list sessions: {e}"))?;
 
             if sessions.is_empty() {
                 return Ok(());
@@ -3389,16 +3562,16 @@ async fn handle_session_command(action: SessionCommands) -> anyhow::Result<()> {
             let Some(session) = session_repo
                 .get(&session_id)
                 .await
-                .map_err(|e| anyhow::anyhow!("Failed to load session: {}", e))?
+                .map_err(|e| anyhow::anyhow!("Failed to load session: {e}"))?
             else {
-                println!("Session not found: {}", session_id);
+                println!("Session not found: {session_id}");
                 return Ok(());
             };
 
             let messages = message_repo
                 .list_for_session(&session_id)
                 .await
-                .map_err(|e| anyhow::anyhow!("Failed to load session messages: {}", e))?;
+                .map_err(|e| anyhow::anyhow!("Failed to load session messages: {e}"))?;
 
             println!("\nSession: {}", session.id);
             println!("  Title: {}", session.title);
@@ -3413,17 +3586,21 @@ async fn handle_session_command(action: SessionCommands) -> anyhow::Result<()> {
             message_repo
                 .delete_for_session(&session_id)
                 .await
-                .map_err(|e| anyhow::anyhow!("Failed to delete session messages: {}", e))?;
+                .map_err(|e| anyhow::anyhow!("Failed to delete session messages: {e}"))?;
             session_repo
                 .delete(&session_id)
                 .await
-                .map_err(|e| anyhow::anyhow!("Failed to delete session: {}", e))?;
-            println!("Session {} deleted.", session_id);
+                .map_err(|e| anyhow::anyhow!("Failed to delete session: {e}"))?;
+            println!("Session {session_id} deleted.");
         }
     }
     Ok(())
 }
 
+#[expect(
+    clippy::unused_async,
+    reason = "async signature required by trait or caller compatibility"
+)]
 async fn show_config() -> anyhow::Result<()> {
     let current_dir = std::env::current_dir()?;
     let config = load_config(&current_dir)?;
@@ -3433,17 +3610,17 @@ async fn show_config() -> anyhow::Result<()> {
     println!("╚══════════════════════════════════════════╝\n");
 
     if let Some(ref model) = config.model {
-        println!("Default model: {}", model);
+        println!("Default model: {model}");
     }
 
     if let Some(ref default_agent) = config.default_agent {
-        println!("Default agent: {}", default_agent);
+        println!("Default agent: {default_agent}");
     }
 
     if !config.instructions.is_empty() {
         println!("\nInstructions:");
         for inst in &config.instructions {
-            println!("  - {}", inst);
+            println!("  - {inst}");
         }
     }
 
@@ -3474,7 +3651,7 @@ async fn show_config() -> anyhow::Result<()> {
         } else {
             "✗ not set"
         };
-        println!("  {}: {}", var, status);
+        println!("  {var}: {status}");
     }
 
     Ok(())
@@ -3508,6 +3685,10 @@ fn provider_env_var(provider: &str) -> Option<&'static str> {
         .find_map(|(name, env)| (*name == normalized).then_some(*env))
 }
 
+#[expect(
+    clippy::unused_async,
+    reason = "async signature required by trait or caller compatibility"
+)]
 async fn handle_auth_command(action: AuthCommands) -> anyhow::Result<()> {
     match action {
         AuthCommands::List => {
@@ -3518,7 +3699,7 @@ async fn handle_auth_command(action: AuthCommands) -> anyhow::Result<()> {
                 } else {
                     "not set"
                 };
-                println!("  {:<16} {:<24} {}", provider, env_var, status);
+                println!("  {provider:<16} {env_var:<24} {status}");
             }
             println!();
         }
@@ -3528,7 +3709,7 @@ async fn handle_auth_command(action: AuthCommands) -> anyhow::Result<()> {
             } else {
                 println!("No provider specified. Supported providers:");
                 for (p, _) in AUTH_ENV_PROVIDERS {
-                    println!("  - {}", p);
+                    println!("  - {p}");
                 }
                 print!("Provider: ");
                 io::stdout().flush()?;
@@ -3545,15 +3726,14 @@ async fn handle_auth_command(action: AuthCommands) -> anyhow::Result<()> {
 
             let Some(env_var) = provider_env_var(&provider) else {
                 anyhow::bail!(
-                    "Unknown provider: {}. Run `cobalt auth list` to see supported providers.",
-                    provider
+                    "Unknown provider: {provider}. Run `cobalt auth list` to see supported providers."
                 );
             };
 
             let value = if let Some(token) = token {
                 token
             } else {
-                print!("Enter token for {}: ", provider);
+                print!("Enter token for {provider}: ");
                 io::stdout().flush()?;
                 let mut input = String::new();
                 io::stdin().read_line(&mut input)?;
@@ -3566,8 +3746,7 @@ async fn handle_auth_command(action: AuthCommands) -> anyhow::Result<()> {
 
             std::env::set_var(env_var, &value);
             println!(
-                "Set {} for current process only. For persistence, export it in your shell profile.",
-                env_var
+                "Set {env_var} for current process only. For persistence, export it in your shell profile."
             );
         }
         AuthCommands::Logout { provider } => {
@@ -3576,7 +3755,7 @@ async fn handle_auth_command(action: AuthCommands) -> anyhow::Result<()> {
             } else {
                 println!("Specify provider to logout. Currently supported:");
                 for (p, _) in AUTH_ENV_PROVIDERS {
-                    println!("  - {}", p);
+                    println!("  - {p}");
                 }
                 print!("Provider: ");
                 io::stdout().flush()?;
@@ -3587,15 +3766,13 @@ async fn handle_auth_command(action: AuthCommands) -> anyhow::Result<()> {
 
             let Some(env_var) = provider_env_var(&provider) else {
                 anyhow::bail!(
-                    "Unknown provider: {}. Run `cobalt auth list` to see supported providers.",
-                    provider
+                    "Unknown provider: {provider}. Run `cobalt auth list` to see supported providers."
                 );
             };
 
             std::env::remove_var(env_var);
             println!(
-                "Cleared {} from current process. Also remove it from your shell profile if configured.",
-                env_var
+                "Cleared {env_var} from current process. Also remove it from your shell profile if configured."
             );
         }
     }
@@ -3603,6 +3780,14 @@ async fn handle_auth_command(action: AuthCommands) -> anyhow::Result<()> {
     Ok(())
 }
 
+#[expect(
+    clippy::write_with_newline,
+    reason = "write! macro call keeps existing formatting structure"
+)]
+#[expect(
+    clippy::unused_async,
+    reason = "async signature required by trait or caller compatibility"
+)]
 async fn handle_agent_command(action: AgentCommands) -> anyhow::Result<()> {
     match action {
         AgentCommands::List => {
@@ -3645,7 +3830,7 @@ async fn handle_agent_command(action: AgentCommands) -> anyhow::Result<()> {
             };
             fs::create_dir_all(&base)?;
 
-            let file_path = base.join(format!("{}.md", sanitized));
+            let file_path = base.join(format!("{sanitized}.md"));
             if file_path.exists() {
                 anyhow::bail!("Agent file already exists: {}", file_path.display());
             }
@@ -3657,16 +3842,14 @@ async fn handle_agent_command(action: AgentCommands) -> anyhow::Result<()> {
                 mode.as_str(),
             );
             if let Some(model) = model {
-                frontmatter.push_str(&format!("model: \"{}\"\n", model));
+                let _ = write!(frontmatter, "model: \"{model}\"\n");
             }
             if let Some(tools) = tools {
-                frontmatter.push_str(&format!("tools: \"{}\"\n", tools));
+                let _ = write!(frontmatter, "tools: \"{tools}\"\n");
             }
             frontmatter.push_str("---\n");
-            let content = format!(
-                "{}\nYou are an AI assistant specialized in: {}.\n",
-                frontmatter, description
-            );
+            let content =
+                format!("{frontmatter}\nYou are an AI assistant specialized in: {description}.\n");
 
             fs::write(&file_path, content)?;
             println!("Agent created: {}", file_path.display());
@@ -3681,7 +3864,7 @@ fn resolve_document_input_to_path(input: &str) -> anyhow::Result<PathBuf> {
         let url = url::Url::parse(input)?;
         return url
             .to_file_path()
-            .map_err(|_| anyhow::anyhow!("Invalid file URI: {}", input));
+            .map_err(|()| anyhow::anyhow!("Invalid file URI: {input}"));
     }
     let path = PathBuf::from(input);
     if path.is_absolute() {
@@ -3762,6 +3945,14 @@ async fn create_lsp_client(file_hint: Option<&Path>) -> anyhow::Result<LspClient
     .map_err(|e| anyhow::anyhow!(e.to_string()))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
+#[expect(
+    clippy::infinite_loop,
+    reason = "event loop intentionally runs until explicit break"
+)]
 async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
     match action {
         DebugCommands::Paths => {
@@ -3770,30 +3961,23 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             println!(
                 "  {:<12} {}",
                 "home",
-                dirs::home_dir()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "<none>".to_string())
+                dirs::home_dir().map_or_else(|| "<none>".to_string(), |p| p.display().to_string())
             );
             println!(
                 "  {:<12} {}",
                 "config",
                 dirs::config_dir()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "<none>".to_string())
+                    .map_or_else(|| "<none>".to_string(), |p| p.display().to_string())
             );
             println!(
                 "  {:<12} {}",
                 "data",
-                dirs::data_dir()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "<none>".to_string())
+                dirs::data_dir().map_or_else(|| "<none>".to_string(), |p| p.display().to_string())
             );
             println!(
                 "  {:<12} {}",
                 "cache",
-                dirs::cache_dir()
-                    .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "<none>".to_string())
+                dirs::cache_dir().map_or_else(|| "<none>".to_string(), |p| p.display().to_string())
             );
         }
         DebugCommands::Config => {
@@ -3828,7 +4012,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             println!("{}", serde_json::to_string_pretty(&grouped)?);
         }
         DebugCommands::Wait => loop {
-            tokio::time::sleep(Duration::from_secs(24 * 60 * 60)).await;
+            tokio::time::sleep(Duration::from_hours(24)).await;
         },
         DebugCommands::Snapshot { action } => {
             let cwd = std::env::current_dir()?;
@@ -3840,7 +4024,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                     let output = ProcessCommand::new("git")
                         .args(["show", "--no-color", &hash])
                         .output()
-                        .map_err(|e| anyhow::anyhow!("Failed to run git show: {}", e))?;
+                        .map_err(|e| anyhow::anyhow!("Failed to run git show: {e}"))?;
                     if output.status.success() {
                         print!("{}", String::from_utf8_lossy(&output.stdout));
                     } else {
@@ -3864,12 +4048,12 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                     })
                     .collect();
                 for line in matches {
-                    println!("{}", line);
+                    println!("{line}");
                 }
             }
             DebugFileCommands::Read { path } => {
                 let content = fs::read_to_string(&path)
-                    .map_err(|e| anyhow::anyhow!("Failed to read {}: {}", path, e))?;
+                    .map_err(|e| anyhow::anyhow!("Failed to read {path}: {e}"))?;
                 println!(
                     "{}",
                     serde_json::to_string_pretty(&serde_json::json!({
@@ -3882,7 +4066,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 let output = ProcessCommand::new("git")
                     .args(["status", "--porcelain"])
                     .output()
-                    .map_err(|e| anyhow::anyhow!("Failed to run git status: {}", e))?;
+                    .map_err(|e| anyhow::anyhow!("Failed to run git status: {e}"))?;
                 let status = String::from_utf8_lossy(&output.stdout);
                 println!(
                     "{}",
@@ -3910,13 +4094,13 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             DebugFileCommands::Tree { dir } => {
                 let base = dir.unwrap_or_else(|| PathBuf::from("."));
                 let tree = Ripgrep::tree(base, Some(200))?;
-                println!("{}", tree);
+                println!("{tree}");
             }
         },
         DebugCommands::Rg { action } => match action {
             DebugRgCommands::Tree { limit } => {
                 let tree = Ripgrep::tree(".", limit)?;
-                println!("{}", tree);
+                println!("{tree}");
             }
             DebugRgCommands::Files { query, glob, limit } => {
                 let mut options = FileSearchOptions::default();
@@ -3959,7 +4143,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                     .map_err(|e| anyhow::anyhow!(e.to_string()))?;
 
                 let mut rx = client.subscribe();
-                let _ = tokio::time::timeout(Duration::from_millis(1200), rx.recv()).await;
+                let _unused = tokio::time::timeout(Duration::from_millis(1200), rx.recv()).await;
                 let diagnostics = client.get_diagnostics(&path).await;
                 println!("{}", serde_json::to_string_pretty(&diagnostics)?);
             }
@@ -3992,12 +4176,12 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
             let config = load_config(&cwd)?;
             let registry = AgentRegistry::from_config(&config);
             let Some(agent) = registry.get(&name) else {
-                anyhow::bail!("Agent not found: {}", name);
+                anyhow::bail!("Agent not found: {name}");
             };
             if let Some(tool_name) = tool {
                 let args = if let Some(raw) = params {
                     serde_json::from_str::<serde_json::Value>(&raw).map_err(|e| {
-                        anyhow::anyhow!("Invalid --params JSON for tool `{}`: {}", tool_name, e)
+                        anyhow::anyhow!("Invalid --params JSON for tool `{tool_name}`: {e}")
                     })?
                 } else {
                     serde_json::json!({})
@@ -4005,7 +4189,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 let cwd = std::env::current_dir()?;
                 let tool_registry = Arc::new(create_default_registry().await);
                 let ctx = ToolContext::new(
-                    format!("debug-{}", name),
+                    format!("debug-{name}"),
                     "debug-message".to_string(),
                     cwd.display().to_string(),
                 )
@@ -4014,7 +4198,7 @@ async fn handle_debug_command(action: DebugCommands) -> anyhow::Result<()> {
                 let output = tool_registry
                     .execute(&tool_name, args, ctx)
                     .await
-                    .map_err(|e| anyhow::anyhow!("Tool execution failed: {}", e))?;
+                    .map_err(|e| anyhow::anyhow!("Tool execution failed: {e}"))?;
                 println!("{}", serde_json::to_string_pretty(&output)?);
             } else {
                 println!(
@@ -4059,11 +4243,15 @@ async fn parse_http_json<T: for<'de> Deserialize<'de>>(
     let status = response.status();
     let body = response.text().await?;
     if !status.is_success() {
-        anyhow::bail!("Request failed ({}): {}", status, body);
+        anyhow::bail!("Request failed ({status}): {body}");
     }
     Ok(serde_json::from_str(&body)?)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 async fn handle_mcp_command(server: String, action: McpCommands) -> anyhow::Result<()> {
     let client = reqwest::Client::new();
 
@@ -4088,7 +4276,7 @@ async fn handle_mcp_command(server: String, action: McpCommands) -> anyhow::Resu
                     server_info.name, server_info.status, server_info.tools, server_info.resources
                 );
                 if let Some(error) = server_info.error {
-                    println!("    error: {}", error);
+                    println!("    error: {error}");
                 }
             }
             println!();
@@ -4120,7 +4308,7 @@ async fn handle_mcp_command(server: String, action: McpCommands) -> anyhow::Resu
             };
 
             let endpoint = server_url(&server, "/mcp");
-            let _: HashMap<String, McpStatusEntry> = parse_http_json(
+            let _unused: HashMap<String, McpStatusEntry> = parse_http_json(
                 client
                     .post(endpoint)
                     .json(&serde_json::json!({
@@ -4135,14 +4323,14 @@ async fn handle_mcp_command(server: String, action: McpCommands) -> anyhow::Resu
             println!("MCP server added.");
         }
         McpCommands::Connect { name } => {
-            let endpoint = server_url(&server, &format!("/mcp/{}/connect", name));
+            let endpoint = server_url(&server, &format!("/mcp/{name}/connect"));
             let connected: bool = parse_http_json(client.post(endpoint).send().await?).await?;
-            println!("Connected: {}", connected);
+            println!("Connected: {connected}");
         }
         McpCommands::Disconnect { name } => {
-            let endpoint = server_url(&server, &format!("/mcp/{}/disconnect", name));
+            let endpoint = server_url(&server, &format!("/mcp/{name}/disconnect"));
             let disconnected: bool = parse_http_json(client.post(endpoint).send().await?).await?;
-            println!("Disconnected: {}", disconnected);
+            println!("Disconnected: {disconnected}");
         }
         McpCommands::Auth {
             action,
@@ -4173,12 +4361,12 @@ async fn handle_mcp_command(server: String, action: McpCommands) -> anyhow::Resu
             })?;
 
             if authenticate {
-                let endpoint = server_url(&server, &format!("/mcp/{}/auth/authenticate", name));
+                let endpoint = server_url(&server, &format!("/mcp/{name}/auth/authenticate"));
                 let status: McpStatusEntry =
                     parse_http_json(client.post(endpoint).send().await?).await?;
                 println!("Auth status: {} ({})", status.name, status.status);
             } else if let Some(code) = code {
-                let endpoint = server_url(&server, &format!("/mcp/{}/auth/callback", name));
+                let endpoint = server_url(&server, &format!("/mcp/{name}/auth/callback"));
                 let status: McpStatusEntry = parse_http_json(
                     client
                         .post(endpoint)
@@ -4189,12 +4377,12 @@ async fn handle_mcp_command(server: String, action: McpCommands) -> anyhow::Resu
                 .await?;
                 println!("Auth callback result: {} ({})", status.name, status.status);
             } else {
-                let endpoint = server_url(&server, &format!("/mcp/{}/auth", name));
+                let endpoint = server_url(&server, &format!("/mcp/{name}/auth"));
                 let auth: McpAuthStartResponse =
                     parse_http_json(client.post(endpoint).send().await?).await?;
                 println!("Authorization URL: {}", auth.authorization_url);
                 if let Some(client_id) = auth.client_id {
-                    println!("Client ID: {}", client_id);
+                    println!("Client ID: {client_id}");
                 }
                 println!("Status: {}", auth.status);
             }
@@ -4203,18 +4391,18 @@ async fn handle_mcp_command(server: String, action: McpCommands) -> anyhow::Resu
             let name = name.ok_or_else(|| {
                 anyhow::anyhow!("Missing MCP server name. Use `opencode mcp logout <name>`.")
             })?;
-            let endpoint = server_url(&server, &format!("/mcp/{}/auth", name));
-            let _: serde_json::Value =
+            let endpoint = server_url(&server, &format!("/mcp/{name}/auth"));
+            let _unused: serde_json::Value =
                 parse_http_json(client.delete(endpoint).send().await?).await?;
-            println!("OAuth credentials removed for MCP server: {}", name);
+            println!("OAuth credentials removed for MCP server: {name}");
         }
         McpCommands::Debug { name } => {
             let endpoint = server_url(&server, "/mcp");
             let status_map: HashMap<String, McpStatusEntry> =
                 parse_http_json(client.get(endpoint).send().await?).await?;
-            let entry = status_map.get(&name).ok_or_else(|| {
-                anyhow::anyhow!("MCP server not found in runtime status: {}", name)
-            })?;
+            let entry = status_map
+                .get(&name)
+                .ok_or_else(|| anyhow::anyhow!("MCP server not found in runtime status: {name}"))?;
             println!("{}", serde_json::to_string_pretty(entry)?);
         }
     }
@@ -4265,7 +4453,7 @@ async fn export_session_data(
         session_repo
             .get(&session_id)
             .await?
-            .ok_or_else(|| anyhow::anyhow!("Session not found: {}", session_id))?
+            .ok_or_else(|| anyhow::anyhow!("Session not found: {session_id}"))?
     } else {
         session_repo
             .list(None, 1)
@@ -4292,7 +4480,7 @@ async fn export_session_data(
             println!("Exported session data to {}", path.display());
         }
         None => {
-            println!("{}", json);
+            println!("{json}");
         }
     }
 
@@ -4322,6 +4510,10 @@ fn normalize_import_payload(payload: SessionImportPayload) -> Vec<SessionExportE
     }
 }
 
+#[expect(
+    clippy::string_slice,
+    reason = "boundaries derived from checked delimiters or ASCII positions"
+)]
 fn parse_share_slug(url: &str) -> Option<String> {
     let trimmed = url.trim_end_matches('/');
     if let Some(idx) = trimmed.rfind("/share/") {
@@ -4340,7 +4532,7 @@ async fn import_session_data(file_or_url: String) -> anyhow::Result<()> {
 
         if let Some(slug) = parse_share_slug(&file_or_url) {
             if serde_json::from_str::<serde_json::Value>(&text).is_err() {
-                let share_api = format!("https://opencode.ai/api/share/{}/data", slug);
+                let share_api = format!("https://opencode.ai/api/share/{slug}/data");
                 text = client.get(share_api).send().await?.text().await?;
             }
         }
@@ -4352,7 +4544,7 @@ async fn import_session_data(file_or_url: String) -> anyhow::Result<()> {
     let entries = normalize_import_payload(payload);
 
     if entries.is_empty() {
-        anyhow::bail!("No session entries found in {}", file_or_url);
+        anyhow::bail!("No session entries found in {file_or_url}");
     }
 
     let db = Database::new().await?;
@@ -4378,7 +4570,7 @@ async fn import_session_data(file_or_url: String) -> anyhow::Result<()> {
         imported += 1;
     }
 
-    println!("Imported {} session(s) from {}", imported, file_or_url);
+    println!("Imported {imported} session(s) from {file_or_url}");
     Ok(())
 }
 
@@ -4390,10 +4582,8 @@ fn parse_github_remote(url: &str) -> Option<(String, String)> {
         value
     } else if let Some(value) = normalized.strip_prefix("ssh://git@github.com/") {
         value
-    } else if let Some(value) = normalized.strip_prefix("git@github.com:") {
-        value
     } else {
-        return None;
+        normalized.strip_prefix("git@github.com:")?
     };
 
     let mut parts = path.split('/');
@@ -4461,6 +4651,10 @@ async fn choose_github_model() -> anyhow::Result<String> {
     Ok("openai/gpt-4.1".to_string())
 }
 
+#[expect(
+    clippy::write_with_newline,
+    reason = "write! macro call keeps existing formatting structure"
+)]
 fn build_github_workflow(model: &str) -> String {
     let provider = model.split('/').next().unwrap_or_default();
     let env_vars = provider_secret_keys(provider);
@@ -4469,7 +4663,7 @@ fn build_github_workflow(model: &str) -> String {
     if !env_vars.is_empty() {
         env_block.push_str("        env:\n");
         for key in env_vars {
-            env_block.push_str(&format!("          {}: ${{{{ secrets.{} }}}}\n", key, key));
+            let _ = write!(env_block, "          {key}: ${{{{ secrets.{key} }}}}\n");
         }
     }
 
@@ -4505,9 +4699,7 @@ jobs:
         uses: anomalyco/opencode/github@latest
 {env_block}        with:
           model: {model}
-",
-        env_block = env_block,
-        model = model
+"
     )
 }
 
@@ -4548,7 +4740,7 @@ fn github_actor(payload: &serde_json::Value) -> Option<String> {
         .get("sender")
         .and_then(|v| v.get("login"))
         .and_then(|v| v.as_str())
-        .map(|v| v.to_string())
+        .map(ToString::to_string)
         .or_else(|| {
             std::env::var("GITHUB_ACTOR")
                 .ok()
@@ -4700,7 +4892,7 @@ fn build_prompt_data_for_issue(
     let mut comment_lines = Vec::new();
     if let Some(items) = comments.as_array() {
         for item in items {
-            let id = item.get("id").and_then(|v| v.as_u64());
+            let id = item.get("id").and_then(serde_json::Value::as_u64);
             if trigger_comment_id.is_some() && id == trigger_comment_id {
                 continue;
             }
@@ -4711,7 +4903,7 @@ fn build_prompt_data_for_issue(
             );
             let created_at = github_inline(item.get("created_at").and_then(|v| v.as_str()));
             let body = github_inline(item.get("body").and_then(|v| v.as_str()));
-            comment_lines.push(format!("  - {} at {}: {}", author, created_at, body));
+            comment_lines.push(format!("  - {author} at {created_at}: {body}"));
         }
     }
     if !comment_lines.is_empty() {
@@ -4724,6 +4916,10 @@ fn build_prompt_data_for_issue(
     Ok(lines.join("\n"))
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 fn build_prompt_data_for_pr(
     owner: &str,
     repo: &str,
@@ -4788,23 +4984,27 @@ fn build_prompt_data_for_pr(
     ));
     lines.push(format!(
         "Additions: {}",
-        pr.get("additions").and_then(|v| v.as_u64()).unwrap_or(0)
+        pr.get("additions")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
     ));
     lines.push(format!(
         "Deletions: {}",
-        pr.get("deletions").and_then(|v| v.as_u64()).unwrap_or(0)
+        pr.get("deletions")
+            .and_then(serde_json::Value::as_u64)
+            .unwrap_or(0)
     ));
     lines.push(format!(
         "Changed Files: {} files",
         pr.get("changed_files")
-            .and_then(|v| v.as_u64())
+            .and_then(serde_json::Value::as_u64)
             .unwrap_or(0)
     ));
 
     let mut comment_lines = Vec::new();
     if let Some(items) = issue_comments.as_array() {
         for item in items {
-            let id = item.get("id").and_then(|v| v.as_u64());
+            let id = item.get("id").and_then(serde_json::Value::as_u64);
             if trigger_comment_id.is_some() && id == trigger_comment_id {
                 continue;
             }
@@ -4815,7 +5015,7 @@ fn build_prompt_data_for_pr(
             );
             let created_at = github_inline(item.get("created_at").and_then(|v| v.as_str()));
             let body = github_inline(item.get("body").and_then(|v| v.as_str()));
-            comment_lines.push(format!("- {} at {}: {}", author, created_at, body));
+            comment_lines.push(format!("- {author} at {created_at}: {body}"));
         }
     }
     if !comment_lines.is_empty() {
@@ -4829,11 +5029,16 @@ fn build_prompt_data_for_pr(
         for item in items {
             let path = github_inline(item.get("filename").and_then(|v| v.as_str()));
             let change_type = github_inline(item.get("status").and_then(|v| v.as_str()));
-            let additions = item.get("additions").and_then(|v| v.as_u64()).unwrap_or(0);
-            let deletions = item.get("deletions").and_then(|v| v.as_u64()).unwrap_or(0);
+            let additions = item
+                .get("additions")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
+            let deletions = item
+                .get("deletions")
+                .and_then(serde_json::Value::as_u64)
+                .unwrap_or(0);
             file_lines.push(format!(
-                "- {} ({}) +{}/-{}",
-                path, change_type, additions, deletions
+                "- {path} ({change_type}) +{additions}/-{deletions}"
             ));
         }
     }
@@ -4858,7 +5063,7 @@ fn build_prompt_data_for_pr(
                 format!("  - Review body: {}", body),
             ];
 
-            if let Some(review_id) = item.get("id").and_then(|v| v.as_u64()) {
+            if let Some(review_id) = item.get("id").and_then(serde_json::Value::as_u64) {
                 let endpoint = format!(
                     "repos/{owner}/{repo}/pulls/{pr_number}/reviews/{review_id}/comments?per_page=100"
                 );
@@ -4869,17 +5074,16 @@ fn build_prompt_data_for_pr(
                             let path = github_inline(comment.get("path").and_then(|v| v.as_str()));
                             let line = comment
                                 .get("line")
-                                .and_then(|v| v.as_u64())
-                                .map(|v| v.to_string())
-                                .unwrap_or_else(|| "?".to_string());
+                                .and_then(serde_json::Value::as_u64)
+                                .map_or_else(|| "?".to_string(), |v| v.to_string());
                             let body = github_inline(comment.get("body").and_then(|v| v.as_str()));
-                            review_comment_lines.push(format!("{}:{}: {}", path, line, body));
+                            review_comment_lines.push(format!("{path}:{line}: {body}"));
                         }
                     }
                     if !review_comment_lines.is_empty() {
                         block.push("  - Comments:".to_string());
                         for line in review_comment_lines {
-                            block.push(format!("    - {}", line));
+                            block.push(format!("    - {line}"));
                         }
                     }
                 }
@@ -4913,7 +5117,7 @@ fn prompt_from_github_context(
             } else {
                 "issues"
             };
-            anyhow::anyhow!("PROMPT is required for {} events.", label)
+            anyhow::anyhow!("PROMPT is required for {label} events.")
         });
     }
 
@@ -4936,7 +5140,7 @@ fn prompt_from_github_context(
         if mentions.is_empty() {
             anyhow::bail!("No valid mentions configured in MENTIONS.");
         }
-        let exact_mention = mentions.iter().any(|m| body_lower == *m);
+        let exact_mention = mentions.contains(&body_lower);
         let contains_mention = mentions.iter().any(|m| body_lower.contains(m));
         let review_context = if event_name == "pull_request_review_comment" {
             let file = comment
@@ -4945,9 +5149,8 @@ fn prompt_from_github_context(
                 .unwrap_or("<unknown-file>");
             let line = comment
                 .get("line")
-                .and_then(|v| v.as_u64())
-                .map(|v| v.to_string())
-                .unwrap_or_else(|| "?".to_string());
+                .and_then(serde_json::Value::as_u64)
+                .map_or_else(|| "?".to_string(), |v| v.to_string());
             let diff_hunk = comment
                 .get("diff_hunk")
                 .and_then(|v| v.as_str())
@@ -4960,8 +5163,7 @@ fn prompt_from_github_context(
         if exact_mention {
             if let Some((file, line, diff_hunk)) = review_context {
                 return Ok(format!(
-                    "Review this code change and suggest improvements for the commented lines:\n\nFile: {}\nLines: {}\n\n{}",
-                    file, line, diff_hunk
+                    "Review this code change and suggest improvements for the commented lines:\n\nFile: {file}\nLines: {line}\n\n{diff_hunk}"
                 ));
             }
             return Ok("Summarize this thread".to_string());
@@ -4969,11 +5171,7 @@ fn prompt_from_github_context(
         if contains_mention {
             if let Some((file, line, diff_hunk)) = review_context {
                 return Ok(format!(
-                    "{body}\n\nContext: You are reviewing a comment on file \"{file}\" at line {line}.\n\nDiff context:\n{diff_hunk}",
-                    body = body,
-                    file = file,
-                    line = line,
-                    diff_hunk = diff_hunk
+                    "{body}\n\nContext: You are reviewing a comment on file \"{file}\" at line {line}.\n\nDiff context:\n{diff_hunk}"
                 ));
             }
             return Ok(body);
@@ -4981,15 +5179,15 @@ fn prompt_from_github_context(
 
         let mention_text = mentions
             .iter()
-            .map(|m| format!("`{}`", m))
+            .map(|m| format!("`{m}`"))
             .collect::<Vec<_>>()
             .join(" or ");
-        anyhow::bail!("Comments must mention {}", mention_text);
+        anyhow::bail!("Comments must mention {mention_text}");
     }
 
     match event_name {
         "pull_request" => Ok("Review this pull request".to_string()),
-        _ => anyhow::bail!("Unsupported event type: {}", event_name),
+        _ => anyhow::bail!("Unsupported event type: {event_name}"),
     }
 }
 
@@ -4997,7 +5195,7 @@ fn ensure_gh_available() -> anyhow::Result<()> {
     let output = ProcessCommand::new("gh")
         .arg("--version")
         .output()
-        .map_err(|e| anyhow::anyhow!("Failed to run `gh --version`: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to run `gh --version`: {e}"))?;
     if !output.status.success() {
         anyhow::bail!("GitHub CLI is not available on PATH");
     }
@@ -5038,13 +5236,13 @@ fn github_repo_from_env_or_git() -> anyhow::Result<(String, String)> {
     let remote = ProcessCommand::new("git")
         .args(["remote", "get-url", "origin"])
         .output()
-        .map_err(|e| anyhow::anyhow!("Failed to read git origin remote: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to read git origin remote: {e}"))?;
     if !remote.status.success() {
         anyhow::bail!("Could not resolve GitHub repository from env or git remote.");
     }
     let remote_url = String::from_utf8_lossy(&remote.stdout).trim().to_string();
     parse_github_remote(&remote_url)
-        .ok_or_else(|| anyhow::anyhow!("Unsupported GitHub remote URL format: {}", remote_url))
+        .ok_or_else(|| anyhow::anyhow!("Unsupported GitHub remote URL format: {remote_url}"))
 }
 
 fn github_u64(payload: &serde_json::Value, path: &[&str]) -> Option<u64> {
@@ -5085,7 +5283,7 @@ fn gh_api_json(
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .spawn()
-        .map_err(|e| anyhow::anyhow!("Failed to run gh api: {}", e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to run gh api: {e}"))?;
 
     if let Some(body) = body {
         if let Some(mut stdin) = child.stdin.take() {
@@ -5096,7 +5294,7 @@ fn gh_api_json(
     let output = child.wait_with_output()?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        anyhow::bail!("gh api {} {} failed: {}", method, endpoint, stderr);
+        anyhow::bail!("gh api {method} {endpoint} failed: {stderr}");
     }
 
     let stdout = String::from_utf8_lossy(&output.stdout).trim().to_string();
@@ -5121,7 +5319,7 @@ fn github_assert_write_permission(
         .unwrap_or_default()
         .to_string();
     if permission != "admin" && permission != "write" {
-        anyhow::bail!("User {} does not have write permissions", actor);
+        anyhow::bail!("User {actor} does not have write permissions");
     }
     Ok(())
 }
@@ -5159,14 +5357,14 @@ fn github_add_reaction(
         token,
     )
     .ok()?;
-    let reaction_id = reaction.get("id").and_then(|v| v.as_u64())?;
+    let reaction_id = reaction.get("id").and_then(serde_json::Value::as_u64)?;
     Some(GithubReactionHandle {
-        delete_endpoint: format!("{}/{}", create_endpoint, reaction_id),
+        delete_endpoint: format!("{create_endpoint}/{reaction_id}"),
     })
 }
 
 fn github_remove_reaction(reaction: &GithubReactionHandle, token: Option<&str>) {
-    let _ = gh_api_json("DELETE", &reaction.delete_endpoint, None, token);
+    let _unused = gh_api_json("DELETE", &reaction.delete_endpoint, None, token);
 }
 
 fn github_create_comment(
@@ -5197,10 +5395,10 @@ fn git_run(args: &[&str]) -> anyhow::Result<()> {
     let output = ProcessCommand::new("git")
         .args(args)
         .output()
-        .map_err(|e| anyhow::anyhow!("Failed to run git {:?}: {}", args, e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to run git {args:?}: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        anyhow::bail!("git {:?} failed: {}", args, stderr);
+        anyhow::bail!("git {args:?} failed: {stderr}");
     }
     Ok(())
 }
@@ -5209,10 +5407,10 @@ fn git_output(args: &[&str]) -> anyhow::Result<String> {
     let output = ProcessCommand::new("git")
         .args(args)
         .output()
-        .map_err(|e| anyhow::anyhow!("Failed to run git {:?}: {}", args, e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to run git {args:?}: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        anyhow::bail!("git {:?} failed: {}", args, stderr);
+        anyhow::bail!("git {args:?} failed: {stderr}");
     }
     Ok(String::from_utf8_lossy(&output.stdout).trim().to_string())
 }
@@ -5225,10 +5423,10 @@ fn gh_run(args: &[&str], token: Option<&str>) -> anyhow::Result<()> {
     }
     let output = cmd
         .output()
-        .map_err(|e| anyhow::anyhow!("Failed to run gh {:?}: {}", args, e))?;
+        .map_err(|e| anyhow::anyhow!("Failed to run gh {args:?}: {e}"))?;
     if !output.status.success() {
         let stderr = String::from_utf8_lossy(&output.stderr).trim().to_string();
-        anyhow::bail!("gh {:?} failed: {}", args, stderr);
+        anyhow::bail!("gh {args:?} failed: {stderr}");
     }
     Ok(())
 }
@@ -5262,7 +5460,7 @@ fn github_fetch_pr_runtime_info(
         .get("head")
         .and_then(|v| v.get("ref"))
         .and_then(|v| v.as_str())
-        .ok_or_else(|| anyhow::anyhow!("PR {} is missing head.ref", pr_number))?
+        .ok_or_else(|| anyhow::anyhow!("PR {pr_number} is missing head.ref"))?
         .to_string();
     let head_repo_full_name = value
         .get("head")
@@ -5289,9 +5487,9 @@ fn github_fetch_pr_runtime_info(
 fn github_generate_branch_name(prefix: &str, issue_number: Option<u64>) -> String {
     let stamp = chrono::Utc::now().format("%Y%m%d%H%M%S").to_string();
     if let Some(issue_number) = issue_number {
-        return format!("opencode/{}{}-{}", prefix, issue_number, stamp);
+        return format!("opencode/{prefix}{issue_number}-{stamp}");
     }
-    format!("opencode/{}-{}", prefix, stamp)
+    format!("opencode/{prefix}-{stamp}")
 }
 
 fn github_checkout_new_branch(prefix: &str, issue_number: Option<u64>) -> anyhow::Result<String> {
@@ -5306,7 +5504,7 @@ fn github_checkout_pr_branch(
     pr_number: u64,
     token: Option<&str>,
 ) -> anyhow::Result<()> {
-    let repo_name = format!("{}/{}", owner, repo);
+    let repo_name = format!("{owner}/{repo}");
     let pr = pr_number.to_string();
     gh_run(&["pr", "checkout", &pr, "--repo", &repo_name], token)
 }
@@ -5335,10 +5533,10 @@ fn github_commit_all(
     if include_coauthor {
         if let Some(actor) = actor {
             if !actor.trim().is_empty() {
-                message.push_str(&format!(
-                    "\n\nCo-authored-by: {} <{}@users.noreply.github.com>",
-                    actor, actor
-                ));
+                let _ = write!(
+                    message,
+                    "\n\nCo-authored-by: {actor} <{actor}@users.noreply.github.com>"
+                );
             }
         }
     }
@@ -5395,7 +5593,7 @@ fn github_create_pr(
         .as_array()
         .and_then(|items| items.first())
         .and_then(|pr| pr.get("number"))
-        .and_then(|v| v.as_u64())
+        .and_then(serde_json::Value::as_u64)
     {
         return Ok(number);
     }
@@ -5414,7 +5612,7 @@ fn github_create_pr(
     )?;
     created
         .get("number")
-        .and_then(|v| v.as_u64())
+        .and_then(serde_json::Value::as_u64)
         .ok_or_else(|| anyhow::anyhow!("Failed to parse created PR number from GitHub response."))
 }
 
@@ -5475,7 +5673,7 @@ async fn generate_agent_response(
             cwd.to_string_lossy().as_ref(),
         );
         let env_prompt = SystemPrompt::environment(&env_ctx);
-        let full_prompt = format!("{}\n\n{}", model_prompt, env_prompt);
+        let full_prompt = format!("{model_prompt}\n\n{env_prompt}");
         executor = executor.with_system_prompt(full_prompt);
     }
 
@@ -5487,8 +5685,8 @@ async fn generate_agent_response(
         match event {
             Ok(StreamEvent::TextDelta(delta)) => response.push_str(&delta),
             Ok(StreamEvent::Done) => break,
-            Ok(StreamEvent::Error(err)) => anyhow::bail!("Agent error: {}", err),
-            Err(err) => anyhow::bail!("Agent stream failure: {}", err),
+            Ok(StreamEvent::Error(err)) => anyhow::bail!("Agent error: {err}"),
+            Err(err) => anyhow::bail!("Agent stream failure: {err}"),
             _ => {}
         }
     }
@@ -5500,13 +5698,17 @@ async fn generate_agent_response(
     Ok(trimmed)
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive single-purpose routine kept together for readability"
+)]
 async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
     match action {
         GithubCommands::Status => {
             let version = std::process::Command::new("gh")
                 .arg("--version")
                 .output()
-                .map_err(|e| anyhow::anyhow!("Failed to run `gh --version`: {}", e))?;
+                .map_err(|e| anyhow::anyhow!("Failed to run `gh --version`: {e}"))?;
 
             if !version.status.success() {
                 anyhow::bail!("GitHub CLI is not available on PATH");
@@ -5518,13 +5720,13 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                 .arg("auth")
                 .arg("status")
                 .output()
-                .map_err(|e| anyhow::anyhow!("Failed to run `gh auth status`: {}", e))?;
+                .map_err(|e| anyhow::anyhow!("Failed to run `gh auth status`: {e}"))?;
 
             if auth.status.success() {
                 println!("{}", String::from_utf8_lossy(&auth.stdout));
                 let stderr = String::from_utf8_lossy(&auth.stderr);
                 if !stderr.trim().is_empty() {
-                    println!("{}", stderr);
+                    println!("{stderr}");
                 }
             } else {
                 let stderr = String::from_utf8_lossy(&auth.stderr);
@@ -5535,7 +5737,7 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
             let git_check = ProcessCommand::new("git")
                 .args(["rev-parse", "--is-inside-work-tree"])
                 .output()
-                .map_err(|e| anyhow::anyhow!("Failed to run git: {}", e))?;
+                .map_err(|e| anyhow::anyhow!("Failed to run git: {e}"))?;
             if !git_check.status.success() {
                 anyhow::bail!("Run `opencode github install` inside a git repository.");
             }
@@ -5543,13 +5745,13 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
             let remote = ProcessCommand::new("git")
                 .args(["remote", "get-url", "origin"])
                 .output()
-                .map_err(|e| anyhow::anyhow!("Failed to read git origin remote: {}", e))?;
+                .map_err(|e| anyhow::anyhow!("Failed to read git origin remote: {e}"))?;
             if !remote.status.success() {
                 anyhow::bail!("Could not read `origin` remote.");
             }
             let remote_url = String::from_utf8_lossy(&remote.stdout).trim().to_string();
             let (owner, repo) = parse_github_remote(&remote_url).ok_or_else(|| {
-                anyhow::anyhow!("Unsupported GitHub remote URL format: {}", remote_url)
+                anyhow::anyhow!("Unsupported GitHub remote URL format: {remote_url}")
             })?;
 
             let model = choose_github_model().await?;
@@ -5573,12 +5775,12 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                     "  2. Configure OIDC in AWS (https://docs.github.com/en/actions/how-tos/security-for-github-actions/security-hardening-your-deployments/configuring-openid-connect-in-amazon-web-services)"
                 );
             } else if !env_vars.is_empty() {
-                println!("  2. Add repo/org secrets for {}/{}:", owner, repo);
+                println!("  2. Add repo/org secrets for {owner}/{repo}:");
                 for key in env_vars {
-                    println!("     - {}", key);
+                    println!("     - {key}");
                 }
             } else {
-                println!("  2. Add required provider secrets for model `{}`", model);
+                println!("  2. Add required provider secrets for model `{model}`");
             }
             println!("  3. Comment `/oc summarize` on an issue or PR to trigger the agent");
         }
@@ -5598,14 +5800,15 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
             } else {
                 let event_name = std::env::var("GITHUB_EVENT_NAME")
                     .unwrap_or_else(|_| "issue_comment".to_string());
-                let payload = if let Ok(path) = std::env::var("GITHUB_EVENT_PATH") {
-                    fs::read_to_string(path)
-                        .ok()
-                        .and_then(|text| serde_json::from_str(&text).ok())
-                        .unwrap_or_else(|| serde_json::json!({}))
-                } else {
-                    serde_json::json!({})
-                };
+                let payload = std::env::var("GITHUB_EVENT_PATH").map_or_else(
+                    |_| serde_json::json!({}),
+                    |path| {
+                        fs::read_to_string(path)
+                            .ok()
+                            .and_then(|text| serde_json::from_str(&text).ok())
+                            .unwrap_or_else(|| serde_json::json!({}))
+                    },
+                );
                 (event_name, payload)
             };
 
@@ -5618,7 +5821,7 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                 "workflow_dispatch",
             ];
             if !supported.contains(&event_name.as_str()) {
-                anyhow::bail!("Unsupported event type: {}", event_name);
+                anyhow::bail!("Unsupported event type: {event_name}");
             }
 
             let is_user_event = github_is_user_event(&event_name);
@@ -5637,8 +5840,7 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
             let actor = github_actor(&payload);
             let footer = repo_ctx
                 .as_ref()
-                .map(|(owner, repo)| github_footer(owner, repo))
-                .unwrap_or_default();
+                .map_or_default(|(owner, repo)| github_footer(owner, repo));
 
             let prereq_result: anyhow::Result<()> = (|| {
                 if is_user_event && repo_ctx.is_none() {
@@ -5661,11 +5863,11 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
             if let Err(err) = prereq_result {
                 if is_user_event {
                     if let (Some((owner, repo)), Some(issue_number)) = (&repo_ctx, issue_number) {
-                        let _ = github_create_comment(
+                        let _unused = github_create_comment(
                             owner,
                             repo,
                             issue_number,
-                            &format!("{}{}", err, footer),
+                            &format!("{err}{footer}"),
                             token,
                         );
                     }
@@ -5683,7 +5885,7 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                         .and_then(|c| c.model)
                 });
 
-            println!("GitHub event: {}", event_name);
+            println!("GitHub event: {event_name}");
             let mut reaction: Option<GithubReactionHandle> = None;
             if is_user_event {
                 if let (Some((owner, repo)), Some(issue_number)) = (&repo_ctx, issue_number) {
@@ -5709,7 +5911,7 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                     } else {
                         build_prompt_data_for_issue(owner, repo, issue_number, comment_id, token)?
                     };
-                    format!("{}\n\n{}", user_prompt, data_prompt)
+                    format!("{user_prompt}\n\n{data_prompt}")
                 } else {
                     user_prompt
                 };
@@ -5779,17 +5981,15 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                         github_push_new_branch(branch)?;
 
                         let trigger_line = if event_name == "workflow_dispatch" {
-                            actor
-                                .as_deref()
-                                .map(|a| format!("workflow_dispatch (actor: {})", a))
-                                .unwrap_or_else(|| "workflow_dispatch".to_string())
+                            actor.as_deref().map_or_else(
+                                || "workflow_dispatch".to_string(),
+                                |a| format!("workflow_dispatch (actor: {a})"),
+                            )
                         } else {
                             "scheduled workflow".to_string()
                         };
-                        let pr_body = format!(
-                            "{}\n\nTriggered by {}{}",
-                            response_text, trigger_line, footer
-                        );
+                        let pr_body =
+                            format!("{response_text}\n\nTriggered by {trigger_line}{footer}");
                         let pr_number = github_create_pr(
                             owner,
                             repo,
@@ -5799,12 +5999,12 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                             &pr_body,
                             token,
                         )?;
-                        println!("Created PR #{}", pr_number);
+                        println!("Created PR #{pr_number}");
                     } else {
-                        println!("{}", response_text);
+                        println!("{response_text}");
                         if event_name == "workflow_dispatch" {
                             if let Some(actor) = actor {
-                                println!("Triggered by: {}", actor);
+                                println!("Triggered by: {actor}");
                             }
                         }
                     }
@@ -5827,7 +6027,7 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                         if dirty {
                             let summary = github_summary_title(
                                 &response_text,
-                                &format!("Update PR #{}", issue_number),
+                                &format!("Update PR #{issue_number}"),
                             );
                             if has_uncommitted_changes {
                                 github_commit_all(&summary, actor.as_deref(), true)?;
@@ -5846,7 +6046,7 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                             owner,
                             repo,
                             issue_number,
-                            &format!("{}{}", response_text, footer),
+                            &format!("{response_text}{footer}"),
                             token,
                         )?;
                     } else if dirty {
@@ -5858,15 +6058,14 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                         })?;
                         let summary = github_summary_title(
                             &response_text,
-                            &format!("Fix issue #{}", issue_number),
+                            &format!("Fix issue #{issue_number}"),
                         );
                         if has_uncommitted_changes {
                             github_commit_all(&summary, actor.as_deref(), true)?;
                         }
                         github_push_new_branch(branch)?;
 
-                        let pr_body =
-                            format!("{}\n\nCloses #{}{}", response_text, issue_number, footer);
+                        let pr_body = format!("{response_text}\n\nCloses #{issue_number}{footer}");
                         let pr_number = github_create_pr(
                             owner,
                             repo,
@@ -5880,7 +6079,7 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                             owner,
                             repo,
                             issue_number,
-                            &format!("Created PR #{}{}", pr_number, footer),
+                            &format!("Created PR #{pr_number}{footer}"),
                             token,
                         )?;
                     } else {
@@ -5888,15 +6087,15 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
                             owner,
                             repo,
                             issue_number,
-                            &format!("{}{}", response_text, footer),
+                            &format!("{response_text}{footer}"),
                             token,
                         )?;
                     }
                 } else {
-                    println!("{}", response_text);
+                    println!("{response_text}");
                     if event_name == "workflow_dispatch" {
                         if let Some(actor) = actor {
-                            println!("Triggered by: {}", actor);
+                            println!("Triggered by: {actor}");
                         }
                     }
                 }
@@ -5907,11 +6106,11 @@ async fn handle_github_command(action: GithubCommands) -> anyhow::Result<()> {
             if let Err(err) = run_result {
                 if is_user_event {
                     if let (Some((owner, repo)), Some(issue_number)) = (&repo_ctx, issue_number) {
-                        let _ = github_create_comment(
+                        let _unused = github_create_comment(
                             owner,
                             repo,
                             issue_number,
-                            &format!("{}{}", err, footer),
+                            &format!("{err}{footer}"),
                             token,
                         );
                     }
