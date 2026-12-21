@@ -1842,8 +1842,54 @@ impl EngineSupervisor {
         } else {
             let hw = crate::hwdb::load_or_scan_hardware();
             let model_size_bytes = model.model_file.metadata().map_or(0, |m| m.len());
+            let total_model_bytes = if model.is_ngram_folder {
+                model
+                    .model_file
+                    .parent()
+                    .and_then(|dir| std::fs::read_dir(dir).ok())
+                    .map(|entries| {
+                        entries
+                            .flatten()
+                            .filter(|e| {
+                                e.path()
+                                    .extension()
+                                    .and_then(|x| x.to_str())
+                                    .is_some_and(|x| x.eq_ignore_ascii_case("gguf"))
+                            })
+                            .filter_map(|e| e.metadata().ok())
+                            .map(|m| m.len())
+                            .sum::<u64>()
+                    })
+                    .filter(|&s| s > 0)
+                    .unwrap_or(model_size_bytes)
+            } else {
+                model_size_bytes
+            };
             let hw_defaults =
                 crate::hwdb::recommended_model_defaults(&hw, engine, &model.id, model_size_bytes);
+            let has_active_lora = model.lora_adapters.iter().any(|p| p.exists());
+            let kv_type = model
+                .kv_cache_type
+                .unwrap_or_else(|| KvCacheType::default_for_model(&model.id));
+            let effective_ctx = if has_active_lora {
+                let metrics = crate::monitor::sample_metrics();
+                let safe_ctx = crate::memdb::max_safe_lora_ctx(
+                    model.ctx_size,
+                    &model.id,
+                    total_model_bytes,
+                    kv_type,
+                    &metrics,
+                );
+                if safe_ctx < model.ctx_size {
+                    eprintln!(
+                        "[cobalt-server] LoRA attached (Flash Attention disabled, V=f16): clamping ctx_size {} -> {} to prevent CUDA OOM",
+                        model.ctx_size, safe_ctx
+                    );
+                }
+                safe_ctx
+            } else {
+                model.ctx_size
+            };
 
             let mut c = Command::new(&bin);
             c.arg("-m")
@@ -1855,7 +1901,7 @@ impl EngineSupervisor {
                 .arg("--port")
                 .arg(backend_port.to_string())
                 .arg("-c")
-                .arg(model.ctx_size.to_string())
+                .arg(effective_ctx.to_string())
                 .arg("-t")
                 .arg(cfg.threads.to_string());
 

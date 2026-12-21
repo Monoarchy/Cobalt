@@ -745,11 +745,14 @@ impl CobaltServerConfig {
         let legacy = home_dir().join("Models");
         match self.engine.category() {
             EngineCategory::Llm => {
-                // Also check common sibling BOTH folder and legacy ~/Models for LLM engines
-                if let Some(parent) = self.models_dir.parent() {
-                    let both = parent.join("BOTH");
-                    if both.is_dir() && !dirs.contains(&both) {
-                        dirs.push(both);
+                // Only standard llama.cpp/PXA-compatible engines scan the shared BOTH folder.
+                // Scream-P100 only supports its own compiled engines (Inkling-2-Mini / Qwen3.5).
+                if self.engine != EngineKind::Scream {
+                    if let Some(parent) = self.models_dir.parent() {
+                        let both = parent.join("BOTH");
+                        if both.is_dir() && !dirs.contains(&both) {
+                            dirs.push(both);
+                        }
                     }
                 }
                 if legacy.is_dir() && !dirs.contains(&legacy) {

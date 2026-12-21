@@ -384,10 +384,32 @@ pub(crate) fn estimate_context_memory(
     estimate_context_memory_with_kv(ctx_size, model_id, model_size_bytes, default_kv, metrics)
 }
 
+pub(crate) fn estimate_context_memory_with_kv(
+    ctx_size: u32,
+    model_id: Option<&str>,
+    model_size_bytes: Option<u64>,
+    kv_cache_type: KvCacheType,
+    metrics: &crate::monitor::SystemMetrics,
+) -> ContextMemEstimate {
+    estimate_context_memory_with_options(
+        ctx_size,
+        model_id,
+        model_size_bytes,
+        kv_cache_type,
+        false,
+        metrics,
+    )
+}
+
+/// Measured PXA non-Flash-Attention compute buffer overhead (~9,242 MiB at 512K ctx on GPU 0)
+/// when a runtime `--lora` adapter forces Flash Attention OFF and V-cache to FP16.
+pub(crate) const LORA_NON_FA_COMPUTE_MIB_PER_1K: f64 = 18.0;
+
 fn estimate_measured_context_memory(
     ctx_size: u32,
     profile: &ModelMemoryProfile,
     kv_cache_type: KvCacheType,
+    has_lora: bool,
     total_vram_mib: u64,
     gpu_count: u64,
     system_ram_total_mib: u64,
@@ -395,9 +417,21 @@ fn estimate_measured_context_memory(
     let usable_vram_mib = total_vram_mib.saturating_sub(gpu_count.saturating_mul(512));
     let k = f64::from(ctx_size) / 1024.0;
     let baseline_kv = KvCacheType::default_for_model(&profile.model_id);
-    let kv_scale = kv_cache_type.bytes_ratio() / baseline_kv.bytes_ratio();
+    // When LoRA is attached, K uses kv_cache_type and V is forced to FP16 (1.0x).
+    let eff_ratio = if has_lora {
+        (kv_cache_type.bytes_ratio() + 1.0) * 0.5
+    } else {
+        kv_cache_type.bytes_ratio()
+    };
+    let kv_scale = eff_ratio / baseline_kv.bytes_ratio();
     let scaled_kv_per_1k = profile.kv_mib_per_1k * kv_scale;
-    let kv_mib = f64_mib_to_u64((k * (scaled_kv_per_1k + profile.compute_mib_per_1k)).round());
+    let extra_comp = if has_lora {
+        LORA_NON_FA_COMPUTE_MIB_PER_1K
+    } else {
+        0.0
+    };
+    let kv_mib =
+        f64_mib_to_u64((k * (scaled_kv_per_1k + profile.compute_mib_per_1k + extra_comp)).round());
     let model_vram_mib = f64_mib_to_u64(profile.base_vram_mib.round());
     let needed_total_mib = model_vram_mib.saturating_add(kv_mib);
     let ram_offload_enabled = total_vram_mib == 0 || needed_total_mib > usable_vram_mib;
@@ -426,11 +460,12 @@ fn estimate_measured_context_memory(
     }
 }
 
-pub(crate) fn estimate_context_memory_with_kv(
+pub(crate) fn estimate_context_memory_with_options(
     ctx_size: u32,
     model_id: Option<&str>,
     model_size_bytes: Option<u64>,
     kv_cache_type: KvCacheType,
+    has_lora: bool,
     metrics: &crate::monitor::SystemMetrics,
 ) -> ContextMemEstimate {
     let total_vram_mib: u64 = metrics.gpus.iter().map(|g| g.vram_total_mib).sum();
@@ -441,6 +476,7 @@ pub(crate) fn estimate_context_memory_with_kv(
             ctx_size,
             &profile,
             kv_cache_type,
+            has_lora,
             total_vram_mib,
             gpu_count,
             metrics.ram_total_mib,
@@ -492,9 +528,19 @@ pub(crate) fn estimate_context_memory_with_kv(
     } else {
         (128.0, 6.0)
     };
+    let eff_ratio = if has_lora {
+        (kv_cache_type.bytes_ratio() + 1.0) * 0.5
+    } else {
+        kv_cache_type.bytes_ratio()
+    };
+    let extra_comp = if has_lora {
+        LORA_NON_FA_COMPUTE_MIB_PER_1K
+    } else {
+        0.0
+    };
     let k = f64::from(ctx_size) / 1024.0;
     let kv_mib = f64_mib_to_u64(
-        (k * f64::mul_add(kv_fp16_per_1k, kv_cache_type.bytes_ratio(), comp_per_1k)).ceil(),
+        (k * f64::mul_add(kv_fp16_per_1k, eff_ratio, comp_per_1k + extra_comp)).ceil(),
     );
 
     let needed_total_mib = model_vram_mib.saturating_add(kv_mib);
@@ -522,6 +568,66 @@ pub(crate) fn estimate_context_memory_with_kv(
         system_ram_total_mib: metrics.ram_total_mib,
         is_measured: false,
     }
+}
+
+/// Find the largest context size `<= requested_ctx` that fits safely in GPU VRAM
+/// when a runtime `--lora` adapter disables Flash Attention and forces FP16 V-cache.
+pub(crate) fn max_safe_lora_ctx(
+    requested_ctx: u32,
+    model_id: &str,
+    model_size_bytes: u64,
+    kv_cache_type: KvCacheType,
+    metrics: &crate::monitor::SystemMetrics,
+) -> u32 {
+    if metrics.gpus.is_empty() {
+        return requested_ctx;
+    }
+    let gpu_count = metrics.gpus.len() as u64;
+    let min_gpu_vram = metrics
+        .gpus
+        .iter()
+        .map(|g| g.vram_total_mib)
+        .min()
+        .unwrap_or(0);
+
+    let mut candidates: Vec<u32> = CTX_STOPS
+        .iter()
+        .copied()
+        .filter(|&c| c <= requested_ctx)
+        .rev()
+        .collect();
+    if !candidates.contains(&requested_ctx) {
+        candidates.insert(0, requested_ctx);
+    }
+
+    for ctx in candidates {
+        let est = estimate_context_memory_with_options(
+            ctx,
+            Some(model_id),
+            Some(model_size_bytes),
+            kv_cache_type,
+            true,
+            metrics,
+        );
+        if est.ram_offload_enabled {
+            continue;
+        }
+        let non_fa_comp_mib =
+            f64_mib_to_u64(((f64::from(ctx) / 1024.0) * LORA_NON_FA_COMPUTE_MIB_PER_1K).ceil());
+        let per_gpu_weights_and_kv = est
+            .model_vram_mib
+            .saturating_add(est.kv_mib.saturating_sub(non_fa_comp_mib))
+            / gpu_count.max(1);
+        if per_gpu_weights_and_kv
+            .saturating_add(non_fa_comp_mib)
+            .saturating_add(1024)
+            <= min_gpu_vram
+        {
+            return ctx;
+        }
+    }
+
+    8192.min(requested_ctx)
 }
 
 /// Given a target VRAM + RAM budget chosen for a previous model, pick the largest `CTX_STOPS`

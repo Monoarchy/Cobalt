@@ -23,7 +23,7 @@ use crate::config::{
 };
 use crate::engines::{detect_engines, install_engine_script, DetectedEngine};
 use crate::hwdb::{load_or_scan_hardware, scan_and_save_hardware, HardwareProfile, HardwareTier};
-use crate::memdb::{ctx_stop_index, estimate_context_memory_with_kv, CTX_STOPS};
+use crate::memdb::{ctx_stop_index, estimate_context_memory_with_options, CTX_STOPS};
 use crate::models::{discover_models, format_bytes, DiscoveredModel};
 use crate::monitor::{sample_metrics, SystemMetrics};
 use crate::proxy::AppState;
@@ -1918,6 +1918,7 @@ fn build_state_json(ctx: &WebContext) -> Value {
             "running": true,
             "pid": codeweb_addon.pid,
             "port": codeweb_addon.port,
+            "https": codeweb_addon.https,
             "model_id": "Projects/",
             "endpoint_url": codeweb_addon.base_url,
         }));
@@ -1973,6 +1974,7 @@ struct MemEstQuery {
     model_id: String,
     ctx_size: u32,
     kv_cache: Option<String>,
+    has_lora: Option<bool>,
 }
 
 async fn handle_memory_estimate(
@@ -1986,11 +1988,12 @@ async fn handle_memory_estimate(
     };
     let ui = ctx.ui.read();
     let ref_model = ui.models.iter().find(|m| m.id == q.model_id);
-    let est = estimate_context_memory_with_kv(
+    let est = estimate_context_memory_with_options(
         q.ctx_size,
         Some(&q.model_id),
         ref_model.map(|m| m.size_bytes),
         kv,
+        q.has_lora.unwrap_or(false),
         &ui.metrics,
     );
     drop(ui);
@@ -3283,13 +3286,6 @@ async fn handle_action(State(ctx): State<Arc<WebContext>>, Json(body): Json<Valu
                 if let Some(m) = m_opt {
                     let ctx_size = CTX_STOPS[ctx_idx.min(CTX_STOPS.len() - 1)];
                     let metrics = ctx.ui.read().metrics.clone();
-                    let est = estimate_context_memory_with_kv(
-                        ctx_size,
-                        Some(&model_id),
-                        Some(m.size_bytes),
-                        kv_cache,
-                        &metrics,
-                    );
                     // Use the authoritative on-disk model config (model file, LoRA, extra args)
                     // instead of WebApp's potentially stale discovered-model cache.
                     let mut mc = ctx
@@ -3300,6 +3296,15 @@ async fn handle_action(State(ctx): State<Arc<WebContext>>, Json(body): Json<Valu
                         .get(&model_id)
                         .cloned()
                         .unwrap_or_else(|| m.config.clone());
+                    let has_lora = mc.lora_adapters.iter().any(|p| p.exists());
+                    let est = estimate_context_memory_with_options(
+                        ctx_size,
+                        Some(&model_id),
+                        Some(m.size_bytes),
+                        kv_cache,
+                        has_lora,
+                        &metrics,
+                    );
                     mc.ctx_size = ctx_size;
                     mc.kv_cache_type = Some(kv_cache);
                     mc.kv_offload_ram = est.ram_offload_enabled;

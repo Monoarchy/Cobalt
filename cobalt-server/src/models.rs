@@ -47,6 +47,26 @@ pub(crate) fn discover_models(cfg: &CobaltServerConfig) -> Vec<DiscoveredModel> 
     results
 }
 
+fn is_scream_supported_model(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    if lower.contains("dflash")
+        || lower.contains("dspark")
+        || lower.contains("mmproj")
+        || lower.contains("lora")
+    {
+        return false;
+    }
+    crate::config::is_inkling2_model(id)
+        || lower.contains("qwen3.5")
+        || lower.contains("qwen3_5")
+        || lower.contains("q35")
+}
+
+fn is_scream_only_artifact(id: &str) -> bool {
+    let lower = id.to_ascii_lowercase();
+    lower.contains("nvfp4") || lower.starts_with("dflash") || lower.starts_with("dspark")
+}
+
 fn should_traverse_engine_subfolder(upper: &str, engine: EngineKind) -> bool {
     match engine {
         EngineKind::Pxa
@@ -57,7 +77,7 @@ fn should_traverse_engine_subfolder(upper: &str, engine: EngineKind) -> bool {
         | EngineKind::Mlx => {
             matches!(upper, "PXA" | "LLAMA" | "IK_LLAMA" | "IKLLAMA" | "BOTH")
         }
-        EngineKind::Scream => matches!(upper, "SCREAM" | "BOTH"),
+        EngineKind::Scream => upper == "SCREAM",
         EngineKind::Whisper => upper == "WHISPER",
         EngineKind::Higgs => upper == "HIGGS",
         EngineKind::Xtts => upper == "XTTS",
@@ -138,10 +158,22 @@ fn scan_llm_model_folder(
     seen_ids: &mut BTreeSet<String>,
 ) {
     let folder_files = collect_model_files_in_folder(&path);
-    if folder_files.is_empty() || !seen_ids.insert(name.to_string()) {
+    if folder_files.is_empty() {
         return;
     }
     let id = name.to_string();
+    if cfg.engine == EngineKind::Scream && !is_scream_supported_model(&id) {
+        return;
+    }
+    if cfg.engine.category() == EngineCategory::Llm
+        && cfg.engine != EngineKind::Scream
+        && is_scream_only_artifact(&id)
+    {
+        return;
+    }
+    if !seen_ids.insert(id.clone()) {
+        return;
+    }
     let total_size: u64 = folder_files.iter().map(|f| f.size_bytes).sum();
     let primary_file = pick_default_model_file(&folder_files);
     let mut saved = cfg.get_or_create_model_config(&id, &primary_file, true);
@@ -292,6 +324,15 @@ fn scan_file(
         return;
     }
     let id = clean_model_id(&path);
+    if cfg.engine == EngineKind::Scream && !is_scream_supported_model(&id) {
+        return;
+    }
+    if active_cat == EngineCategory::Llm
+        && cfg.engine != EngineKind::Scream
+        && is_scream_only_artifact(&id)
+    {
+        return;
+    }
     if !seen_ids.insert(id.clone()) {
         return;
     }

@@ -49,6 +49,7 @@ const PROJECT_CONTAINER_PORT: u16 = 8000;
 pub(crate) struct CodewebAddonConfig {
     pub host: String,
     pub port: u16,
+    pub https: bool,
     pub projects_dir: String,
     pub cobalt_bin: String,
 }
@@ -58,6 +59,7 @@ impl Default for CodewebAddonConfig {
         Self {
             host: "0.0.0.0".to_string(),
             port: 9000,
+            https: false,
             projects_dir: String::new(),
             cobalt_bin: String::new(),
         }
@@ -123,6 +125,7 @@ pub(crate) struct CodewebAddonStatus {
     pub pid: Option<u32>,
     pub host: String,
     pub port: u16,
+    pub https: bool,
     pub base_url: String,
     pub projects_dir: String,
     pub cobalt_bin_found: bool,
@@ -180,7 +183,8 @@ pub(crate) fn codeweb_addon_status(_cfg: &CobaltServerConfig) -> CodewebAddonSta
     } else {
         acfg.host.clone()
     };
-    let base_url = format!("http://{display_host}:{}", acfg.port);
+    let scheme = if acfg.https { "https" } else { "http" };
+    let base_url = format!("{scheme}://{display_host}:{}", acfg.port);
     let cobalt_bin = acfg.resolved_cobalt_bin();
     let last_error = std::fs::read_to_string(codeweb_error_path())
         .ok()
@@ -194,6 +198,7 @@ pub(crate) fn codeweb_addon_status(_cfg: &CobaltServerConfig) -> CodewebAddonSta
         pid,
         host: acfg.host.clone(),
         port: acfg.port,
+        https: acfg.https,
         base_url,
         projects_dir: acfg.resolved_projects_dir().display().to_string(),
         cobalt_bin_found: cobalt_bin.is_some(),
@@ -516,18 +521,65 @@ pub(crate) async fn run_codeweb_addon_daemon(_cfg: CobaltServerConfig) -> Result
     } else {
         acfg.host.trim()
     };
-    let bind_addr = format!("{bind_host}:{}", acfg.port);
-    let listener = match tokio::net::TcpListener::bind(&bind_addr).await {
-        Ok(l) => l,
+    let bind_addr: std::net::SocketAddr = match format!("{bind_host}:{}", acfg.port).parse() {
+        Ok(addr) => addr,
         Err(e) => {
-            let _unused = std::fs::write(codeweb_error_path(), format!("bind {bind_addr}: {e}"));
-            return Err(e.into());
+            let msg = format!("Invalid codeweb bind address {bind_host}:{}: {e}", acfg.port);
+            let _unused = std::fs::write(codeweb_error_path(), &msg);
+            return Err(anyhow::anyhow!(msg));
         }
     };
 
-    axum::serve(listener, app)
-        .await
-        .context("codeweb HTTP server error")
+    if acfg.https {
+        #[expect(
+            deprecated,
+            reason = "ring crypto provider intentionally used to avoid aws-lc-sys cmake dependency"
+        )]
+        drop(rustls::crypto::ring::default_provider().install_default());
+        let hostname = std::fs::read_to_string("/etc/hostname")
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty())
+            .unwrap_or_else(|| "localhost".to_string());
+        let (cert_path, key_path) = match crate::webapp::ensure_self_signed_tls(&hostname) {
+            Ok(pair) => pair,
+            Err(e) => {
+                let _unused = std::fs::write(codeweb_error_path(), format!("{e:#}"));
+                return Err(e);
+            }
+        };
+        let tls_cfg =
+            match axum_server::tls_rustls::RustlsConfig::from_pem_file(&cert_path, &key_path).await
+            {
+                Ok(c) => c,
+                Err(e) => {
+                    let msg = format!("Failed to load TLS cert for codeweb: {e}");
+                    let _unused = std::fs::write(codeweb_error_path(), &msg);
+                    return Err(anyhow::anyhow!(msg));
+                }
+            };
+        if let Err(e) = axum_server::bind_rustls(bind_addr, tls_cfg)
+            .serve(app.into_make_service())
+            .await
+        {
+            let _unused = std::fs::write(codeweb_error_path(), format!("bind {bind_addr}: {e}"));
+            return Err(e.into());
+        }
+        Ok(())
+    } else {
+        let listener = match tokio::net::TcpListener::bind(bind_addr).await {
+            Ok(l) => l,
+            Err(e) => {
+                let _unused =
+                    std::fs::write(codeweb_error_path(), format!("bind {bind_addr}: {e}"));
+                return Err(e.into());
+            }
+        };
+
+        axum::serve(listener, app)
+            .await
+            .context("codeweb HTTP server error")
+    }
 }
 
 async fn serve_index() -> Html<String> {

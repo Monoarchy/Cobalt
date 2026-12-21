@@ -1404,14 +1404,15 @@ function renderMemEstHtml(est, compact) {
 }
 
 async function fetchMemEstimate(modelId, ctxSize, kvCache, updateDomOnly = false) {
-  const key = `${modelId}|${ctxSize}|${kvCache}`;
+  const hasLora = !!(state && Array.isArray(state.lora_selected) && state.lora_selected.length > 0);
+  const key = `${modelId}|${ctxSize}|${kvCache}|${hasLora ? 1 : 0}`;
   if (key === lastMemKey && lastMemEst) {
     if (updateDomOnly) applyMemEstToDom(lastMemEst);
     return lastMemEst;
   }
   lastMemKey = key;
   try {
-    const q = new URLSearchParams({ model_id: modelId, ctx_size: String(ctxSize), kv_cache: kvCache || 'fp16' });
+    const q = new URLSearchParams({ model_id: modelId, ctx_size: String(ctxSize), kv_cache: kvCache || 'fp16', has_lora: hasLora ? 'true' : 'false' });
     const res = await fetch('/api/web/memory-estimate?' + q.toString());
     if (res.ok) {
       lastMemEst = await res.json();
@@ -2143,6 +2144,7 @@ function readCodewebAddonForm() {
   return {
     host: (g('addon-cw-host')?.value || cw.host || '0.0.0.0').trim(),
     port: Number(g('addon-cw-port')?.value || cw.port || 9000),
+    https: !!g('addon-cw-https')?.checked,
     projects_dir: (g('addon-cw-projects')?.value || '').trim(),
     cobalt_bin: (g('addon-cw-bin')?.value || '').trim(),
   };
@@ -2291,7 +2293,7 @@ function renderAddonsBody() {
         pid: cwSt.pid,
         port: cwSt.port,
         model_id: 'Projects/',
-        endpoint_url: `http://${window.location.hostname}:${cwSt.port || 9000}`,
+        endpoint_url: `${cwSt.https ? 'https' : 'http'}://${window.location.hostname}:${cwSt.port || 9000}`,
       });
     }
     el.innerHTML = `
@@ -2487,7 +2489,8 @@ function renderAddonsBody() {
 
   // ---- VIEW 2D: SELECTED ADDON GUI (Cobalt Code Web UI) ----
   if (addonsSelectedId === 'codeweb') {
-    const cwBase = `http://${window.location.hostname}:${cwCfg.port || 9000}`;
+    const cwScheme = (cwCfg.https || cwSt.https) ? 'https' : 'http';
+    const cwBase = `${cwScheme}://${window.location.hostname}:${cwCfg.port || 9000}`;
     el.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
         <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
@@ -2522,6 +2525,14 @@ function renderAddonsBody() {
         <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Port</label><input id="addon-cw-port" type="number" class="input" value="${Number(cwCfg.port || 9000)}" style="width:100%;" /></div>
         <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Projects Dir (blank = ~/cobalt-server/Projects)</label><input id="addon-cw-projects" class="input" value="${esc(cwCfg.projects_dir || '')}" style="width:100%;" /></div>
         <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">cobalt-bin Path (blank = auto)</label><input id="addon-cw-bin" class="input" value="${esc(cwCfg.cobalt_bin || '')}" style="width:100%;" /></div>
+      </div>
+
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;font-size:12px;">
+        <label style="display:inline-flex;align-items:center;gap:6px;cursor:pointer;">
+          <input id="addon-cw-https" type="checkbox" ${cwCfg.https ? 'checked' : ''} />
+          <span>Enable HTTPS (recommended for LAN access &amp; <code>code.debian.local</code>)</span>
+        </label>
+        <span class="muted">CLI: <code>cobalt-server -a codeweb -start</code> · <code>-a '*' -stop</code></span>
       </div>
     `;
     return;
@@ -3589,7 +3600,7 @@ function renderSetupEngine(mainEl) {
                       <code class="muted" style="font-size:11px;word-break:break-all;">${esc(a.endpoint_url)}</code>
                     </div>
                     <div class="btn-row" style="justify-content:flex-end;margin-top:2px;">
-                      ${(a.id === 'webchat' || a.id === 'codeweb') ? `<a class="btn btn-primary btn-sm" href="${esc(a.id === 'codeweb' ? ('http://' + window.location.hostname + ':' + (a.port || 9000)) : a.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
+                      ${(a.id === 'webchat' || a.id === 'codeweb') ? `<a class="btn btn-primary btn-sm" href="${esc(a.id === 'codeweb' ? ((a.https ? 'https://' : 'http://') + window.location.hostname + ':' + (a.port || 9000)) : a.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                       <button class="btn btn-sm" onclick="openAddonsModal('${esc(a.id)}')">Settings</button>
                       <button class="btn btn-danger btn-sm" onclick="stopBgAddon('${esc(a.id)}')">■ Stop</button>
                     </div>
