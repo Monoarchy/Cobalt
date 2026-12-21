@@ -2869,7 +2869,6 @@ impl App {
         let Some(client) = self.context.get_api_client() else {
             return;
         };
-        let mut aborted_stream = false;
         if abort_active {
             if let Some(session_id) = self.active_session_id.as_deref() {
                 let is_busy = {
@@ -2878,17 +2877,12 @@ impl App {
                 };
                 if is_busy {
                     let _unused = client.abort_session(session_id);
-                    aborted_stream = true;
                 }
             }
         }
-        // Save binary KV snapshot if the session was idle (clean turn boundary); if we just
-        // aborted a mid-flight generation, erase without saving a half-generated state.
-        let _unused = client.clear_context_with_options(
-            self.active_session_id.as_deref(),
-            !aborted_stream,
-            false,
-        );
+        // Always clear live KV slots on the server WITHOUT saving raw KV-cache tensors to disk.
+        let _unused =
+            client.clear_context_with_options(self.active_session_id.as_deref(), false, false);
     }
 
     fn restore_local_context(&self, target_session_id: &str) {
@@ -2930,10 +2924,6 @@ impl App {
         )
     }
 
-    #[expect(
-        clippy::too_many_lines,
-        reason = "cohesive single-purpose routine kept together for readability"
-    )]
     #[expect(
         clippy::if_same_then_else,
         reason = "branches intentionally kept separate for clarity/documentation"
@@ -3003,8 +2993,7 @@ impl App {
                     } else {
                         crate::components::ProviderStatus::Disconnected
                     },
-                    endpoint: cobalt_origin
-                        .or_else(|| Some("http://debian.local:8080".to_string())),
+                    endpoint: cobalt_origin,
                     detail: cobalt_status_detail,
                 },
             );
@@ -3020,26 +3009,8 @@ impl App {
             local.detail = cobalt_status_detail;
             items.insert(0, local);
         }
-        for (id, name) in [
-            ("anthropic", "Anthropic"),
-            ("openai", "OpenAI"),
-            ("google", "Google"),
-            ("openrouter", "OpenRouter"),
-            ("xai", "xAI"),
-            ("groq", "Groq"),
-            ("deepseek", "DeepSeek"),
-            ("mistral", "Mistral"),
-        ] {
-            if !items.iter().any(|p| p.id == id) {
-                items.push(crate::components::Provider {
-                    id: id.to_string(),
-                    name: name.to_string(),
-                    status: crate::components::ProviderStatus::Disconnected,
-                    endpoint: None,
-                    detail: None,
-                });
-            }
-        }
+        // Only expose Cobalt Server (local-ai); do not show external cloud providers.
+        items.retain(|p| p.id == "local-ai");
         self.provider_dialog.set_providers(items);
     }
 

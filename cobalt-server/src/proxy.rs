@@ -170,6 +170,10 @@ pub(crate) async fn run_http_server_for(
     Ok(())
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive health probe handling LLM, STT/Whisper, TTS, and Image slots"
+)]
 async fn handle_health(
     State(state): State<Arc<AppState>>,
     Extension(category): Extension<EngineCategory>,
@@ -212,39 +216,68 @@ async fn handle_health(
             ],
             _ => vec![format!("{}/health", base)],
         };
+        let mut probe_timed_out = false;
         for backend_url in probes {
-            if let Ok(resp) = state.http_client.get(&backend_url).send().await {
-                if resp.status().is_success() {
-                    let status =
-                        StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
-                    let ct = resp
-                        .headers()
-                        .get("content-type")
-                        .and_then(|v| v.to_str().ok())
-                        .unwrap_or("application/json")
-                        .to_string();
-                    let body = resp
-                        .text()
-                        .await
-                        .unwrap_or_else(|_| "{\"status\":\"ok\"}".into());
-                    if ct.contains("json") {
-                        return (status, [("content-type", "application/json")], body)
+            match state
+                .http_client
+                .get(&backend_url)
+                .timeout(std::time::Duration::from_millis(700))
+                .send()
+                .await
+            {
+                Ok(resp) => {
+                    if resp.status().is_success() {
+                        let status =
+                            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+                        let ct = resp
+                            .headers()
+                            .get("content-type")
+                            .and_then(|v| v.to_str().ok())
+                            .unwrap_or("application/json")
+                            .to_string();
+                        let body = resp
+                            .text()
+                            .await
+                            .unwrap_or_else(|_| "{\"status\":\"ok\"}".into());
+                        if ct.contains("json") {
+                            return (status, [("content-type", "application/json")], body)
+                                .into_response();
+                        }
+                        return (
+                            status,
+                            Json(json!({
+                                "status": "ok",
+                                "server": "cobalt-server",
+                                "category": category.as_str(),
+                                "engine": st.engine.as_str(),
+                                "model_id": st.model_id,
+                                "engine_running": true
+                            })),
+                        )
                             .into_response();
                     }
-                    return (
-                        status,
-                        Json(json!({
-                            "status": "ok",
-                            "server": "cobalt-server",
-                            "category": category.as_str(),
-                            "engine": st.engine.as_str(),
-                            "model_id": st.model_id,
-                            "engine_running": true
-                        })),
-                    )
-                        .into_response();
+                }
+                Err(e) => {
+                    if e.is_timeout() {
+                        probe_timed_out = true;
+                    }
                 }
             }
+        }
+        if probe_timed_out {
+            // Engine is alive per the supervisor but busy; never misreport a slow probe as loading.
+            return (
+                StatusCode::OK,
+                Json(json!({
+                    "status": "busy",
+                    "server": "cobalt-server",
+                    "category": category.as_str(),
+                    "engine": st.engine.as_str(),
+                    "model_id": st.model_id,
+                    "engine_running": true
+                })),
+            )
+                .into_response();
         }
         return (
             StatusCode::SERVICE_UNAVAILABLE,
@@ -277,7 +310,13 @@ async fn handle_props(
 ) -> Response {
     if state.supervisor.state_for(category).running {
         let url = format!("{}/props", state.supervisor.backend_base_url_for(category));
-        if let Ok(resp) = state.http_client.get(&url).send().await {
+        if let Ok(resp) = state
+            .http_client
+            .get(&url)
+            .timeout(std::time::Duration::from_millis(1200))
+            .send()
+            .await
+        {
             if resp.status().is_success() {
                 if let Ok(text) = resp.text().await {
                     return (StatusCode::OK, [("content-type", "application/json")], text)
@@ -326,6 +365,7 @@ async fn handle_v1_models(
         )
             .into_response();
     }
+    state.supervisor.refresh_running_status();
     let st = state.supervisor.state_for(category);
     if !st.running {
         // If this is the STT (:8081) slot and the always-on Whisper addon is running, report healthy.
@@ -394,7 +434,9 @@ async fn handle_v1_models(
     Json(json!({ "object": "list", "data": data })).into_response()
 }
 
+#[expect(dead_code, reason = "retained for optional disk KV snapshot pruning")]
 const KV_CACHE_MAX_FILES: usize = 32;
+#[expect(dead_code, reason = "retained for optional disk KV snapshot pruning")]
 const KV_CACHE_MAX_TOTAL_BYTES: u64 = 16 * 1024 * 1024 * 1024; // 16 GiB
 
 fn sanitize_session_id(raw: &str) -> Option<String> {
@@ -466,6 +508,7 @@ fn kv_snapshot_filename(session_id: &str, sig: &str) -> Option<String> {
     Some(format!("{clean}__{sig}.kvbin"))
 }
 
+#[expect(dead_code, reason = "retained for optional disk KV snapshot pruning")]
 fn prune_kv_cache_dir() {
     let dir = kv_cache_dir();
     let Ok(rd) = std::fs::read_dir(&dir) else {
@@ -507,12 +550,7 @@ fn wipe_session_kv_snapshots(session_id: &str) -> usize {
     for e in rd.flatten() {
         let p = e.path();
         let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if fname.starts_with(&prefix)
-            && Path::new(fname)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("kvbin"))
-            && crate::webchat::secure_wipe_file(&p).is_ok()
-        {
+        if fname.starts_with(&prefix) && crate::webchat::secure_wipe_file(&p).is_ok() {
             wiped += 1;
         }
     }
@@ -532,12 +570,7 @@ fn wipe_prefix_kv_snapshots(prefix_raw: &str) -> usize {
     for e in rd.flatten() {
         let p = e.path();
         let fname = p.file_name().and_then(|s| s.to_str()).unwrap_or("");
-        if fname.starts_with(&clean_prefix)
-            && Path::new(fname)
-                .extension()
-                .is_some_and(|ext| ext.eq_ignore_ascii_case("kvbin"))
-            && crate::webchat::secure_wipe_file(&p).is_ok()
-        {
+        if fname.starts_with(&clean_prefix) && crate::webchat::secure_wipe_file(&p).is_ok() {
             wiped += 1;
         }
     }
@@ -579,6 +612,39 @@ async fn erase_all_backend_slots(state: &AppState) -> u64 {
         return 0;
     }
     let base = state.supervisor.backend_base_url_for(EngineCategory::Llm);
+    if st.engine == EngineKind::Scream {
+        let url = format!("{base}/v1/context/clear");
+        let mut total_erased = 0u64;
+        for attempt in 0..6 {
+            match state
+                .http_client
+                .post(&url)
+                .json(&json!({}))
+                .timeout(std::time::Duration::from_secs(5))
+                .send()
+                .await
+            {
+                Ok(resp) if resp.status().is_success() => {
+                    if let Ok(v) = resp.json::<Value>().await {
+                        total_erased = v.get("n_erased").and_then(Value::as_u64).unwrap_or(0);
+                    }
+                    break;
+                }
+                Ok(resp)
+                    if (resp.status() == StatusCode::SERVICE_UNAVAILABLE
+                        || resp.status() == StatusCode::CONFLICT)
+                        && attempt < 5 =>
+                {
+                    tokio::time::sleep(std::time::Duration::from_millis(120)).await;
+                }
+                _ => break,
+            }
+        }
+        state.supervisor.push_log(format!(
+            "[cobalt-server] Cleared Scream-P100 KV context ({total_erased} tokens erased)"
+        ));
+        return total_erased;
+    }
     let slot_ids = discover_backend_slot_ids(state).await;
     let mut total_erased = 0u64;
 
@@ -623,6 +689,7 @@ async fn erase_all_backend_slots(state: &AppState) -> u64 {
 
 /// Save slot 0's active KV cache to a binary `.kvbin` file so resuming `session_id` later
 /// loads straight into the model without re-running prompt processing.
+#[expect(dead_code, reason = "retained for optional disk KV snapshot saving")]
 async fn save_active_slot_snapshot(state: &AppState, session_id: &str) -> Option<u64> {
     let st = state.supervisor.state_for(EngineCategory::Llm);
     if !st.running || !engine_supports_kv_slots(st.engine) {
@@ -746,6 +813,10 @@ struct ContextClearRequest {
     session_id: Option<String>,
     /// When true, save the active slot's binary KV snapshot to disk before erasing live tokens.
     #[serde(default)]
+    #[expect(
+        dead_code,
+        reason = "accepted for wire compatibility; raw KV snapshots are not saved to disk"
+    )]
     save: bool,
     /// When true, permanently shred any saved `.kvbin` snapshots for `session_id`.
     #[serde(default)]
@@ -814,19 +885,7 @@ async fn handle_context_clear(
         }
     }
 
-    let mut tokens_saved = 0u64;
-    if req.save && !req.delete_cache && req.wipe_prefix.is_none() {
-        let save_target = match (&req.session_id, &active_sid) {
-            (Some(req_sid), Some(act_sid)) if req_sid == act_sid => Some(req_sid.clone()),
-            (Some(req_sid), None) => Some(req_sid.clone()),
-            (None, Some(act_sid)) => Some(act_sid.clone()),
-            _ => None,
-        };
-        if let Some(sid) = save_target {
-            tokens_saved = save_active_slot_snapshot(&state, &sid).await.unwrap_or(0);
-        }
-    }
-
+    let tokens_saved = 0u64;
     let tokens_erased = erase_all_backend_slots(&state).await;
     *state.last_session_id.write() = None;
 
@@ -843,6 +902,10 @@ async fn handle_context_clear(
 struct ContextRestoreRequest {
     session_id: String,
     #[serde(default = "default_true")]
+    #[expect(
+        dead_code,
+        reason = "accepted for wire compatibility; raw KV snapshots are not saved to disk"
+    )]
     save_previous: bool,
 }
 
@@ -885,15 +948,7 @@ async fn handle_context_restore(
         .into_response();
     }
 
-    let mut tokens_saved_prev = 0u64;
-    if req.save_previous {
-        if let Some(ref prev_sid) = prev {
-            tokens_saved_prev = save_active_slot_snapshot(&state, prev_sid)
-                .await
-                .unwrap_or(0);
-        }
-    }
-
+    let tokens_saved_prev = 0u64;
     let tokens_erased = erase_all_backend_slots(&state).await;
     let restored = restore_slot_snapshot(&state, &target).await;
     *state.last_session_id.write() = Some(target.clone());
@@ -991,24 +1046,25 @@ async fn handle_chat_completions(
         let _guard = state.context_lock.lock().await;
         let prev_sid = state.last_session_id.read().clone();
         if incoming_sid != prev_sid {
-            if let Some(ref prev) = prev_sid {
-                let _ = save_active_slot_snapshot(&state, prev).await;
-            }
+            // Erase live backend slots on session switch without saving raw KV-cache tensors
+            // (.kvbin) to disk to avoid heavy disk writes/wear.
             let _ = erase_all_backend_slots(&state).await;
-            if let Some(ref next) = incoming_sid {
-                let _ = restore_slot_snapshot(&state, next).await;
-            }
             *state.last_session_id.write() = incoming_sid;
         }
     }
 
+    state.supervisor.refresh_running_status();
     let backend_state = state.supervisor.state_for(EngineCategory::Llm);
     if !backend_state.running {
+        let detail = backend_state
+            .last_error
+            .as_deref()
+            .map_or_else(String::new, |e| format!(" Last engine error: {e}"));
         return (
             StatusCode::SERVICE_UNAVAILABLE,
             Json(json!({
                 "error": {
-                    "message": "No model is currently loaded on cobalt-server. Select a model in cobalt-server or via /modelconfig.",
+                    "message": format!("No model is currently loaded on cobalt-server. Select a model in cobalt-server or via /modelconfig.{detail}"),
                     "type": "server_error"
                 }
             })),
@@ -1029,11 +1085,18 @@ async fn handle_chat_completions(
 
     if backend_state.is_inkling2 {
         if body.get("reasoning_effort").is_none() {
-            if let (Some(effort), Some(obj)) = (configured_effort, body.as_object_mut()) {
-                obj.insert("reasoning_effort".to_string(), Value::String(effort));
+            if let (Some(effort), Some(obj)) = (configured_effort.as_ref(), body.as_object_mut()) {
+                obj.insert(
+                    "reasoning_effort".to_string(),
+                    Value::String(effort.clone()),
+                );
             }
         }
-        return handle_inkling2_chat(state, body, active_model_id).await;
+        // Scream-P100's ink2_server.py natively handles /v1/chat/completions (templating,
+        // tools, reasoning_effort, DFlash 2). Only use the raw /completion shim for llama/PXA.
+        if backend_state.engine != EngineKind::Scream {
+            return handle_inkling2_chat(state, body, active_model_id).await;
+        }
     }
 
     // Apply and normalize reasoning_effort for models with Jinja thinking templates (e.g. Qwen4)
@@ -1069,7 +1132,71 @@ async fn handle_chat_completions(
         "{}/v1/chat/completions",
         state.supervisor.backend_base_url_for(EngineCategory::Llm)
     );
-    proxy_post_passthrough(&state.http_client, &url, body).await
+    proxy_post_passthrough_llm(&state, &url, body).await
+}
+
+async fn proxy_post_passthrough_llm(state: &Arc<AppState>, url: &str, body: Value) -> Response {
+    let stream_req = body.get("stream").and_then(Value::as_bool).unwrap_or(false);
+    let resp = match state.http_client.post(url).json(&body).send().await {
+        Ok(r) => r,
+        Err(e) => {
+            state.supervisor.refresh_running_status();
+            let st = state.supervisor.state_for(EngineCategory::Llm);
+            let model_name = st.model_id.as_deref().unwrap_or("LLM");
+            let (code, msg) = if !st.running {
+                let err_hint = st
+                    .last_error
+                    .as_deref()
+                    .map_or_else(String::new, |l| format!(" ({l})"));
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!(
+                        "Model '{model_name}' backend is not running{err_hint}. Check Cobalt Server logs (e.g. VRAM or context size) and start a model."
+                    ),
+                )
+            } else if e.is_connect() {
+                (
+                    StatusCode::SERVICE_UNAVAILABLE,
+                    format!(
+                        "Model '{model_name}' is still loading on Cobalt Server (backend not accepting requests yet). Please wait until it finishes loading."
+                    ),
+                )
+            } else {
+                (StatusCode::BAD_GATEWAY, format!("Backend error: {e}"))
+            };
+            return (
+                code,
+                Json(json!({"error": {"message": msg, "type": "server_error"}})),
+            )
+                .into_response();
+        }
+    };
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+    let content_type = resp
+        .headers()
+        .get("content-type")
+        .and_then(|v| v.to_str().ok())
+        .unwrap_or(if stream_req {
+            "text/event-stream"
+        } else {
+            "application/json"
+        })
+        .to_string();
+
+    if stream_req {
+        let byte_stream = resp
+            .bytes_stream()
+            .map(|chunk| chunk.map_err(std::io::Error::other));
+        return Response::builder()
+            .status(status)
+            .header("content-type", content_type)
+            .header("cache-control", "no-cache")
+            .body(Body::from_stream(byte_stream))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response());
+    }
+
+    let text = resp.text().await.unwrap_or_default();
+    (status, [("content-type", content_type)], text).into_response()
 }
 
 async fn proxy_post_passthrough(client: &reqwest::Client, url: &str, body: Value) -> Response {
@@ -2108,10 +2235,14 @@ fn preferred_default_voice_stem(wavs: &[String]) -> Option<String> {
     }
 }
 
-/// Normalize an OpenAI `/v1/audio/speech` payload for an `audio.cpp` backend:
-/// force the active model id (so CHIM's `pocket-tts` alias works), normalize Qwen3
+/// Normalize an `OpenAI` `/v1/audio/speech` payload for an `audio.cpp` backend:
+/// force the active model id (so CHIM's `pocket-tts` alias works), normalize `Qwen3`
 /// language names, rewrite cross-host `voice_ref` paths into the local voice folder,
 /// fall back cleanly when a referenced voice is absent, and resolve placeholders.
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive OpenAI-to-audio.cpp speech payload normalizer"
+)]
 pub(crate) fn normalize_audio_cpp_speech_body(
     body: &mut Value,
     active_model_id: &str,

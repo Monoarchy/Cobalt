@@ -191,12 +191,20 @@ pub struct AgentParams {
 pub type SessionUpdateHook = Arc<dyn Fn(&Session) + Send + Sync + 'static>;
 
 /// Session prompt.
-#[derive(Debug)]
 pub struct SessionPrompt {
     state: Arc<Mutex<HashMap<String, PromptState>>>,
     session_state: Arc<RwLock<SessionStateManager>>,
     mcp_clients: Option<Arc<opencode_mcp::McpClientRegistry>>,
     lsp_registry: Option<Arc<opencode_lsp::LspClientRegistry>>,
+    question_callback: Option<opencode_tool::QuestionCallback>,
+}
+
+impl std::fmt::Debug for SessionPrompt {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("SessionPrompt")
+            .field("question_callback", &self.question_callback.is_some())
+            .finish_non_exhaustive()
+    }
 }
 
 #[expect(
@@ -211,7 +219,14 @@ impl SessionPrompt {
             session_state,
             mcp_clients: None,
             lsp_registry: None,
+            question_callback: None,
         }
+    }
+
+    /// Installs the callback used by the question tool (and plan mode prompts) to ask
+    /// the user for input.
+    pub fn set_question_callback(&mut self, callback: opencode_tool::QuestionCallback) {
+        self.question_callback = Some(callback);
     }
 
     /// With mcp clients.
@@ -950,6 +965,7 @@ impl SessionPrompt {
             &agent_params,
             update_hook,
             input.permission.clone(),
+            self.question_callback.clone(),
         )
         .await;
 
@@ -1042,6 +1058,7 @@ impl SessionPrompt {
             &agent_params,
             None,
             permission.clone(),
+            self.question_callback.clone(),
         )
         .await;
 
@@ -1088,6 +1105,7 @@ impl SessionPrompt {
         agent_params: &AgentParams,
         update_hook: Option<SessionUpdateHook>,
         permission: Option<opencode_permission::PermissionRuleset>,
+        question_callback: Option<opencode_tool::QuestionCallback>,
     ) -> anyhow::Result<()> {
         let mut step = 0u32;
         let provider_type = ProviderType::from_provider_id(&provider_id);
@@ -1477,13 +1495,16 @@ impl SessionPrompt {
             if has_tool_calls {
                 tracing::info!("Processing tool calls for session {}", session_id);
 
-                let tool_context = opencode_tool::ToolContext::new(
+                let mut tool_context = opencode_tool::ToolContext::new(
                     session_id.clone(),
                     session.messages.last().map_or_default(|m| m.id.clone()),
                     session.directory.clone(),
                 )
                 .with_agent(String::new())
                 .with_abort(token.clone());
+                if let Some(callback) = question_callback.clone() {
+                    tool_context = tool_context.with_question_callback(callback);
+                }
 
                 let registry = Arc::new(opencode_tool::create_default_registry().await);
                 if let Err(e) = Self::execute_tool_calls(

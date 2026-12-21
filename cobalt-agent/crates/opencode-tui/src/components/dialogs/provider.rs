@@ -95,12 +95,29 @@ impl ProviderDialog {
         self.state.select(Some(0));
     }
 
-    /// Open setup.
+    /// Open setup directly into the Cobalt Server IP/Port prompt.
     pub fn open_setup(&mut self) {
         self.open = true;
         self.setup_mode = true;
-        self.input_mode = false;
         self.state.select(Some(0));
+        if let Some(provider) = self.providers.first().cloned() {
+            let (host, port) = if provider
+                .endpoint
+                .as_deref()
+                .is_some_and(|e| !e.trim().is_empty())
+            {
+                split_host_and_port(provider.endpoint.as_deref())
+            } else {
+                (String::new(), DEFAULT_LOCAL_AI_PORT.to_string())
+            };
+            self.local_ip_input = host;
+            self.local_port_input = port;
+            self.active_field = LocalAiField::Ip;
+            self.selected_provider = Some(provider);
+            self.input_mode = true;
+        } else {
+            self.input_mode = false;
+        }
     }
 
     /// Close.
@@ -296,9 +313,9 @@ impl ProviderDialog {
         let title = if self.input_mode && is_local_ai {
             " Connect Cobalt Server (Local) "
         } else if self.setup_mode {
-            " Setup Provider "
+            " Setup Cobalt Server "
         } else {
-            " Connect Provider "
+            " Connect Cobalt Server "
         };
         let block = Block::default()
             .title(title)
@@ -330,7 +347,7 @@ impl ProviderDialog {
                 let ip_display = if ip_active {
                     format!("> {}▏", self.local_ip_input)
                 } else if self.local_ip_input.is_empty() {
-                    format!("  {DEFAULT_LOCAL_AI_HOST}")
+                    "  (e.g. 192.168.1.50)".to_string()
                 } else {
                     format!("  {}", self.local_ip_input)
                 };
@@ -353,7 +370,7 @@ impl ProviderDialog {
                     )),
                     Line::from(""),
                     Line::from(Span::styled(
-                        "IP / Hostname (default debian.local):",
+                        "Server IP / Hostname:",
                         if ip_active {
                             Style::default().fg(theme.text).bold()
                         } else {

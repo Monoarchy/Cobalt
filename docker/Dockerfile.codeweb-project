@@ -1,0 +1,21 @@
+# Cobalt Code Web per-project runtime image.
+# Each project gets its own container bind-mounting the host project directory at /workspace.
+# Provides Python static server, Node/JS tooling, C toolchain, and Rust + wasm32 target.
+FROM rust:1.85-slim-bookworm
+
+RUN apt-get update \
+    && apt-get install -y --no-install-recommends \
+        python3 \
+        nodejs \
+        npm \
+        git \
+        ca-certificates \
+        build-essential \
+    && rm -rf /var/lib/apt/lists/*
+
+RUN rustup target add wasm32-unknown-unknown
+
+WORKDIR /workspace
+ENV HOME=/tmp
+
+CMD ["sleep", "infinity"]

@@ -340,6 +340,10 @@ impl Default for EffortSelectDialog {
     }
 }
 
+#[expect(
+    clippy::too_many_lines,
+    reason = "table of default effort levels per supported model family"
+)]
 pub(super) fn default_levels_for_model(model_id: &str) -> Vec<EffortLevel> {
     let lower = model_id.to_ascii_lowercase();
     if lower.contains("qwen4") || lower.contains("qwen-4") || lower.contains("qwen_4") {
@@ -399,6 +403,32 @@ pub(super) fn default_levels_for_model(model_id: &str) -> Vec<EffortLevel> {
                 id: "xhigh".into(),
                 label: "xhigh".into(),
                 description: "Effort 0.99 — maximum thinking".into(),
+            },
+        ]
+    } else if lower.contains("muse-glimmer")
+        || lower.contains("muse_glimmer")
+        || lower.contains("museglimmer")
+    {
+        vec![
+            EffortLevel {
+                id: "low".into(),
+                label: "low".into(),
+                description: "Quick answers and light reasoning".into(),
+            },
+            EffortLevel {
+                id: "medium".into(),
+                label: "med".into(),
+                description: "Balanced reasoning effort".into(),
+            },
+            EffortLevel {
+                id: "high".into(),
+                label: "high".into(),
+                description: "Deep reasoning for coding and multi-step tool calls".into(),
+            },
+            EffortLevel {
+                id: "xhigh".into(),
+                label: "xhigh".into(),
+                description: "Maximum reasoning depth (Muse Glimmer 1.5 default)".into(),
             },
         ]
     } else {

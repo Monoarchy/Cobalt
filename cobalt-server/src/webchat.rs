@@ -693,6 +693,123 @@ async fn forward_llm_context_post(
     }
 }
 
+async fn handle_llm_status(State(st): State<Arc<WebchatState>>) -> Response {
+    let key = resolve_webchat_api_key(&st);
+    let url = format!("{LLM_8080_BASE}/api/v1/cobalt/status");
+    let mut req = st.client.get(&url).timeout(Duration::from_secs(5));
+    if !key.trim().is_empty() {
+        req = req.bearer_auth(key.trim());
+    }
+    match req.send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+            (status, Json(body)).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("Failed to reach cobalt-server status: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_llm_effort(
+    State(st): State<Arc<WebchatState>>,
+    Json(req): Json<Value>,
+) -> Response {
+    let key = resolve_webchat_api_key(&st);
+    let (_, active_model) = resolve_active_llm_on_8080(&st.client, &key).await;
+    let model_id = req
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .or(active_model);
+    let Some(model_id) = model_id else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "No active LLM loaded on cobalt-server (:8080)" })),
+        )
+            .into_response();
+    };
+    let effort = req
+        .get("reasoning_effort")
+        .or_else(|| req.get("effort"))
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let url = format!("{LLM_8080_BASE}/api/v1/cobalt/modelconfig");
+    let mut r = st
+        .client
+        .post(&url)
+        .json(&json!({
+            "id": model_id,
+            "reasoning_effort": effort,
+            "reload": false,
+        }))
+        .timeout(Duration::from_secs(15));
+    if !key.trim().is_empty() {
+        r = r.bearer_auth(key.trim());
+    }
+    match r.send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+            (status, Json(body)).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("Failed to update effort: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
+async fn handle_llm_loop(State(st): State<Arc<WebchatState>>, Json(req): Json<Value>) -> Response {
+    let key = resolve_webchat_api_key(&st);
+    let (_, active_model) = resolve_active_llm_on_8080(&st.client, &key).await;
+    let model_id = req
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.trim().is_empty())
+        .map(str::to_string)
+        .or(active_model);
+    let Some(model_id) = model_id else {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "No active LLM loaded on cobalt-server (:8080)" })),
+        )
+            .into_response();
+    };
+    let loop_count = req.get("loop_count").and_then(Value::as_u64).unwrap_or(0);
+    let url = format!("{LLM_8080_BASE}/api/v1/cobalt/modelconfig");
+    let mut r = st
+        .client
+        .post(&url)
+        .json(&json!({
+            "id": model_id,
+            "loop_count": loop_count,
+            "reload": true,
+        }))
+        .timeout(Duration::from_secs(120));
+    if !key.trim().is_empty() {
+        r = r.bearer_auth(key.trim());
+    }
+    match r.send().await {
+        Ok(resp) => {
+            let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::OK);
+            let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+            (status, Json(body)).into_response()
+        }
+        Err(e) => (
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("Failed to update loop count: {e}") })),
+        )
+            .into_response(),
+    }
+}
+
 async fn handle_chat_stream(
     State(st): State<Arc<WebchatState>>,
     headers: HeaderMap,
@@ -700,7 +817,8 @@ async fn handle_chat_stream(
 ) -> Response {
     let key = resolve_webchat_api_key(&st);
 
-    // Extract WebChat session/chat ID from header or request body (strip chat_id before OpenAI forward).
+    // Extract WebChat session/chat ID and web-tools toggle from header or request body
+    // (strip Cobalt-specific fields before forwarding to OpenAI /v1/chat/completions).
     let header_sid = headers
         .get("x-session-id")
         .and_then(|v| v.to_str().ok())
@@ -710,6 +828,11 @@ async fn handle_chat_stream(
         .and_then(|obj| obj.remove("chat_id"))
         .and_then(|v| v.as_str().map(str::to_string))
         .and_then(|s| webchat_session_id(&s));
+    let enable_web_tools = body
+        .as_object_mut()
+        .and_then(|obj| obj.remove("enable_web_tools"))
+        .and_then(|v| v.as_bool())
+        .unwrap_or(true);
     let session_id = header_sid.or(body_sid);
 
     // Always use whatever LLM is currently loaded on port :8080.
@@ -725,6 +848,10 @@ async fn handle_chat_stream(
     }
     if let (Some(obj), Some(mid)) = (body.as_object_mut(), active_model) {
         obj.insert("model".to_string(), json!(mid));
+    }
+
+    if enable_web_tools {
+        return run_tool_calling_stream(st, body, key, session_id);
     }
 
     let url = format!("{LLM_8080_BASE}/v1/chat/completions");
@@ -924,6 +1051,10 @@ struct WebchatContextClearReq {
     #[serde(default)]
     chat_id: Option<String>,
     #[serde(default)]
+    #[expect(
+        dead_code,
+        reason = "accepted for wire compatibility; raw KV snapshots are not saved to disk"
+    )]
     save: bool,
     #[serde(default)]
     delete_cache: bool,
@@ -940,7 +1071,7 @@ async fn handle_context_clear(State(st): State<Arc<WebchatState>>, body: Bytes) 
     let sid = req.chat_id.as_deref().and_then(webchat_session_id);
     let payload = json!({
         "session_id": sid,
-        "save": req.save,
+        "save": false,
         "delete_cache": req.delete_cache,
         "only_if_active": req.only_if_active,
     });
@@ -952,11 +1083,15 @@ async fn handle_context_clear(State(st): State<Arc<WebchatState>>, body: Bytes) 
 struct WebchatContextRestoreReq {
     chat_id: String,
     #[serde(default = "default_restore_save_prev")]
+    #[expect(
+        dead_code,
+        reason = "accepted for wire compatibility; raw KV snapshots are not saved to disk"
+    )]
     save_previous: bool,
 }
 
 const fn default_restore_save_prev() -> bool {
-    true
+    false
 }
 
 async fn handle_context_restore(
@@ -972,7 +1107,7 @@ async fn handle_context_restore(
     };
     let payload = json!({
         "session_id": sid,
-        "save_previous": req.save_previous,
+        "save_previous": false,
     });
     let (status, val) = forward_llm_context_post(&st, "/v1/context/restore", payload).await;
     (status, Json(val)).into_response()
@@ -1303,6 +1438,9 @@ pub(crate) fn build_webchat_router(
             get(handle_config_get).post(handle_config_post),
         )
         .route("/api/models", get(handle_models))
+        .route("/api/llm/status", get(handle_llm_status))
+        .route("/api/llm/effort", post(handle_llm_effort))
+        .route("/api/llm/loop", post(handle_llm_loop))
         .route("/api/chat/stream", post(handle_chat_stream))
         .route("/api/context/clear", post(handle_context_clear))
         .route("/api/context/restore", post(handle_context_restore))
@@ -1323,6 +1461,10 @@ pub(crate) fn build_webchat_router(
         .route("/api/web/search", post(handle_web_search))
         .route("/api/web/fetch", post(handle_web_fetch))
         .route("/api/web/research", post(handle_web_research))
+        .route(
+            "/api/web/datetime",
+            get(handle_web_datetime_get).post(handle_web_datetime_post),
+        )
         .layer(DefaultBodyLimit::max(100 * 1024 * 1024))
         .layer(CorsLayer::permissive())
         .with_state(state)
@@ -2047,6 +2189,596 @@ async fn handle_web_research(
         "context_markdown": md,
     }))
     .into_response()
+}
+
+// ── DateTime & Agentic Web Tool-Calling (web_search, web_fetch, get_datetime) ──
+
+#[derive(Debug, Deserialize, Default)]
+struct WebDateTimeRequest {
+    #[serde(default)]
+    timezone: Option<String>,
+}
+
+/// Pure-Rust civil date from Unix days (Howard Hinnant's algorithm) for fallback UTC formatting.
+#[expect(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_possible_wrap,
+    reason = "Howard Hinnant civil date math stays well within i64/u64/u32 bounds"
+)]
+const fn civil_from_days(z: i64) -> (i64, u32, u32) {
+    let z = z + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36524 - doe / 146_096) / 365;
+    let y = (yoe as i64) + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    (y, m as u32, d as u32)
+}
+
+fn perform_get_datetime(tz_override: Option<&str>) -> Value {
+    let now_secs = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .map_or(0, |d| d.as_secs());
+
+    let days = i64::try_from(now_secs / 86_400).unwrap_or(0);
+    let rem = now_secs % 86_400;
+    let (uy, um, ud) = civil_from_days(days);
+    let uh = rem / 3600;
+    let umin = (rem % 3600) / 60;
+    let usec = rem % 60;
+    let utc_iso = format!("{uy:04}-{um:02}-{ud:02}T{uh:02}:{umin:02}:{usec:02}Z");
+    let dow_names = [
+        "Thursday",
+        "Friday",
+        "Saturday",
+        "Sunday",
+        "Monday",
+        "Tuesday",
+        "Wednesday",
+    ];
+    let utc_dow = dow_names[usize::try_from(days.rem_euclid(7)).unwrap_or(0)];
+
+    // Use system `date` on Unix to get exact local timezone / requested TZ.
+    let tz_clean = tz_override.map(str::trim).filter(|s| {
+        !s.is_empty()
+            && s.len() <= 64
+            && s.chars()
+                .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '+' | ':'))
+    });
+    let mut cmd = std::process::Command::new("date");
+    cmd.arg("+%Y-%m-%d|%H:%M:%S|%A|%Z|%z|%Y-%m-%dT%H:%M:%S%:z");
+    if let Some(tz) = tz_clean {
+        cmd.env("TZ", tz);
+    }
+    if let Ok(out) = cmd.output() {
+        if out.status.success() {
+            let s = String::from_utf8_lossy(&out.stdout);
+            let parts: Vec<&str> = s.trim().split('|').collect();
+            if parts.len() == 6 {
+                return json!({
+                    "ok": true,
+                    "date": parts[0],
+                    "time": parts[1],
+                    "day_of_week": parts[2],
+                    "timezone": format!("{} ({})", parts[3], parts[4]),
+                    "requested_timezone": tz_clean,
+                    "local_iso": parts[5],
+                    "utc_iso": utc_iso,
+                    "unix_timestamp": now_secs,
+                });
+            }
+        }
+    }
+
+    json!({
+        "ok": true,
+        "date": format!("{uy:04}-{um:02}-{ud:02}"),
+        "time": format!("{uh:02}:{umin:02}:{usec:02}"),
+        "day_of_week": utc_dow,
+        "timezone": "UTC (+0000)",
+        "requested_timezone": tz_clean,
+        "local_iso": utc_iso,
+        "utc_iso": utc_iso,
+        "unix_timestamp": now_secs,
+    })
+}
+
+async fn handle_web_datetime_get() -> Response {
+    Json(perform_get_datetime(None)).into_response()
+}
+
+async fn handle_web_datetime_post(Json(req): Json<WebDateTimeRequest>) -> Response {
+    Json(perform_get_datetime(req.timezone.as_deref())).into_response()
+}
+
+fn webchat_tool_definitions() -> Value {
+    json!([
+        {
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Search the live internet for up-to-date information, news, documentation, or facts. Returns titles, URLs, and snippets. Follow up with web_fetch on promising URLs when you need full page details.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {
+                            "type": "string",
+                            "description": "Search query string"
+                        },
+                        "max_results": {
+                            "type": "integer",
+                            "description": "Maximum number of results to return (1-10, default 5)",
+                            "minimum": 1,
+                            "maximum": 10
+                        }
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "web_fetch",
+                "description": "Fetch and extract clean plain text from a public HTTP/HTTPS web page URL. Use this to read full articles, documentation, or pages returned by web_search.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "Public http:// or https:// URL to fetch"
+                        },
+                        "max_chars": {
+                            "type": "integer",
+                            "description": "Maximum characters of extracted text to return (500-16000, default 6000)",
+                            "minimum": 500,
+                            "maximum": 16000
+                        }
+                    },
+                    "required": ["url"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "get_datetime",
+                "description": "Get the exact current date, time, day of week, timezone, and Unix timestamp. Call this whenever the user asks about the current date/time or when you need today's date for a web search.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "timezone": {
+                            "type": "string",
+                            "description": "Optional IANA timezone (e.g. 'UTC', 'America/New_York', 'Europe/London'). Defaults to server local time."
+                        }
+                    }
+                }
+            }
+        }
+    ])
+}
+
+struct ExecutedToolResult {
+    ok: bool,
+    summary: String,
+    result_json: String,
+    sources: Vec<Value>,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive tool dispatcher for web_search, web_fetch, web_research, and get_datetime"
+)]
+async fn execute_webchat_tool(
+    client: &reqwest::Client,
+    name: &str,
+    args_str: &str,
+) -> ExecutedToolResult {
+    let args: Value = serde_json::from_str(args_str).unwrap_or_else(|_| json!({}));
+    match name {
+        "web_search" => {
+            let q = args
+                .get("query")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let limit = args
+                .get("max_results")
+                .and_then(Value::as_u64)
+                .map_or(5, |n| usize::try_from(n).unwrap_or(10).clamp(1, 10));
+            if q.is_empty() {
+                return ExecutedToolResult {
+                    ok: false,
+                    summary: "Missing query".to_string(),
+                    result_json: json!({ "ok": false, "error": "Missing non-empty 'query'" })
+                        .to_string(),
+                    sources: Vec::new(),
+                };
+            }
+            match perform_web_search(client, q, limit).await {
+                Ok((engine, results)) => {
+                    let sources: Vec<Value> = results
+                        .iter()
+                        .map(|r| {
+                            json!({
+                                "title": r.title,
+                                "url": r.url,
+                                "snippet": r.snippet,
+                            })
+                        })
+                        .collect();
+                    let summary = format!("{} results ({})", results.len(), engine);
+                    let result_json = json!({
+                        "ok": true,
+                        "query": q,
+                        "engine": engine,
+                        "count": results.len(),
+                        "results": results,
+                    })
+                    .to_string();
+                    ExecutedToolResult {
+                        ok: true,
+                        summary,
+                        result_json,
+                        sources,
+                    }
+                }
+                Err(e) => ExecutedToolResult {
+                    ok: false,
+                    summary: format!("Search failed: {e}"),
+                    result_json: json!({ "ok": false, "error": e }).to_string(),
+                    sources: Vec::new(),
+                },
+            }
+        }
+        "web_fetch" => {
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            let max_chars = args
+                .get("max_chars")
+                .and_then(Value::as_u64)
+                .map_or(6_000, |n| {
+                    usize::try_from(n).unwrap_or(16_000).clamp(500, 16_000)
+                });
+            if url.is_empty() {
+                return ExecutedToolResult {
+                    ok: false,
+                    summary: "Missing url".to_string(),
+                    result_json: json!({ "ok": false, "error": "Missing non-empty 'url'" })
+                        .to_string(),
+                    sources: Vec::new(),
+                };
+            }
+            match perform_web_fetch(client, url, max_chars).await {
+                Ok((title, text)) => {
+                    let display_title = if title.is_empty() {
+                        url.to_string()
+                    } else {
+                        title.clone()
+                    };
+                    let summary = format!("{} chars", text.len());
+                    let sources = vec![json!({
+                        "title": display_title,
+                        "url": url,
+                        "fetched": true,
+                    })];
+                    let result_json = json!({
+                        "ok": true,
+                        "url": url,
+                        "title": title,
+                        "chars": text.len(),
+                        "text": text,
+                    })
+                    .to_string();
+                    ExecutedToolResult {
+                        ok: true,
+                        summary,
+                        result_json,
+                        sources,
+                    }
+                }
+                Err(e) => ExecutedToolResult {
+                    ok: false,
+                    summary: format!("Fetch failed: {e}"),
+                    result_json: json!({ "ok": false, "error": e }).to_string(),
+                    sources: Vec::new(),
+                },
+            }
+        }
+        "get_datetime" => {
+            let tz = args.get("timezone").and_then(|v| v.as_str());
+            let dt = perform_get_datetime(tz);
+            let summary = format!(
+                "{} {} {}",
+                dt.get("date").and_then(|v| v.as_str()).unwrap_or(""),
+                dt.get("time").and_then(|v| v.as_str()).unwrap_or(""),
+                dt.get("timezone").and_then(|v| v.as_str()).unwrap_or("")
+            )
+            .trim()
+            .to_string();
+            ExecutedToolResult {
+                ok: true,
+                summary,
+                result_json: dt.to_string(),
+                sources: Vec::new(),
+            }
+        }
+        other => ExecutedToolResult {
+            ok: false,
+            summary: format!("Unknown tool: {other}"),
+            result_json: json!({ "ok": false, "error": format!("Unknown tool: {other}") })
+                .to_string(),
+            sources: Vec::new(),
+        },
+    }
+}
+
+#[derive(Default)]
+struct PartialToolCall {
+    id: String,
+    name: String,
+    arguments: String,
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive SSE tool-calling loop forwarding streaming deltas and tool results"
+)]
+fn run_tool_calling_stream(
+    st: Arc<WebchatState>,
+    mut body: Value,
+    key: String,
+    session_id: Option<String>,
+) -> Response {
+    use futures_util::StreamExt;
+
+    let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(64);
+
+    tokio::spawn(async move {
+        const MAX_TOOL_ROUNDS: usize = 8;
+
+        // Ensure tools and tool guidance system message are present.
+        if let Some(obj) = body.as_object_mut() {
+            obj.insert("stream".to_string(), json!(true));
+            obj.insert("tools".to_string(), webchat_tool_definitions());
+            obj.insert("tool_choice".to_string(), json!("auto"));
+
+            let tool_sys = "IMPORTANT: You HAVE live tool access in this chat. You MUST use these tools whenever the user asks to look something up, asks about current events/news/prices/weather/people/docs, asks for the current date or time, or asks about a URL. NEVER claim you lack internet access, real-time information, or tools.\n\nAvailable tools:\n- `web_search(query, max_results?)`: Search the live internet and return titles, URLs, and snippets.\n- `web_fetch(url, max_chars?)`: Fetch and read the full plain text of any public http/https URL.\n- `get_datetime(timezone?)`: Get the exact current local & UTC date, time, day of week, and Unix timestamp.\n\nAlways call `web_search` (and `web_fetch` when full page details are needed) before answering questions that require up-to-date or external information, and cite URLs cleanly.";
+            if let Some(msgs) = obj.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                if let Some(first) = msgs.first_mut() {
+                    if first.get("role").and_then(|r| r.as_str()) == Some("system") {
+                        let existing = first
+                            .get("content")
+                            .and_then(|c| c.as_str())
+                            .unwrap_or("")
+                            .to_string();
+                        if !existing.contains("web_search") {
+                            first["content"] = json!(format!("{existing}\n\n{tool_sys}"));
+                        }
+                    } else {
+                        msgs.insert(0, json!({ "role": "system", "content": tool_sys }));
+                    }
+                } else {
+                    msgs.push(json!({ "role": "system", "content": tool_sys }));
+                }
+            }
+        }
+
+        let url = format!("{LLM_8080_BASE}/v1/chat/completions");
+
+        for _round in 0..MAX_TOOL_ROUNDS {
+            let mut req = st
+                .client
+                .post(&url)
+                .json(&body)
+                .timeout(Duration::from_secs(600));
+            if !key.trim().is_empty() {
+                req = req.bearer_auth(key.trim());
+            }
+            if let Some(ref sid) = session_id {
+                req = req.header("X-Session-ID", sid);
+            }
+
+            let resp = match req.send().await {
+                Ok(r) => r,
+                Err(e) => {
+                    let err_ev = format!(
+                        "data: {}\n\n",
+                        json!({ "cobalt_tool_error": format!("Failed to reach LLM: {e}") })
+                    );
+                    let _unused = tx.send(Ok(Bytes::from(err_ev))).await;
+                    break;
+                }
+            };
+
+            if !resp.status().is_success() {
+                let status = resp.status();
+                let txt = resp.text().await.unwrap_or_default();
+                let preview: String = txt.chars().take(220).collect();
+                let err_ev = format!(
+                    "data: {}\n\n",
+                    json!({ "cobalt_tool_error": format!("LLM HTTP {status}: {preview}") })
+                );
+                let _unused = tx.send(Ok(Bytes::from(err_ev))).await;
+                break;
+            }
+
+            let mut byte_stream = resp.bytes_stream();
+            let mut sse_buf = String::new();
+            let mut assistant_content = String::new();
+            let mut tool_calls: std::collections::BTreeMap<usize, PartialToolCall> =
+                std::collections::BTreeMap::new();
+
+            while let Some(chunk_res) = byte_stream.next().await {
+                let Ok(chunk) = chunk_res else { break };
+                sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+
+                while let Some((raw_line, rest)) = sse_buf.split_once('\n') {
+                    let line = raw_line.trim_end_matches('\r').to_string();
+                    sse_buf = rest.to_string();
+
+                    let trimmed = line.trim();
+                    let Some(after_data) = trimmed.strip_prefix("data:") else {
+                        continue;
+                    };
+                    let data_str = after_data.trim();
+                    if data_str.is_empty() || data_str == "[DONE]" {
+                        continue;
+                    }
+
+                    if let Ok(val) = serde_json::from_str::<Value>(data_str) {
+                        let mut has_visible_delta = false;
+                        if let Some(delta) = val
+                            .get("choices")
+                            .and_then(|c| c.get(0))
+                            .and_then(|c| c.get("delta"))
+                        {
+                            if let Some(c) = delta.get("content").and_then(Value::as_str) {
+                                if !c.is_empty() {
+                                    assistant_content.push_str(c);
+                                    has_visible_delta = true;
+                                }
+                            }
+                            if let Some(r) = delta
+                                .get("reasoning_content")
+                                .or_else(|| delta.get("reasoning"))
+                                .and_then(|v| v.as_str())
+                            {
+                                if !r.is_empty() {
+                                    has_visible_delta = true;
+                                }
+                            }
+                            if let Some(tcs) = delta.get("tool_calls").and_then(Value::as_array) {
+                                for tc in tcs {
+                                    let idx = tc
+                                        .get("index")
+                                        .and_then(Value::as_u64)
+                                        .and_then(|n| usize::try_from(n).ok())
+                                        .unwrap_or(0);
+                                    let entry = tool_calls.entry(idx).or_default();
+                                    if let Some(id) = tc.get("id").and_then(|v| v.as_str()) {
+                                        if !id.is_empty() {
+                                            entry.id = id.to_string();
+                                        }
+                                    }
+                                    if let Some(func) = tc.get("function") {
+                                        if let Some(n) = func.get("name").and_then(|v| v.as_str()) {
+                                            entry.name.push_str(n);
+                                        }
+                                        if let Some(a) =
+                                            func.get("arguments").and_then(|v| v.as_str())
+                                        {
+                                            entry.arguments.push_str(a);
+                                        }
+                                    }
+                                }
+                            }
+                        }
+
+                        if has_visible_delta {
+                            let fwd = format!("data: {data_str}\n\n");
+                            if tx.send(Ok(Bytes::from(fwd))).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
+                }
+            }
+
+            if tool_calls.is_empty() {
+                break;
+            }
+
+            // Build OpenAI assistant tool_calls message and execute each tool.
+            let mut tc_json_list = Vec::with_capacity(tool_calls.len());
+            let mut ordered_calls = Vec::with_capacity(tool_calls.len());
+            for (idx, mut tc) in tool_calls {
+                if tc.id.is_empty() {
+                    tc.id = format!("call_{}_{}", idx, Uuid::new_v4().simple());
+                }
+                tc_json_list.push(json!({
+                    "id": tc.id,
+                    "type": "function",
+                    "function": {
+                        "name": tc.name,
+                        "arguments": tc.arguments,
+                    }
+                }));
+                ordered_calls.push(tc);
+            }
+
+            if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                msgs.push(json!({
+                    "role": "assistant",
+                    "content": if assistant_content.is_empty() { Value::Null } else { json!(assistant_content) },
+                    "tool_calls": tc_json_list,
+                }));
+            }
+
+            for tc in ordered_calls {
+                let start_ev = format!(
+                    "data: {}\n\n",
+                    json!({
+                        "cobalt_tool_event": {
+                            "phase": "start",
+                            "id": tc.id,
+                            "name": tc.name,
+                            "arguments": tc.arguments,
+                        }
+                    })
+                );
+                if tx.send(Ok(Bytes::from(start_ev))).await.is_err() {
+                    return;
+                }
+
+                let res = execute_webchat_tool(&st.client, &tc.name, &tc.arguments).await;
+
+                let done_ev = format!(
+                    "data: {}\n\n",
+                    json!({
+                        "cobalt_tool_event": {
+                            "phase": "result",
+                            "id": tc.id,
+                            "name": tc.name,
+                            "ok": res.ok,
+                            "summary": res.summary,
+                            "sources": res.sources,
+                        }
+                    })
+                );
+                if tx.send(Ok(Bytes::from(done_ev))).await.is_err() {
+                    return;
+                }
+
+                if let Some(msgs) = body.get_mut("messages").and_then(|m| m.as_array_mut()) {
+                    msgs.push(json!({
+                        "role": "tool",
+                        "tool_call_id": tc.id,
+                        "name": tc.name,
+                        "content": res.result_json,
+                    }));
+                }
+            }
+        }
+
+        let _unused = tx.send(Ok(Bytes::from("data: [DONE]\n\n"))).await;
+    });
+
+    let stream = tokio_stream::wrappers::ReceiverStream::new(rx);
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "text/event-stream")
+        .header(header::CACHE_CONTROL, "no-cache")
+        .body(Body::from_stream(stream))
+        .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response())
 }
 
 #[cfg(test)]

@@ -733,6 +733,10 @@ pub(crate) fn resolve_audiocpp_cli_bin() -> Option<PathBuf> {
 ///
 /// Shared by the Cobalt TTS slot (:8082) and the always-on CHIM addon (:8086) so both
 /// use the same family detection, Pascal/Volta tuning, voice library, and streaming flags.
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive audio.cpp command builder shared by TTS slot and CHIM addon"
+)]
 pub(crate) fn build_audiocpp_command(
     cfg: &CobaltServerConfig,
     model: &SavedModelConfig,
@@ -1257,7 +1261,8 @@ impl EngineSupervisor {
             .collect()
     }
 
-    /// Reconcile `state.running` with actual OS process liveness across all 3 engine slots.
+    /// Reconcile `state.running` with actual OS process liveness across all engine slots,
+    /// reaping any finished child process so it does not stay `<defunct>`.
     pub(crate) fn refresh_running_status(&self) {
         for cat in EngineCategory::all() {
             let slot = self.slot(cat);
@@ -1265,24 +1270,42 @@ impl EngineSupervisor {
             if !running {
                 continue;
             }
-            let pid_opt = *slot.adopted_pid.read();
-            if let Some(pid) = pid_opt {
-                if !crate::session::is_pid_alive(pid) {
-                    *slot.adopted_pid.write() = None;
-                    let mut st = slot.state.write();
-                    st.running = false;
-                    st.last_error = Some(format!(
-                        "{} engine process (PID {}) exited unexpectedly — see logs",
-                        cat.as_str(),
-                        pid
-                    ));
-                    drop(st);
-                    self.push_log(format!(
-                        "[cobalt-server] {} engine process (PID {}) exited unexpectedly.",
-                        cat.badge(),
-                        pid
-                    ));
+            let mut exited_info: Option<(Option<u32>, String)> = None;
+            if let Ok(mut child_guard) = slot.child.try_lock() {
+                if let Some(child) = child_guard.as_mut() {
+                    if let Ok(Some(status)) = child.try_wait() {
+                        let pid = child.id().or_else(|| *slot.adopted_pid.read());
+                        *child_guard = None;
+                        exited_info = Some((pid, format!("exited with {status}")));
+                    }
                 }
+            }
+            if exited_info.is_none() {
+                let pid_opt = *slot.adopted_pid.read();
+                if let Some(pid) = pid_opt {
+                    if !crate::session::is_pid_alive(pid) {
+                        exited_info = Some((Some(pid), "exited unexpectedly".to_string()));
+                    }
+                }
+            }
+            if let Some((pid_opt, reason)) = exited_info {
+                *slot.adopted_pid.write() = None;
+                let pid_str = pid_opt.map_or_else(String::new, |p| format!(" (PID {p})"));
+                let mut st = slot.state.write();
+                st.running = false;
+                st.last_error = Some(format!(
+                    "{} engine process{} {} — see logs",
+                    cat.as_str(),
+                    pid_str,
+                    reason
+                ));
+                drop(st);
+                self.push_log(format!(
+                    "[cobalt-server] {} engine process{} {}.",
+                    cat.badge(),
+                    pid_str,
+                    reason
+                ));
             }
         }
     }
@@ -1377,9 +1400,38 @@ impl EngineSupervisor {
                 "[cobalt-server] {} Stopping inference engine...",
                 cat.badge()
             ));
-            let _unused = child.start_kill();
-            let _unused =
-                tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+            if let Some(pid) = child.id() {
+                // Send SIGTERM to wrapper and any child processes (e.g., Scream's run.sh -> ink2_server.py + ink2_v1)
+                // so ports/VRAM are released cleanly before falling back to SIGKILL.
+                let pid_str = pid.to_string();
+                let _unused = std::process::Command::new("pkill")
+                    .args(["-TERM", "-P", &pid_str])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                let _unused = std::process::Command::new("kill")
+                    .args(["-TERM", &pid_str])
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status();
+                if tokio::time::timeout(std::time::Duration::from_secs(3), child.wait())
+                    .await
+                    .is_err()
+                {
+                    let _unused = std::process::Command::new("pkill")
+                        .args(["-KILL", "-P", &pid_str])
+                        .stdout(Stdio::null())
+                        .stderr(Stdio::null())
+                        .status();
+                    let _unused = child.start_kill();
+                    let _unused =
+                        tokio::time::timeout(std::time::Duration::from_secs(2), child.wait()).await;
+                }
+            } else {
+                let _unused = child.start_kill();
+                let _unused =
+                    tokio::time::timeout(std::time::Duration::from_secs(3), child.wait()).await;
+            }
             true
         } else {
             false
@@ -1477,8 +1529,6 @@ impl EngineSupervisor {
             || crate::config::is_inkling2_model(&model.model_file.to_string_lossy());
 
         let mut cmd = if engine == EngineKind::Scream {
-            // Scream-P100 is driven via `bash run.sh <DATA_DIR> --host 127.0.0.1 --port <PORT>`
-            // where <DATA_DIR> contains `profile.json`.
             let data_dir = if model.model_file.is_dir() {
                 model.model_file.clone()
             } else {
@@ -1487,40 +1537,82 @@ impl EngineSupervisor {
                     .parent()
                     .map_or_else(|| model.model_file.clone(), Path::to_path_buf)
             };
-            let mut c = Command::new("bash");
-            c.arg(&bin)
-                .arg(&data_dir)
-                .arg("--host")
-                .arg("127.0.0.1")
-                .arg("--port")
-                .arg(backend_port.to_string());
-            match model.ngram_storage {
-                NgramStorageMode::Nvme => {
-                    c.env("FNX_PLE_RAM", "0");
+            let ink2_run_sh = if is_inkling2 {
+                bin.parent()
+                    .map(|p| p.join("engine-inkling2").join("run.sh"))
+                    .filter(|p| is_executable_file(p))
+            } else {
+                None
+            };
+            #[expect(
+                clippy::option_if_let_else,
+                reason = "multi-step command builder is clearer as if-let"
+            )]
+            if let Some(run_sh) = ink2_run_sh {
+                // Scream-P100 Inkling 2 Mini uses its dedicated engine-inkling2/run.sh:
+                // `bash engine-inkling2/run.sh <DATA_DIR> <CTX> <PORT>` with `INK2_LOOPS=1..6`.
+                let ctx_arg = if model.ctx_size > 0 {
+                    model.ctx_size.to_string()
+                } else {
+                    "262144".to_string()
+                };
+                let mut c = Command::new("bash");
+                c.arg(&run_sh)
+                    .arg(&data_dir)
+                    .arg(&ctx_arg)
+                    .arg(backend_port.to_string());
+                if let Some(loops) = model.loop_count.filter(|&n| n >= 1) {
+                    c.env("INK2_LOOPS", loops.clamp(1, 6).to_string());
                 }
-                NgramStorageMode::Ram => {
-                    c.env("FNX_PLE_RAM", "1");
+                // Keep RAM checkpoint/park pools safe on 32 GB hosts unless overridden
+                if std::env::var_os("INK2_CKPT_MB").is_none() {
+                    c.env("INK2_CKPT_MB", "8192");
                 }
-            }
-            if let Some(loops) = model.loop_count.filter(|&n| n >= 1) {
-                if is_inkling2 {
-                    c.arg("--override-kv")
-                        .arg(format!("inkling2_loop.loop.count=int:{loops}"));
-                } else if crate::config::is_qwen4_loop_model(&model.id) {
-                    c.arg("--loop-depth").arg(loops.to_string());
+                if std::env::var_os("INK2_PARK_MB").is_none() {
+                    c.env("INK2_PARK_MB", "8192");
                 }
-            }
+                for extra in &model.extra_args {
+                    c.arg(extra);
+                }
+                c
+            } else {
+                // Scream-P100 strata-split-2 is driven via `bash run.sh <DATA_DIR> --host 127.0.0.1 --port <PORT>`
+                // where <DATA_DIR> contains `profile.json`.
+                let mut c = Command::new("bash");
+                c.arg(&bin)
+                    .arg(&data_dir)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(backend_port.to_string());
+                match model.ngram_storage {
+                    NgramStorageMode::Nvme => {
+                        c.env("FNX_PLE_RAM", "0");
+                    }
+                    NgramStorageMode::Ram => {
+                        c.env("FNX_PLE_RAM", "1");
+                    }
+                }
+                if let Some(loops) = model.loop_count.filter(|&n| n >= 1) {
+                    if is_inkling2 {
+                        c.arg("--override-kv")
+                            .arg(format!("inkling2_loop.loop.count=int:{loops}"));
+                    } else if crate::config::is_qwen4_loop_model(&model.id) {
+                        c.arg("--loop-depth").arg(loops.to_string());
+                    }
+                }
 
-            for lora in &model.lora_adapters {
-                if lora.exists() {
-                    c.arg("--lora").arg(lora);
+                for lora in &model.lora_adapters {
+                    if lora.exists() {
+                        c.arg("--lora").arg(lora);
+                    }
                 }
-            }
 
-            for extra in &model.extra_args {
-                c.arg(extra);
+                for extra in &model.extra_args {
+                    c.arg(extra);
+                }
+                c
             }
-            c
         } else if engine == EngineKind::Mlx {
             let mut c = Command::new(&bin);
             c.arg("--model")

@@ -1062,6 +1062,17 @@ impl WebContext {
         };
 
         let ui = if let Some(snap) = initial {
+            let restored_model_cfg = snap
+                .selected_model_id
+                .as_ref()
+                .and_then(|id| cfg.models.get(id).cloned());
+            let restored_ctx_idx = restored_model_cfg
+                .as_ref()
+                .map_or(snap.setup_ctx_idx, |m| ctx_stop_index(m.ctx_size));
+            let restored_kv = restored_model_cfg
+                .as_ref()
+                .and_then(|m| m.kv_cache_type)
+                .unwrap_or(snap.setup_kv_cache);
             let entries: Vec<_> = if snap.backends.is_empty() {
                 vec![(snap.backend.clone(), snap.backend_pid)]
             } else {
@@ -1077,8 +1088,8 @@ impl WebContext {
                 engines,
                 selected_engine: snap.selected_engine,
                 models_dir_input: snap.models_dir_input,
-                setup_ctx_idx: snap.setup_ctx_idx.min(CTX_STOPS.len().saturating_sub(1)),
-                setup_kv_cache: snap.setup_kv_cache,
+                setup_ctx_idx: restored_ctx_idx.min(CTX_STOPS.len().saturating_sub(1)),
+                setup_kv_cache: restored_kv,
                 models,
                 selected_model_id: snap.selected_model_id,
                 engram_options: Vec::new(),
@@ -1141,7 +1152,12 @@ impl WebContext {
                 selected_engine,
                 models_dir_input,
                 setup_ctx_idx: ctx_stop_index(cfg.ctx_size),
-                setup_kv_cache: KvCacheType::Fp16,
+                setup_kv_cache: cfg
+                    .active_model
+                    .as_ref()
+                    .and_then(|id| cfg.models.get(id))
+                    .and_then(|m| m.kv_cache_type)
+                    .unwrap_or(KvCacheType::Fp16),
                 models,
                 selected_model_id,
                 engram_options: Vec::new(),
@@ -1349,6 +1365,18 @@ fn build_webapp_router(
         .route("/api/web/addons/chim/config", post(handle_chim_addon_save))
         .route("/api/web/addons/chim/start", post(handle_chim_addon_start))
         .route("/api/web/addons/chim/stop", post(handle_chim_addon_stop))
+        .route(
+            "/api/web/addons/codeweb/config",
+            post(handle_codeweb_addon_save),
+        )
+        .route(
+            "/api/web/addons/codeweb/start",
+            post(handle_codeweb_addon_start),
+        )
+        .route(
+            "/api/web/addons/codeweb/stop",
+            post(handle_codeweb_addon_stop),
+        )
         .route("/api/web/image/generate", post(handle_image_generate))
         .route("/api/web/save-logs", post(handle_save_logs))
         .route("/api/web/clear-logs", post(handle_clear_logs))
@@ -1472,6 +1500,7 @@ fn build_state_json(ctx: &WebContext) -> Value {
     let whisper_addon = crate::addons::whisper_addon_status(&cfg);
     let webchat_addon = crate::addons::webchat_addon_status(&cfg);
     let chim_addon = crate::chim::chim_addon_status(&cfg);
+    let codeweb_addon = crate::codeweb::codeweb_addon_status(&cfg);
     let mut stt_addon_pid: Option<u32> = None;
     let mut stt_managed_by_addon: Option<&'static str> = None;
     if !stt_slot.running && whisper_addon.running {
@@ -1527,7 +1556,7 @@ fn build_state_json(ctx: &WebContext) -> Value {
         (EngineCategory::Llm, "LLM (:8080)"),
         (EngineCategory::Stt, "STT (:8081)"),
         (EngineCategory::Tts, "TTS (:8082)"),
-        (EngineCategory::Image, "Image Generation (:8083)"),
+        (EngineCategory::Image, "Image/Video/Other (:8083)"),
     ];
     let cur_cat = cats
         .get(ui.setup_cat_idx)
@@ -1879,6 +1908,18 @@ fn build_state_json(ctx: &WebContext) -> Value {
             "port": chim_addon.port,
             "model_id": chim_addon.tts_model,
             "endpoint_url": chim_addon.base_url,
+        }));
+    }
+    if codeweb_addon.running {
+        running_addons.push(json!({
+            "id": "codeweb",
+            "name": "Cobalt Code Web UI",
+            "category": "AGENT",
+            "running": true,
+            "pid": codeweb_addon.pid,
+            "port": codeweb_addon.port,
+            "model_id": "Projects/",
+            "endpoint_url": codeweb_addon.base_url,
         }));
     }
 
@@ -3249,7 +3290,16 @@ async fn handle_action(State(ctx): State<Arc<WebContext>>, Json(body): Json<Valu
                         kv_cache,
                         &metrics,
                     );
-                    let mut mc = m.config.clone();
+                    // Use the authoritative on-disk model config (model file, LoRA, extra args)
+                    // instead of WebApp's potentially stale discovered-model cache.
+                    let mut mc = ctx
+                        .app
+                        .config
+                        .read()
+                        .models
+                        .get(&model_id)
+                        .cloned()
+                        .unwrap_or_else(|| m.config.clone());
                     mc.ctx_size = ctx_size;
                     mc.kv_cache_type = Some(kv_cache);
                     mc.kv_offload_ram = est.ram_offload_enabled;
@@ -3880,6 +3930,8 @@ async fn handle_addons_get(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
     let chim_status = crate::chim::chim_addon_status(&cfg);
     let chim_cfg = crate::chim::ChimAddonConfig::load();
     let chim_voices = crate::proxy::list_voice_wav_stems(&crate::chim::voices_dir());
+    let codeweb_status = crate::codeweb::codeweb_addon_status(&cfg);
+    let codeweb_cfg = crate::codeweb::CodewebAddonConfig::load();
     let audiocpp_models = crate::webchat::list_installed_audiocpp_models();
     let mut voices_by_model = std::collections::HashMap::new();
     for m in &audiocpp_models {
@@ -3953,6 +4005,11 @@ async fn handle_addons_get(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
             "tts_models": audiocpp_models,
             "voices": chim_voices,
             "gpus": gpus_list,
+        },
+        "codeweb": {
+            "status": codeweb_status,
+            "config": codeweb_cfg,
+            "config_path": crate::codeweb::codeweb_config_path().display().to_string(),
         }
     }))
 }
@@ -4081,8 +4138,8 @@ async fn handle_chim_addon_save(
 ) -> Json<Value> {
     match ccfg.save() {
         Ok(()) => {
-            let cfg = ctx.app.config.read().clone();
-            let status = crate::chim::chim_addon_status(&cfg);
+            let server_cfg = ctx.app.config.read().clone();
+            let status = crate::chim::chim_addon_status(&server_cfg);
             ctx.ui.write().status_banner = format!(
                 "Saved CHIM addon config (port={}, model={})",
                 ccfg.port, ccfg.tts_model
@@ -4119,6 +4176,52 @@ async fn handle_chim_addon_stop(State(ctx): State<Arc<WebContext>>) -> Json<Valu
         "CHIM addon stopped.".to_string()
     } else {
         "CHIM addon was not running.".to_string()
+    };
+    Json(json!({ "ok": true, "stopped": stopped, "status": st }))
+}
+
+async fn handle_codeweb_addon_save(
+    State(ctx): State<Arc<WebContext>>,
+    Json(cwcfg): Json<crate::codeweb::CodewebAddonConfig>,
+) -> Json<Value> {
+    match cwcfg.save() {
+        Ok(()) => {
+            let cfg = ctx.app.config.read().clone();
+            let status = crate::codeweb::codeweb_addon_status(&cfg);
+            ctx.ui.write().status_banner =
+                format!("Saved CodeWeb addon config (port={})", cwcfg.port);
+            Json(json!({ "ok": true, "config": cwcfg, "status": status }))
+        }
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+async fn handle_codeweb_addon_start(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
+    let cfg = ctx.app.config.read().clone();
+    if crate::codeweb::is_codeweb_addon_running() {
+        let _ = crate::codeweb::stop_codeweb_addon().await;
+    }
+    match crate::codeweb::start_codeweb_addon(&cfg).await {
+        Ok(st) => {
+            ctx.ui.write().status_banner = format!(
+                "CodeWeb addon live at {} (PID {})",
+                st.base_url,
+                st.pid.unwrap_or(0)
+            );
+            Json(json!({ "ok": true, "status": st }))
+        }
+        Err(e) => Json(json!({ "ok": false, "error": e.to_string() })),
+    }
+}
+
+async fn handle_codeweb_addon_stop(State(ctx): State<Arc<WebContext>>) -> Json<Value> {
+    let stopped = crate::codeweb::stop_codeweb_addon().await;
+    let cfg = ctx.app.config.read().clone();
+    let st = crate::codeweb::codeweb_addon_status(&cfg);
+    ctx.ui.write().status_banner = if stopped {
+        "CodeWeb addon stopped.".to_string()
+    } else {
+        "CodeWeb addon was not running.".to_string()
     };
     Json(json!({ "ok": true, "stopped": stopped, "status": st }))
 }

@@ -1061,6 +1061,13 @@ fn get_custom_loader(provider_id: &str) -> Option<Box<dyn CustomLoader>> {
 // ---------------------------------------------------------------------------
 
 /// Endpoint that serves opencode zen's free models without a credential.
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "retained for optional external provider bootstrap"
+    )
+)]
 const DEFAULT_ZEN_BASE_URL: &str = "https://opencode.ai/zen/v1";
 
 /// Transform a models.dev model into a runtime `ProviderModel`.
@@ -2354,6 +2361,13 @@ fn longest_common_substring_len(a: &str, b: &str) -> usize {
 // Public API functions exported from lib.rs
 // ---------------------------------------------------------------------------
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "retained for optional external provider bootstrap"
+    )
+)]
 fn env_any(keys: &[&str]) -> Option<String> {
     for key in keys {
         if let Ok(value) = std::env::var(key) {
@@ -2380,6 +2394,13 @@ fn provider_option_string(provider: &ProviderState, keys: &[&str]) -> Option<Str
     None
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "retained for optional external provider bootstrap"
+    )
+)]
 fn provider_secret(provider: &ProviderState, fallback_env: &[&str]) -> Option<String> {
     provider_option_string(provider, &["apiKey", "api_key", "apikey"])
         .or_else(|| provider.key.clone().filter(|k| !k.trim().is_empty()))
@@ -2393,6 +2414,13 @@ fn provider_secret(provider: &ProviderState, fallback_env: &[&str]) -> Option<St
         .or_else(|| env_any(fallback_env))
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "retained for optional external provider bootstrap"
+    )
+)]
 fn provider_base_url(provider: &ProviderState) -> Option<String> {
     provider_option_string(provider, &["baseURL", "baseUrl", "url", "api"])
         .or_else(|| {
@@ -2412,6 +2440,13 @@ fn provider_base_url(provider: &ProviderState) -> Option<String> {
         })
 }
 
+#[cfg_attr(
+    not(test),
+    expect(
+        dead_code,
+        reason = "retained for optional external provider bootstrap"
+    )
+)]
 #[expect(
     clippy::too_many_lines,
     reason = "cohesive single-purpose routine kept together for readability"
@@ -2592,6 +2627,10 @@ fn create_concrete_provider(
     }
 }
 
+#[expect(
+    dead_code,
+    reason = "retained for optional external provider bootstrap"
+)]
 struct AliasedProvider {
     id: String,
     name: String,
@@ -2600,6 +2639,10 @@ struct AliasedProvider {
     model_index: HashMap<String, RuntimeModelInfo>,
 }
 
+#[expect(
+    dead_code,
+    reason = "retained for optional external provider bootstrap"
+)]
 impl AliasedProvider {
     fn new(
         id: String,
@@ -2692,6 +2735,10 @@ impl RuntimeProvider for AliasedProvider {
     }
 }
 
+#[expect(
+    dead_code,
+    reason = "retained for optional external provider bootstrap"
+)]
 fn state_model_to_runtime(provider_id: &str, model: &ProviderModel) -> RuntimeModelInfo {
     RuntimeModelInfo {
         id: model.id.clone(),
@@ -2709,6 +2756,10 @@ fn state_model_to_runtime(provider_id: &str, model: &ProviderModel) -> RuntimeMo
     }
 }
 
+#[expect(
+    dead_code,
+    reason = "retained for optional external provider bootstrap"
+)]
 fn wrap_provider_for_state(
     provider_state: &ProviderState,
     provider: Arc<dyn RuntimeProvider>,
@@ -2740,11 +2791,19 @@ fn wrap_provider_for_state(
 }
 
 /// How long a cached models.dev catalogue is served before a refresh is attempted.
+#[expect(
+    dead_code,
+    reason = "retained for optional external provider bootstrap"
+)]
 const MODELS_CACHE_TTL_SECS: u64 = 12 * 60 * 60;
 
 /// The path this process owns and writes. Reading prefers an existing file elsewhere
 /// (the TypeScript server's location) so an already-populated cache is adopted, but the
 /// refresh always writes here.
+#[expect(
+    dead_code,
+    reason = "retained for optional external provider bootstrap"
+)]
 fn models_cache_path() -> std::path::PathBuf {
     if let Some(dir) = dirs::cache_dir() {
         return dir.join("cobalt").join("models.json");
@@ -2754,57 +2813,19 @@ fn models_cache_path() -> std::path::PathBuf {
 
 /// Refresh in the background. Never blocks the boot and never blanks a working
 /// catalogue: a failed fetch leaves the existing cache exactly as it was.
-fn refresh_models_cache_in_background() {
-    tokio::spawn(async {
-        let path = models_cache_path();
-        let client = match reqwest::Client::builder()
-            .timeout(std::time::Duration::from_secs(20))
-            .build()
-        {
-            Ok(client) => client,
-            Err(error) => {
-                tracing::warn!(%error, "models.dev refresh skipped: client build failed");
-                return;
-            }
-        };
-        let url = format!("{}/api.json", crate::models::MODELS_DEV_URL);
-        match client
-            .get(&url)
-            .header("User-Agent", "opencode-rust")
-            .send()
-            .await
-        {
-            Ok(response) if response.status().is_success() => match response.text().await {
-                Ok(text) => match serde_json::from_str::<ModelsData>(&text) {
-                    Ok(_) => {
-                        if let Some(parent) = path.parent() {
-                            let _unused = fs::create_dir_all(parent);
-                        }
-                        match fs::write(&path, &text) {
-                            Ok(()) => {
-                                tracing::info!(path = %path.display(), "models.dev catalogue refreshed");
-                            }
-                            Err(error) => {
-                                tracing::warn!(%error, "models.dev refresh could not be written");
-                            }
-                        }
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "models.dev response did not parse; keeping the old cache");
-                    }
-                },
-                Err(error) => tracing::warn!(%error, "models.dev body could not be read"),
-            },
-            Ok(response) => {
-                tracing::warn!(status = %response.status(), "models.dev refresh returned non-success");
-            }
-            Err(error) => {
-                tracing::warn!(%error, "models.dev refresh failed; keeping the old cache");
-            }
-        }
-    });
+#[expect(
+    dead_code,
+    reason = "retained for optional external provider bootstrap"
+)]
+const fn refresh_models_cache_in_background() {
+    // Disabled: Cobalt Agent only connects to the configured Cobalt Server and never
+    // fetches external provider catalogues (e.g. models.dev / opencode / openrouter).
 }
 
+#[expect(
+    dead_code,
+    reason = "retained for optional external provider bootstrap"
+)]
 fn load_models_dev_cache() -> ModelsData {
     let mut candidates: Vec<std::path::PathBuf> = Vec::new();
     if let Some(dir) = dirs::cache_dir() {
@@ -2888,6 +2909,10 @@ fn load_models_dev_cache() -> ModelsData {
     data
 }
 
+#[expect(
+    dead_code,
+    reason = "retained for optional external provider bootstrap"
+)]
 fn register_fallback_env_providers(registry: &mut ProviderRegistry) {
     let fallback: Vec<(&str, Vec<&str>)> = vec![
         ("anthropic", vec!["ANTHROPIC_API_KEY"]),
@@ -2984,41 +3009,9 @@ fn bootstrap_registry(
 ) -> ProviderRegistry {
     let mut registry = ProviderRegistry::new();
 
-    let models_dev = load_models_dev_cache();
-    let state = ProviderBootstrapState::init(&models_dev, config, auth_store);
-
-    for (provider_id, provider_state) in &state.providers {
-        if let Some(provider) = create_concrete_provider(provider_id, provider_state) {
-            let provider = wrap_provider_for_state(provider_state, provider);
-            let registered_id = provider.id().to_string();
-            registry.register_arc(provider);
-            if !provider_state.options.is_empty() {
-                registry.merge_config(&registered_id, provider_state.options.clone());
-            }
-            tracing::debug!(
-                provider = provider_id,
-                concrete_provider = registered_id,
-                "Registered provider from bootstrap state"
-            );
-        } else {
-            tracing::debug!(
-                provider = provider_id,
-                "No concrete provider implementation for bootstrap provider"
-            );
-        }
-    }
-
-    if registry.list().is_empty() {
-        tracing::debug!(
-            "No providers registered from bootstrap state, falling back to direct env registration"
-        );
-        register_fallback_env_providers(&mut registry);
-    }
-
-    // Always register the built-in Local AI (PXA/SCREAM) provider unless explicitly disabled.
-    if !config.disabled_providers.contains(LOCAL_AI_PROVIDER_ID)
-        && registry.get(LOCAL_AI_PROVIDER_ID).is_none()
-    {
+    // Cobalt Agent only connects to the configured Cobalt Server (local-ai).
+    // Do NOT load models.dev or register external cloud providers (opencode, openrouter, etc.).
+    if !config.disabled_providers.contains(LOCAL_AI_PROVIDER_ID) {
         let cfg_provider = config.providers.get(LOCAL_AI_PROVIDER_ID);
         let cfg_url = cfg_provider.and_then(|p| {
             p.options

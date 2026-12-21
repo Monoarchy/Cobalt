@@ -151,11 +151,22 @@ impl LocalAIProvider {
     /// New.
     pub fn new(base_url: Option<String>, api_key: Option<String>) -> Self {
         let raw_url = base_url
-            .or_else(|| std::env::var("LOCAL_AI_URL").ok())
-            .or_else(|| std::env::var("LLMSERVE_URL").ok())
-            .unwrap_or_else(|| DEFAULT_LOCAL_AI_URL.to_string());
+            .filter(|u| !u.trim().is_empty())
+            .or_else(|| {
+                std::env::var("LOCAL_AI_URL")
+                    .ok()
+                    .filter(|u| !u.trim().is_empty())
+            })
+            .or_else(|| {
+                std::env::var("LLMSERVE_URL")
+                    .ok()
+                    .filter(|u| !u.trim().is_empty())
+            });
 
-        let (normalized_url, inline_key) = parse_endpoint_and_key(&raw_url);
+        let (normalized_url, inline_key) = raw_url.as_deref().map_or_else(
+            || parse_endpoint_and_key(DEFAULT_LOCAL_AI_URL),
+            parse_endpoint_and_key,
+        );
         let resolved_key = api_key
             .filter(|k| !k.trim().is_empty())
             .or(inline_key)
@@ -186,6 +197,12 @@ impl LocalAIProvider {
             discovery_client,
             switch_client,
         }
+    }
+
+    /// Returns true once a Cobalt Server URL/IP has been configured.
+    #[must_use]
+    pub fn is_configured(&self) -> bool {
+        !self.base_url.read().trim().is_empty()
     }
 
     /// Current base url.
@@ -290,6 +307,9 @@ impl LocalAIProvider {
         reason = "cohesive single-purpose routine kept together for readability"
     )]
     pub async fn discover_models(&self) -> Result<Vec<ModelInfo>, ProviderError> {
+        if !self.is_configured() {
+            return Ok(Vec::new());
+        }
         let base_url = self.current_base_url();
         let origin = server_origin_from_base_url(&base_url);
 
@@ -480,6 +500,11 @@ impl LocalAIProvider {
     ///
     /// Returns an error if the operation fails.
     pub async fn fetch_cobalt_status(&self) -> Result<Value, ProviderError> {
+        if !self.is_configured() {
+            return Err(ProviderError::InvalidRequest(
+                "Cobalt Server IP is not configured".to_string(),
+            ));
+        }
         let base_url = self.current_base_url();
         let origin = server_origin_from_base_url(&base_url);
         let status_url = format!("{origin}/api/v1/cobalt/status");
@@ -637,26 +662,24 @@ impl LocalAIProvider {
     pub async fn clear_remote_context(
         &self,
         session_id: Option<&str>,
-        save: bool,
+        _save: bool,
         delete_cache: bool,
     ) -> Result<(), ProviderError> {
+        if !self.is_configured() {
+            return Ok(());
+        }
         let origin = self.current_origin();
         let url = format!("{origin}/v1/context/clear");
+        // Never save raw KV-cache tensors (.kvbin) to disk to prevent excessive disk wear.
         let mut body = serde_json::json!({
-            "save": save,
+            "save": false,
             "delete_cache": delete_cache,
         });
         if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
             body["session_id"] = serde_json::json!(sid);
         }
 
-        // Use `switch_client` (30s timeout) when saving KV snapshot to disk; fast `discovery_client` otherwise.
-        let client = if save {
-            &self.switch_client
-        } else {
-            &self.discovery_client
-        };
-        let mut req = client.post(&url).json(&body);
+        let mut req = self.discovery_client.post(&url).json(&body);
         if let Some(auth) = self.auth_header() {
             req = req.header("Authorization", auth);
         }
@@ -679,41 +702,13 @@ impl LocalAIProvider {
         Ok(())
     }
 
-    /// Estore remote context.
+    /// Restore remote context (no-op: raw KV-cache tensors are not persisted to disk).
     ///
     /// # Errors
     ///
     /// Returns an error if the operation fails.
-    pub async fn restore_remote_context(&self, session_id: &str) -> Result<(), ProviderError> {
-        let sid = session_id.trim();
-        if sid.is_empty() {
-            return Ok(());
-        }
-        let origin = self.current_origin();
-        let url = format!("{origin}/v1/context/restore");
-        let body = serde_json::json!({
-            "session_id": sid,
-            "save_previous": true,
-        });
-
-        let mut req = self.switch_client.post(&url).json(&body);
-        if let Some(auth) = self.auth_header() {
-            req = req.header("Authorization", auth);
-        }
-        req = req.header("X-Session-ID", sid);
-
-        let resp = req
-            .send()
-            .await
-            .map_err(|e| ProviderError::NetworkError(e.to_string()))?;
-
-        if !resp.status().is_success() {
-            tracing::debug!(
-                url = %url,
-                status = %resp.status(),
-                "cobalt-server context restore returned non-success status"
-            );
-        }
+    pub async fn restore_remote_context(&self, _session_id: &str) -> Result<(), ProviderError> {
+        tokio::task::yield_now().await;
         Ok(())
     }
 }
@@ -785,7 +780,12 @@ impl Provider for LocalAIProvider {
     }
 
     fn endpoint(&self) -> Option<String> {
-        Some(self.current_base_url())
+        let url = self.current_base_url();
+        if url.trim().is_empty() {
+            None
+        } else {
+            Some(url)
+        }
     }
 
     async fn server_status(&self) -> Result<Option<Value>, ProviderError> {

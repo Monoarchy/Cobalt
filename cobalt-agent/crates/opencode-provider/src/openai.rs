@@ -854,6 +854,20 @@ impl OpenAIProvider {
     /// hidden reasoning and return an empty `content` — which the session records as
     /// a completed but empty turn. Disable reasoning for local Ollama unless the
     /// caller explicitly asked for another effort level.
+    fn apply_custom_endpoint_effort(&self, body: &mut Value, request: &ChatRequest) {
+        if self.config.base_url.is_none() {
+            return;
+        }
+        if let Some(effort) =
+            openai_reasoning_effort(&request.model, request.variant.as_deref(), true)
+        {
+            if let Value::Object(obj) = body {
+                obj.entry("reasoning_effort".to_string())
+                    .or_insert_with(|| Value::String(effort.to_string()));
+            }
+        }
+    }
+
     fn apply_local_provider_defaults(&self, body: &mut Value) {
         if !self.is_local_ollama() {
             return;
@@ -1117,6 +1131,7 @@ impl OpenAIProvider {
             crate::session_client::for_session(request.session_id.as_deref().unwrap_or(""));
         let url = Self::chat_completions_url(self.config.base_url.as_deref());
         let mut request_body = Self::build_request_body(&request)?;
+        self.apply_custom_endpoint_effort(&mut request_body, &request);
         self.apply_local_provider_defaults(&mut request_body);
 
         // Ensure stream is disabled for non-streaming path. The caller may have
@@ -1318,6 +1333,7 @@ impl OpenAIProvider {
         let url = Self::chat_completions_url(self.config.base_url.as_deref());
         request.stream = Some(true);
         let mut request_body = Self::build_request_body(&request)?;
+        self.apply_custom_endpoint_effort(&mut request_body, &request);
         self.apply_local_provider_defaults(&mut request_body);
         // Zen reads the session/request pair off the request itself. A pinned pair from
         // the environment goes stale and every turn 403s, so derive it per call.
@@ -1558,6 +1574,9 @@ fn openai_reasoning_effort(
     let is_local_reasoning = is_custom_endpoint
         || model.contains("qwen")
         || model.contains("inkling")
+        || model.contains("muse")
+        || model.contains("glimmer")
+        || model.contains("lfm")
         || model.contains("deepseek")
         || model.contains("think");
 
@@ -1575,14 +1594,21 @@ fn openai_reasoning_effort(
             _ => None,
         }
     } else {
+        let is_inkling = model.contains("inkling");
         match variant.as_str() {
+            "off" if is_inkling => Some("none"),
             "off" => Some("off"),
-            "none" => Some("none"),
+            "none" | "0" | "0.0" => Some("none"),
             "minimal" => Some("minimal"),
             "low" => Some("low"),
             "medium" => Some("medium"),
             "high" => Some("high"),
             "xhigh" | "max" => Some("xhigh"),
+            "0.1" => Some("0.1"),
+            "0.2" => Some("0.2"),
+            "0.7" => Some("0.7"),
+            "0.9" => Some("0.9"),
+            "0.99" => Some("0.99"),
             _ => None,
         }
     }

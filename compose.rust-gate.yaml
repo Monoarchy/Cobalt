@@ -21,6 +21,7 @@ services:
       context: .
       dockerfile: docker/Dockerfile.rust-gate
     image: rust-safety-gate:latest
+    cpus: 27
     working_dir: /workspace
     user: "${UID:-1000}:${GID:-1000}"
     network_mode: none
@@ -39,3 +40,4 @@ services:
       HOME: /tmp
       CARGO_HOME: /tmp/cargo-home
       CARGO_NET_OFFLINE: "true"
+      CARGO_BUILD_JOBS: "27"

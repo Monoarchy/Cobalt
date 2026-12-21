@@ -2647,6 +2647,10 @@ struct ClearContextRequest {
     #[serde(default)]
     session_id: Option<String>,
     #[serde(default)]
+    #[expect(
+        dead_code,
+        reason = "accepted for wire compatibility; raw KV snapshots are not saved to disk"
+    )]
     save: bool,
     #[serde(default)]
     delete_cache: bool,
@@ -2657,29 +2661,29 @@ async fn clear_provider_context(
     body: Option<Json<ClearContextRequest>>,
 ) -> Json<serde_json::Value> {
     let req = body.map_or_default(|Json(r)| r);
+    // Never save raw KV-cache tensors to disk when clearing context.
     state
         .providers
-        .clear_all_contexts_with_options(req.session_id.as_deref(), req.save, req.delete_cache)
+        .clear_all_contexts_with_options(req.session_id.as_deref(), false, req.delete_cache)
         .await;
     Json(serde_json::json!({ "cleared": true }))
 }
 
 #[derive(Debug, Deserialize)]
 struct RestoreContextRequest {
+    #[expect(
+        dead_code,
+        reason = "accepted for wire compatibility; raw KV snapshots are not restored from disk"
+    )]
     session_id: String,
 }
 
 async fn restore_provider_context(
-    State(state): State<Arc<ServerState>>,
-    Json(req): Json<RestoreContextRequest>,
+    State(_state): State<Arc<ServerState>>,
+    Json(_req): Json<RestoreContextRequest>,
 ) -> Json<serde_json::Value> {
-    if !req.session_id.trim().is_empty() {
-        state
-            .providers
-            .restore_all_contexts(req.session_id.trim())
-            .await;
-    }
-    Json(serde_json::json!({ "restored": true }))
+    // Raw KV-cache tensors are not saved to or restored from disk.
+    Json(serde_json::json!({ "restored": false }))
 }
 
 #[derive(Debug, Serialize)]
@@ -5459,8 +5463,9 @@ async fn set_auth(
         })));
     }
 
-    state.auth_manager.set(&id, auth_info).await;
-    Ok(Json(serde_json::json!({ "success": true })))
+    Err(ApiError::BadRequest(format!(
+        "External provider '{id}' is disabled; Cobalt Agent only connects to Cobalt Server (local-ai)."
+    )))
 }
 
 async fn delete_auth(

@@ -379,6 +379,7 @@
   .panel.primary-border { border-color: rgba(96, 165, 250, 0.45); }
   .panel.cobalt-border { border-color: rgba(59, 130, 246, 0.45); }
   .panel.tts-border { border-color: rgba(232, 121, 249, 0.35); }
+  .panel.img-border { border-color: rgba(251, 191, 36, 0.38); }
 
   .panel-header {
     flex: 0 0 auto;
@@ -434,6 +435,7 @@
 
   .hw-panel { flex: 0 0 auto; max-height: 220px; }
   .tts-panel { flex: 0 0 auto; max-height: 400px; }
+  .img-panel { flex: 0 0 auto; max-height: 520px; }
   .logs-panel { flex: 1 1 auto; min-height: 140px; }
 
   /* BUTTONS */
@@ -1891,7 +1893,7 @@ function backToAddonsList() {
   renderAddonsBody();
 }
 async function stopBgAddon(id) {
-  if (id === 'whisper' || id === 'webchat' || id === 'chim') {
+  if (id === 'whisper' || id === 'webchat' || id === 'chim' || id === 'codeweb') {
     await fetch(`/api/web/addons/${id}/stop`, { method: 'POST' });
     await pollState();
     if (addonsModalOpen) await refreshAddons();
@@ -2135,6 +2137,66 @@ async function stopChimAddon() {
     addonsBusy = false; addonsErr = 'Stop error: ' + e; renderAddonsBody();
   }
 }
+function readCodewebAddonForm() {
+  const g = (id) => document.getElementById(id);
+  const cw = (addonsData && addonsData.codeweb && addonsData.codeweb.config) || {};
+  return {
+    host: (g('addon-cw-host')?.value || cw.host || '0.0.0.0').trim(),
+    port: Number(g('addon-cw-port')?.value || cw.port || 9000),
+    projects_dir: (g('addon-cw-projects')?.value || '').trim(),
+    cobalt_bin: (g('addon-cw-bin')?.value || '').trim(),
+  };
+}
+async function saveCodewebAddonConfig() {
+  addonsBusy = true; addonsErr = ''; addonsMsg = '';
+  renderAddonsBody();
+  try {
+    const payload = readCodewebAddonForm();
+    const r = await fetch('/api/web/addons/codeweb/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const d = await r.json();
+    addonsBusy = false;
+    if (!d.ok) addonsErr = d.error || 'Failed to save CodeWeb config.';
+    else addonsMsg = `✓ Saved CodeWeb addon settings (port=${payload.port}).`;
+    await refreshAddons();
+  } catch (e) {
+    addonsBusy = false; addonsErr = 'Save error: ' + e; renderAddonsBody();
+  }
+}
+async function startCodewebAddon() {
+  addonsBusy = true; addonsErr = ''; addonsMsg = '';
+  renderAddonsBody();
+  try {
+    const payload = readCodewebAddonForm();
+    await fetch('/api/web/addons/codeweb/config', {
+      method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    });
+    const r = await fetch('/api/web/addons/codeweb/start', { method: 'POST' });
+    const d = await r.json();
+    addonsBusy = false;
+    if (!d.ok) addonsErr = d.error || 'Failed to start CodeWeb addon.';
+    else addonsMsg = `✓ CodeWeb addon is LIVE at ${d.status.base_url} (PID ${d.status.pid})`;
+    await refreshAddons();
+  } catch (e) {
+    addonsBusy = false; addonsErr = 'Start error: ' + e; renderAddonsBody();
+  }
+}
+async function stopCodewebAddon() {
+  addonsBusy = true; addonsErr = ''; addonsMsg = '';
+  renderAddonsBody();
+  try {
+    const r = await fetch('/api/web/addons/codeweb/stop', { method: 'POST' });
+    const d = await r.json();
+    addonsBusy = false;
+    addonsMsg = d.stopped ? '✓ CodeWeb addon stopped.' : 'CodeWeb addon was already stopped.';
+    await refreshAddons();
+  } catch (e) {
+    addonsBusy = false; addonsErr = 'Stop error: ' + e; renderAddonsBody();
+  }
+}
 function onAddonCatalogFamilyChange(idx) {
   addonWhisperFamIdx = Number(idx) || 0;
   renderAddonsBody();
@@ -2181,6 +2243,9 @@ function renderAddonsBody() {
   const ch = d.chim || {};
   const chSt = ch.status || {};
   const chCfg = ch.config || {};
+  const cw = d.codeweb || {};
+  const cwSt = cw.status || {};
+  const cwCfg = cw.config || {};
   const instModels = w.installed_models || [];
   const fams = w.catalog_families || [];
   const fam = fams[addonWhisperFamIdx] || fams[0] || null;
@@ -2219,6 +2284,16 @@ function renderAddonsBody() {
         endpoint_url: chSt.base_url,
       });
     }
+    if (cwSt.running) {
+      runningList.push({
+        id: 'codeweb',
+        name: 'Cobalt Code Web UI',
+        pid: cwSt.pid,
+        port: cwSt.port,
+        model_id: 'Projects/',
+        endpoint_url: `http://${window.location.hostname}:${cwSt.port || 9000}`,
+      });
+    }
     el.innerHTML = `
       <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
         <div class="muted" style="font-size:12px;">
@@ -2247,7 +2322,7 @@ function renderAddonsBody() {
                 <span class="stat-chip" style="color:var(--success);">${esc(r.model_id)}</span>
               </div>
               <div class="btn-row">
-                ${r.id === 'webchat' ? `<a class="btn btn-primary btn-sm" href="${esc(r.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
+                ${(r.id === 'webchat' || r.id === 'codeweb') ? `<a class="btn btn-primary btn-sm" href="${esc(r.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                 <button class="btn btn-sm" onclick="selectAddon('${esc(r.id)}')">Settings</button>
                 <button class="btn btn-danger btn-sm" onclick="stopBgAddon('${esc(r.id)}')" ${addonsBusy ? 'disabled' : ''}>■ Stop</button>
               </div>
@@ -2258,7 +2333,7 @@ function renderAddonsBody() {
 
       <div style="display:flex;flex-direction:column;gap:10px;">
         ${addons.map(a => {
-          const isRunning = (a.id === 'whisper' && !!st.running) || (a.id === 'webchat' && !!wcSt.running) || (a.id === 'chim' && !!chSt.running);
+          const isRunning = (a.id === 'whisper' && !!st.running) || (a.id === 'webchat' && !!wcSt.running) || (a.id === 'chim' && !!chSt.running) || (a.id === 'codeweb' && !!cwSt.running);
           const deps = a.dependencies || [];
           return `
             <div class="engine-group" style="display:flex;align-items:center;justify-content:space-between;gap:14px;flex-wrap:wrap;padding:12px 14px;">
@@ -2405,6 +2480,48 @@ function renderAddonsBody() {
           <span>Enable HTTPS (recommended for LAN microphone access)</span>
         </label>
         <span class="muted">CLI: <code>cobalt-server -a webchat -start</code> · <code>-a '*' -stop</code></span>
+      </div>
+    `;
+    return;
+  }
+
+  // ---- VIEW 2D: SELECTED ADDON GUI (Cobalt Code Web UI) ----
+  if (addonsSelectedId === 'codeweb') {
+    const cwBase = `http://${window.location.hostname}:${cwCfg.port || 9000}`;
+    el.innerHTML = `
+      <div style="display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:8px;">
+        <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+          <button class="btn btn-sm" onclick="backToAddonsList()" ${addonsBusy ? 'disabled' : ''}>← Addons</button>
+          <strong style="font-size:14.5px;">Cobalt Code Web UI</strong>
+          <span class="stat-chip" style="${cwSt.running ? 'border-color:rgba(74,222,128,0.5);color:#4ADE80;' : ''}">
+            ${cwSt.running ? `● RUNNING (PID ${cwSt.pid})` : '○ STOPPED'}
+          </span>
+        </div>
+        <div class="btn-row">
+          ${cwSt.running ? `<a class="btn btn-primary btn-sm" href="${esc(cwBase)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Web IDE ↗</a>` : ''}
+          <button class="btn btn-sm" onclick="saveCodewebAddonConfig()" ${addonsBusy ? 'disabled' : ''}>💾 Save</button>
+          <button class="btn btn-primary btn-sm" onclick="startCodewebAddon()" ${addonsBusy ? 'disabled' : ''}>${cwSt.running ? '↻ Restart' : '▶ Start'}</button>
+          ${cwSt.running ? `<button class="btn btn-danger btn-sm" onclick="stopCodewebAddon()" ${addonsBusy ? 'disabled' : ''}>■ Stop</button>` : ''}
+        </div>
+      </div>
+
+      ${addonsErr ? `<div class="tts-voice-error">${esc(addonsErr)}</div>` : ''}
+      ${addonsMsg ? `<div style="font-size:12px;color:#4ADE80;font-weight:600;">${esc(addonsMsg)}</div>` : ''}
+      ${cwSt.last_error ? `<div class="tts-voice-error">Last error: ${esc(cwSt.last_error)}</div>` : ''}
+
+      <div class="iv-path" style="display:flex;flex-direction:column;gap:3px;">
+        <div><strong>Web IDE URL:</strong> <code>${esc(cwBase)}</code></div>
+        <div><strong>Projects Folder:</strong> <code>${esc(cwSt.projects_dir || '~/cobalt-server/Projects')}</code></div>
+        <div><strong>Agent Binary:</strong> <code>${esc(cwSt.cobalt_bin || '~/.local/bin/cobalt-bin')}</code></div>
+        <div><strong>CLI:</strong> <code>cobalt-server -a codeweb -start</code> · <code>cobalt-server -a codeweb -stop</code></div>
+        <div class="muted">Config: ${esc(cw.config_path || '~/.config/cobalt-server/addons/codeweb.toml')}</div>
+      </div>
+
+      <div class="engine-group" style="display:grid;grid-template-columns:repeat(auto-fit,minmax(200px,1fr));gap:10px;padding:12px;">
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Host</label><input id="addon-cw-host" class="input" value="${esc(cwCfg.host || '0.0.0.0')}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Port</label><input id="addon-cw-port" type="number" class="input" value="${Number(cwCfg.port || 9000)}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">Projects Dir (blank = ~/cobalt-server/Projects)</label><input id="addon-cw-projects" class="input" value="${esc(cwCfg.projects_dir || '')}" style="width:100%;" /></div>
+        <div><label class="muted" style="font-size:11px;display:block;margin-bottom:3px;">cobalt-bin Path (blank = auto)</label><input id="addon-cw-bin" class="input" value="${esc(cwCfg.cobalt_bin || '')}" style="width:100%;" /></div>
       </div>
     `;
     return;
@@ -2822,8 +2939,8 @@ function renderHeaderAndFooter() {
   const c = S.config;
   const slots = S.backends || {};
   const focusedKey = c.engine_category_key || 'llm';
-  const catIco = { llm: 'sparkles', stt: 'mic', tts: 'volume' };
-  const pillsHtml = ['llm', 'stt', 'tts'].map(k => {
+  const catIco = { llm: 'sparkles', stt: 'mic', tts: 'volume', image: 'sparkles' };
+  const pillsHtml = ['llm', 'stt', 'tts', 'image'].map(k => {
     const sl = slots[k];
     if (!sl) return '';
     const isFocused = focusedKey === k;
@@ -2843,7 +2960,7 @@ function renderHeaderAndFooter() {
   `;
 
   const fState = document.getElementById('footer-engine-state');
-  fState.textContent = runCount > 0 ? `ONLINE ${runCount}/3` : 'IDLE';
+  fState.textContent = runCount > 0 ? `ONLINE ${runCount}/4` : 'IDLE';
   fState.className = runCount > 0 ? 'badge-online' : 'muted';
   document.getElementById('footer-status-banner').textContent = S.status_banner || '';
 }
@@ -2883,7 +3000,8 @@ function renderAll(force = false) {
 
 function renderDashboard(mainEl, rebuildShell) {
   const showTts = !!S.is_tts_mode;
-  const shellKey = showTts ? 'dash-tts' : 'dash-std';
+  const showImage = !!S.is_image_mode;
+  const shellKey = showTts ? 'dash-tts' : (showImage ? 'dash-image' : 'dash-std');
 
   if (rebuildShell || mainEl.dataset.shell !== shellKey) {
     mainEl.dataset.shell = shellKey;
@@ -2923,18 +3041,29 @@ function renderDashboard(mainEl, rebuildShell) {
             <div id="tts-studio-body" class="panel-body"></div>
           </section>` : ''}
 
-          ${S.is_image_mode ? `
-          <section class="panel primary-border">
+          ${showImage ? `
+          <section class="panel img-panel img-border">
             <div class="panel-header">
-              <span class="panel-title" style="color:#fcd34d;">${ico('sparkles', 14)} Image Studio <span class="stat-chip">:8083</span></span>
-              <span class="muted" style="font-size:11px;">POST /v1/images/generations</span>
+              <span class="panel-title" style="color:#fcd34d;">${ico('sparkles', 14)} Image Studio <span class="stat-chip" title="Preview image generation via ComfyUI / Image engine">Preview</span> <span class="stat-chip">:8083</span></span>
+              <div class="btn-row">
+                <span id="img-status-pill" class="muted" style="font-size:11px;">Ready</span>
+                <button class="btn btn-sm" onclick="clearImagePreview()" title="Clear last preview">Clear</button>
+              </div>
             </div>
             <div class="panel-body" style="display:flex;flex-direction:column;gap:8px;">
+              <div id="img-idle-hint" class="muted" style="font-size:12px;display:none;">Start a model from the <strong class="text-primary">Models</strong> list to generate image previews on <code>:8083</code>.</div>
               <div class="tts-speak-row">
                 <input id="img-prompt" type="text" placeholder="Describe the image to generate..." onkeydown="if(event.key==='Enter') generateImage()" />
                 <button id="img-gen-btn" class="btn btn-primary" onclick="generateImage()">🎨 Generate</button>
               </div>
-              <input id="img-neg" type="text" placeholder="Negative prompt (optional, e.g. blurry, low quality)" style="width:100%;font-size:12px;" />
+              <div style="display:flex;gap:6px;flex-wrap:wrap;align-items:center;">
+                <span class="muted" style="font-size:11px;">Try:</span>
+                <button class="btn btn-sm" style="font-size:11px;padding:2px 8px;" onclick="setImgPrompt('a cozy cabin in snowy mountains at sunset, warm glowing windows, cinematic lighting')">Cabin</button>
+                <button class="btn btn-sm" style="font-size:11px;padding:2px 8px;" onclick="setImgPrompt('a futuristic cyberpunk street in rain with neon reflections, highly detailed')">Cyberpunk</button>
+                <button class="btn btn-sm" style="font-size:11px;padding:2px 8px;" onclick="setImgPrompt('a cute orange tabby cat wearing tiny round glasses, studio portrait photography')">Cat</button>
+                <button class="btn btn-sm" style="font-size:11px;padding:2px 8px;" onclick="setImgPrompt('watercolor painting of a lighthouse on rocky cliffs, ocean waves, soft sky')">Lighthouse</button>
+              </div>
+              <input id="img-neg" type="text" placeholder="Negative prompt (optional, e.g. blurry, low quality, watermark)" style="width:100%;font-size:12px;" />
               <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center;font-size:12px;">
                 <label class="muted">Size:
                   <select id="img-size">
@@ -2945,6 +3074,7 @@ function renderDashboard(mainEl, rebuildShell) {
                 </label>
                 <label class="muted">Steps: <input id="img-steps" type="number" min="1" max="100" value="20" style="width:62px;" /></label>
                 <label class="muted">CFG: <input id="img-cfg" type="number" step="0.5" min="1" max="20" value="7.0" style="width:62px;" /></label>
+                <label class="muted">Seed: <input id="img-seed" type="number" placeholder="random" style="width:82px;" title="Leave blank for random seed" /></label>
               </div>
               <div id="img-studio-out"></div>
             </div>
@@ -3231,6 +3361,10 @@ function renderDashboard(mainEl, rebuildShell) {
     }
   }
 
+  if (showImage) {
+    renderImgStudioResult();
+  }
+
   // Logs — append incrementally so text selection & right-click are never disrupted
   const logsEl = document.getElementById('logs-body');
   const logsArr = S.logs || [];
@@ -3289,6 +3423,14 @@ let imgGenBusy = false;
 let imgGenErr = '';
 let imgGenLastB64 = '';
 let imgGenMeta = '';
+function setImgPrompt(text) {
+  const el = document.getElementById('img-prompt');
+  if (el) { el.value = text; el.focus(); }
+}
+function clearImagePreview() {
+  imgGenErr = ''; imgGenLastB64 = ''; imgGenMeta = '';
+  renderImgStudioResult();
+}
 async function generateImage() {
   const prompt = (document.getElementById('img-prompt')?.value || '').trim();
   if (!prompt) { imgGenErr = 'Enter a prompt first.'; renderImgStudioResult(); return; }
@@ -3296,12 +3438,15 @@ async function generateImage() {
   const size = document.getElementById('img-size')?.value || '512x512';
   const steps = Number(document.getElementById('img-steps')?.value || 20);
   const cfg_scale = Number(document.getElementById('img-cfg')?.value || 7.0);
-  imgGenBusy = true; imgGenErr = ''; imgGenMeta = 'Generating...';
+  const seedRaw = (document.getElementById('img-seed')?.value || '').trim();
+  const payload = { prompt, negative_prompt, size, steps, cfg_scale };
+  if (seedRaw !== '' && !Number.isNaN(Number(seedRaw))) payload.seed = Number(seedRaw);
+  imgGenBusy = true; imgGenErr = ''; imgGenMeta = 'Generating preview...';
   renderImgStudioResult();
   try {
     const r = await fetch('/api/web/image/generate', {
       method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ prompt, negative_prompt, size, steps, cfg_scale }),
+      body: JSON.stringify(payload),
     });
     const d = await r.json();
     imgGenBusy = false;
@@ -3319,10 +3464,24 @@ async function generateImage() {
   }
 }
 function renderImgStudioResult() {
+  const imgRunning = !!(S && S.backends && S.backends.image && S.backends.image.running);
+  const hint = document.getElementById('img-idle-hint');
+  if (hint) hint.style.display = imgRunning ? 'none' : 'block';
   const btn = document.getElementById('img-gen-btn');
-  if (btn) { btn.disabled = imgGenBusy; btn.textContent = imgGenBusy ? '⏳ Generating...' : '🎨 Generate'; }
+  if (btn) { btn.disabled = imgGenBusy || !imgRunning; btn.textContent = imgGenBusy ? '⏳ Generating...' : '🎨 Generate'; }
+  const pill = document.getElementById('img-status-pill');
+  if (pill) {
+    if (imgGenBusy) { pill.textContent = 'Generating…'; pill.className = 'text-warning'; }
+    else if (imgGenErr) { pill.textContent = 'Error'; pill.className = 'text-danger'; }
+    else if (!imgRunning) { pill.textContent = 'Model stopped'; pill.className = 'muted'; }
+    else if (imgGenLastB64) { pill.textContent = imgGenMeta || '✓ Ready'; pill.className = 'text-success'; }
+    else { pill.textContent = 'Ready'; pill.className = 'muted'; }
+  }
   const box = document.getElementById('img-studio-out');
   if (!box) return;
+  const vkey = imgGenErr ? ('err:' + imgGenErr) : (imgGenLastB64 ? ('img:' + imgGenMeta + ':' + imgGenLastB64.length) : ('meta:' + imgGenMeta));
+  if (box.dataset.vkey === vkey) return;
+  box.dataset.vkey = vkey;
   if (imgGenErr) {
     box.innerHTML = `<div class="tts-voice-error">${esc(imgGenErr)}</div>`;
   } else if (imgGenLastB64) {
@@ -3363,7 +3522,7 @@ function renderSetupEngine(mainEl) {
               { key: 'llm', title: 'LLM', port: ':8080', tag: 'tag-llm', icon: 'sparkles' },
               { key: 'tts', title: 'TTS', port: ':8082', tag: 'tag-tts', icon: 'volume' },
               { key: 'stt', title: 'STT', port: ':8081', tag: 'tag-stt', icon: 'mic' },
-              { key: 'image', title: 'IMG', port: ':8083', tag: 'tag-img', icon: 'sparkles' },
+              { key: 'image', title: 'Image/Video/Other', port: ':8083', tag: 'tag-img', icon: 'sparkles' },
             ].map(grp => {
               const list = S.engines.filter(e => e.category_key === grp.key);
               if (!list.length) return '';
@@ -3430,7 +3589,7 @@ function renderSetupEngine(mainEl) {
                       <code class="muted" style="font-size:11px;word-break:break-all;">${esc(a.endpoint_url)}</code>
                     </div>
                     <div class="btn-row" style="justify-content:flex-end;margin-top:2px;">
-                      ${a.id === 'webchat' ? `<a class="btn btn-primary btn-sm" href="${esc(a.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
+                      ${(a.id === 'webchat' || a.id === 'codeweb') ? `<a class="btn btn-primary btn-sm" href="${esc(a.id === 'codeweb' ? ('http://' + window.location.hostname + ':' + (a.port || 9000)) : a.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                       <button class="btn btn-sm" onclick="openAddonsModal('${esc(a.id)}')">Settings</button>
                       <button class="btn btn-danger btn-sm" onclick="stopBgAddon('${esc(a.id)}')">■ Stop</button>
                     </div>
@@ -3536,7 +3695,7 @@ function renderFirstTimeHw(mainEl) {
 /* SETUP INFERENCE ENGINES — CATEGORY & INSTALL */
 function renderSetupEngineCategory(mainEl) {
   mainEl.dataset.shell = 'setup_engine_category';
-  const cats = ['LLM (:8080)', 'STT (:8081)', 'TTS (:8082)', 'Image Generation (:8083)'];
+  const cats = ['LLM (:8080)', 'STT (:8081)', 'TTS (:8082)', 'Image/Video/Other (:8083)'];
   const installedRecs = (S.setup_recommendations || []).filter(r => r.installed);
   const notInstalledRecs = (S.setup_recommendations || []).filter(r => !r.installed);
   const renderRow = rec => `

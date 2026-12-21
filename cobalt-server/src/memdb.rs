@@ -135,6 +135,41 @@ fn seed_measured_defaults(conn: &Connection) -> Result<()> {
             235.0_f64,
             "measured",
         ),
+        // GGUF-derived default for Scream-P100 NVFP4-Q8_0 (refined by live measurements)
+        (
+            "Inkling-2-Mini-NVFP4-Q8_0",
+            18211.0_f64,
+            32.00_f64,
+            4.00_f64,
+            512.0_f64,
+            "calculated-gguf",
+        ),
+        // GGUF-derived defaults for Muse Glimmer 1.5 30B (13 global × 2 kv_heads × 128 dim = 13.0 MiB/1K FP16)
+        (
+            "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M",
+            16779.0_f64,
+            13.00_f64,
+            4.00_f64,
+            256.0_f64,
+            "calculated-gguf",
+        ),
+        (
+            "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M-PXQ4",
+            15906.0_f64,
+            13.00_f64,
+            4.00_f64,
+            256.0_f64,
+            "calculated-gguf",
+        ),
+        // GGUF-derived default for LFM3-1.7B (6 full attention layers, 5 SWA win=256, 13 recurrent = 12.0 MiB/1K FP16)
+        (
+            "LFM3-1.7B-Uncensored-AD-Q6_K",
+            2066.0_f64,
+            12.00_f64,
+            4.00_f64,
+            128.0_f64,
+            "calculated-gguf",
+        ),
     ];
 
     for (id, base, kv, comp, host, src) in seeds {
@@ -420,6 +455,7 @@ pub(crate) fn estimate_context_memory_with_kv(
     let is_qwen4 = crate::config::is_qwen4_model(mid);
     let is_lfm3 = crate::config::is_lfm3_model(mid);
     let is_ink2 = crate::config::is_inkling2_model(mid);
+    let is_muse = crate::config::is_muse_glimmer_model(mid);
 
     let model_vram_mib = if is_qwen4 && model_total_mib > 16_000 {
         // Split Qwen4-35B-A3B GGUFs store the ~10.7–20.3 GiB n-gram table in shard 2 (NVMe-streamed).
@@ -440,11 +476,13 @@ pub(crate) fn estimate_context_memory_with_kv(
     };
 
     let (kv_fp16_per_1k, comp_per_1k): (f64, f64) = if is_qwen4 {
-        (25.5, 1.18) // Measured 12.75 MiB/1K @ Q8_0 + 1.18 compute
+        (24.0, 1.18) // Measured 12.75 MiB/1K @ Q8_0 (0.53125x) + 1.18 compute
     } else if is_lfm3 {
-        (22.0, 4.0) // 11 attention layers × 4 kv_heads × 128 dim @ FP16 + measured compute
+        (12.0, 4.0) // GGUF header: 6 full attention layers (5 SWA win=256, 13 rec) × 128 dim @ FP16
     } else if is_ink2 {
         (32.02, 14.55) // Measured 32.02 MiB/1K @ FP16 + 14.55 compute (SWA KV enabled)
+    } else if is_muse {
+        (13.0, 4.0) // 13 global layers × 2 kv_heads × 128 dim @ FP16 (39 SWA layers capped at 2048)
     } else if model_total_mib <= 6_000 {
         (32.0, 2.0)
     } else if model_total_mib <= 16_000 {

@@ -849,6 +849,16 @@ fn seed_hw_rules(conn: &Connection) -> Result<()> {
             "2× P100: large ubatch for 256-expert MoE prefill",
         ),
         (
+            "muse-glimmer",
+            "pascal_p100",
+            "pxa",
+            0,
+            0,
+            "999",
+            "-b 2048 -ub 1024 -fa on",
+            "Benchmarked PXA 2×P100 (Muse Glimmer 1.5 30B Q4_K_M): 141.05 pp / 19.31 tg, 18,940 MiB; PXQ4 requant 213.65 pp (+51.5%) / 22.93 tg (+18.7%), 17,326 MiB. PXA v5.1.0 refuses -sm tensor for muse-glimmer (no split builder), so layer split + FA + b2048/ub1024 wins; -fa off -8% tg, larger b/ub no gain",
+        ),
+        (
             "lfm3",
             "pascal_p100",
             "pxa",
@@ -2379,6 +2389,23 @@ mod tests {
             has_vulkan: true,
             tier,
         }
+    }
+
+    #[test]
+    fn muse_glimmer_p100_pxa_rule_is_selected() {
+        let mut p100 = mock_hw(HardwareTier::PascalP100, "nvidia", "6.0", 14);
+        p100.gpu_count = 2;
+        p100.total_vram_mib = 32768;
+        let d = recommended_model_defaults(
+            &p100,
+            EngineKind::Pxa,
+            "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M",
+            16_935_315_808,
+        );
+        assert!(!d.single_gpu);
+        assert!(!d.cpu_only);
+        assert_eq!(d.gpu_layers.as_deref(), Some("999"));
+        assert_eq!(d.extra_args, vec!["-b", "2048", "-ub", "1024", "-fa", "on"]);
     }
 
     #[test]

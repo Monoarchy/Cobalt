@@ -38,6 +38,12 @@ fi
 
 command -v cargo >/dev/null 2>&1 || die "cargo not found — install Rust: https://rustup.rs"
 
+# Docker is a required dependency for Cobalt Code Web per-project project containers.
+if [ "${COBALT_SKIP_DOCKER_CHECK:-0}" != "1" ]; then
+  command -v docker >/dev/null 2>&1 || die "docker not found — install Docker Engine (required by Cobalt Code Web project containers), or set COBALT_SKIP_DOCKER_CHECK=1"
+  docker info >/dev/null 2>&1 || die "docker daemon not reachable — start Docker and add your user to the docker group, or set COBALT_SKIP_DOCKER_CHECK=1"
+fi
+
 BIN_SRC="$ROOT/target/release/cobalt-server"
 
 hash_cmd() {
@@ -86,9 +92,32 @@ else
 fi
 
 mkdir -p "$HOME/.local/bin"
-cp "$BIN_SRC" "$BIN_DST"
-chmod +x "$BIN_DST"
+install -m 755 "$BIN_SRC" "$BIN_DST"
 log "installed $BIN_DST"
+
+# Allow Cobalt Server + addon TCP ports over LAN only (private /24 subnet) if UFW is installed
+if command -v ufw >/dev/null 2>&1 && command -v ip >/dev/null 2>&1; then
+  LAN_IF="$(ip -4 route show default 2>/dev/null | awk '{print $5; exit}' || true)"
+  LAN_CIDR="$(ip -4 -o addr show dev "${LAN_IF}" scope global 2>/dev/null | awk '{print $4; exit}' || true)"
+  LAN_IP="${LAN_CIDR%%/*}"
+  if [[ "${LAN_IP}" =~ ^(10\.|192\.168\.|172\.(1[6-9]|2[0-9]|3[0-1])\.) ]]; then
+    LAN_SUBNET="$(echo "${LAN_IP}" | awk -F. '{printf "%s.%s.%s.0/24", $1, $2, $3}')"
+    UFW_PORTS=(8080 8081 8082 8083 8084 8086 9000 9090)
+    if [[ "${EUID}" -eq 0 ]]; then
+      for p in "${UFW_PORTS[@]}"; do
+        ufw allow from "${LAN_SUBNET}" to any port "$p" proto tcp comment "Cobalt LAN" >/dev/null 2>&1 || true
+      done
+      log "configured UFW LAN-only rules (${LAN_SUBNET}) for ports: ${UFW_PORTS[*]}"
+    elif sudo -n true 2>/dev/null || [ -t 0 ]; then
+      log "configuring UFW LAN-only rules (${LAN_SUBNET}) for Cobalt ports (${UFW_PORTS[*]})..."
+      for p in "${UFW_PORTS[@]}"; do
+        sudo ufw allow from "${LAN_SUBNET}" to any port "$p" proto tcp comment "Cobalt LAN" >/dev/null 2>&1 || true
+      done
+    else
+      log "note: UFW detected; allow Cobalt over LAN with: sudo ufw allow from ${LAN_SUBNET} to any port 8080:9090 proto tcp"
+    fi
+  fi
+fi
 
 case ":$PATH:" in
   *":$HOME/.local/bin:"*) ;;

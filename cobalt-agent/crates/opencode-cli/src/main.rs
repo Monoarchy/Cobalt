@@ -1031,7 +1031,7 @@ async fn run_tui(
                 .build()
                 .unwrap_or_else(|_| reqwest::Client::new())
                 .post(&clear_url)
-                .json(&serde_json::json!({ "save": true }))
+                .json(&serde_json::json!({ "save": false }))
                 .send()
                 .await;
             opencode_tui::terminal::restore_terminal();
@@ -1057,7 +1057,7 @@ async fn run_tui(
             .build()
             .unwrap_or_else(|_| reqwest::Client::new())
             .post(&clear_url)
-            .json(&serde_json::json!({ "save": true }))
+            .json(&serde_json::json!({ "save": false }))
             .send()
             .await;
     }
@@ -1578,14 +1578,14 @@ async fn run_non_interactive_attach(
         eprintln!("run --attach: remote drain ended as {drain:?}");
     }
 
-    // Save binary KV snapshot & clear live server tokens when non-interactive attach run finishes.
+    // Clear live server tokens when non-interactive attach run finishes (without saving raw KV tensors).
     let clear_url = server_url(&base_url, "/provider/context/clear");
     let _unused = client
         .post(&clear_url)
-        .timeout(Duration::from_secs(10))
+        .timeout(Duration::from_secs(5))
         .json(&serde_json::json!({
             "session_id": session_id,
-            "save": true,
+            "save": false,
         }))
         .send()
         .await;
@@ -1630,7 +1630,12 @@ async fn run_non_interactive(
         anyhow::bail!("--fork requires --continue or --session");
     }
 
-    let mut input = collect_run_input(message)?;
+    let is_json_worker = std::env::var("COBALT_JSON_WORKER").as_deref() == Ok("1");
+    let mut input = if is_json_worker {
+        String::new()
+    } else {
+        collect_run_input(message)?
+    };
     append_cli_file_attachments(&mut input, &files)?;
 
     if let Some(base_url) = attach {
@@ -1733,6 +1738,21 @@ async fn run_single_shot_turn(
     );
     let session_id = session.id.clone();
 
+    let json_events = matches!(format, RunOutputFormat::Json);
+    if json_events {
+        println!(
+            "{}",
+            serde_json::json!({
+                "type": "session_start",
+                "sessionID": session_id,
+                "provider": provider_id,
+                "model": model_id,
+                "timestamp": chrono::Utc::now().timestamp_millis(),
+            })
+        );
+        let _unused = io::stdout().flush();
+    }
+
     let provider_for_cleanup = provider.clone();
     let mut driver = opencode_cli::run_session::RunSessionDriver::with_model(
         provider,
@@ -1742,13 +1762,17 @@ async fn run_single_shot_turn(
         provider_id,
         model_id,
     )
-    .await;
+    .await
+    .with_json_events(json_events);
 
-    let outcome = driver.run_turn(&prompt_text).await?;
-    let outcome = match outcome {
-        opencode_cli::run_session::TurnOutcome::Completed => "completed",
-        opencode_cli::run_session::TurnOutcome::MaxStepsTruncated => "max_steps",
-        opencode_cli::run_session::TurnOutcome::Failed(ref e) => {
+    let outcome = match driver.run_turn(&prompt_text).await {
+        Ok(opencode_cli::run_session::TurnOutcome::Completed) => "completed",
+        Ok(opencode_cli::run_session::TurnOutcome::MaxStepsTruncated) => "max_steps",
+        Ok(opencode_cli::run_session::TurnOutcome::Failed(e)) => {
+            eprintln!("\nError: {e}");
+            "failed"
+        }
+        Err(e) => {
             eprintln!("\nError: {e}");
             "failed"
         }
@@ -1756,9 +1780,9 @@ async fn run_single_shot_turn(
 
     let drained = drain_background_work(&session_id, wait_background_timeout).await;
 
-    // Clear live LLM KV context when single-shot CLI conversation finishes (saving snapshot for resume).
+    // Clear live LLM KV context and any cached snapshots when single-shot CLI conversation finishes.
     let _unused = provider_for_cleanup
-        .clear_context_with_options(Some(&session_id), true, false)
+        .clear_context_with_options(Some(&session_id), false, true)
         .await;
 
     if matches!(format, RunOutputFormat::Json) {
@@ -1778,6 +1802,393 @@ async fn run_single_shot_turn(
         std::process::exit(1);
     }
     Ok(())
+}
+
+fn resolve_worker_agent(cwd: &Path, name: &str) -> AgentInfo {
+    let loaded = load_config(cwd).ok();
+    let registry = AgentRegistry::from_optional_config(loaded.as_ref());
+    registry
+        .get_resolved(name)
+        .cloned()
+        .unwrap_or_else(AgentInfo::build)
+}
+
+/// Persistent NDJSON stdio worker (`cobalt-bin run --dir <dir> --model <m> --format json` with no prompt).
+///
+/// Keeps the provider, toolset, session history, and LLM GPU KV cache warm across prompts so
+/// follow-up turns connect instantaneously without cold-start or system-prompt re-prefill.
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive persistent NDJSON stdio worker loop"
+)]
+#[expect(
+    clippy::type_complexity,
+    reason = "local pending-question map and boxed callback types kept inline"
+)]
+#[expect(
+    clippy::exit,
+    reason = "dedicated blocking stdin reader thread requires direct process exit on EOF/quit"
+)]
+async fn run_persistent_json_worker(
+    provider_registry: Arc<ProviderRegistry>,
+    provider_id: String,
+    model_id: String,
+    base_prompt: String,
+    initial_agent: AgentInfo,
+) -> anyhow::Result<()> {
+    use tokio::io::{AsyncBufReadExt, BufReader};
+
+    let Some(provider) = provider_registry.get(&provider_id) else {
+        anyhow::bail!("no provider configured for '{provider_id}'");
+    };
+
+    let cwd = std::env::current_dir()?;
+    let cwd_str = cwd.to_string_lossy().to_string();
+    let session = opencode_session::session::Session::new(cwd_str.clone(), cwd_str.clone());
+    let mut session_id = session.id.clone();
+
+    let project_language = std::env::var("COBALT_PROJECT_LANGUAGE")
+        .unwrap_or_else(|_| "web".to_string())
+        .trim()
+        .to_ascii_lowercase();
+    let workspace_instructions = format!(
+        "## Project Workspace & Runtime\nYour current working directory `{}` IS the project directory on the host. Create and edit ALL project files under this directory using relative paths with your normal tools. Do NOT search `/workspace`, `/home/albert/agent-sandbox`, or call `docker exec` — Cobalt automatically runs this project in its own Docker container to serve previews and the Build button runs container builds. Keep exploration minimal and only inspect files inside the project directory.",
+        cwd.display()
+    );
+    let language_instructions = match project_language.as_str() {
+        "rust" => format!(
+            "## Project Language & Runtime\nThis project's language is Rust. Create a Cargo project under `{}` (`Cargo.toml`, `src/main.rs` or `src/lib.rs`). Build with `cargo build --release`; Cobalt's Build button can also build it inside the Docker container.",
+            cwd.display()
+        ),
+        "wasm" => format!(
+            "## Project Language & Runtime\nThis project is a WASM Game. Deliver a complete browser-playable game under `{}`: create `index.html` at the project root plus JS/CSS and WebAssembly assets. Keep it self-contained and easy to preview: prefer a plain WebAssembly module with a handwritten JS loader or JS canvas + Wasm physics (no wasm-bindgen CLI is required); if compiling Rust to wasm, run `cargo build --target wasm32-unknown-unknown --release` and place the resulting `.wasm` plus its JS loader in a web-served folder such as `pkg/` or the project root, referenced by `index.html`. Do not spend time exploring outside the project directory; when the files are ready, say the preview is ready.",
+            cwd.display()
+        ),
+        _ => format!(
+            "## Project Language & Runtime\nThis project's language is Web (HTML/CSS/JS/TS). Build browser-runnable files directly under `{}` and prefer `index.html` at the project root for the live interactive preview.",
+            cwd.display()
+        ),
+    };
+    let base_prompt =
+        format!("{base_prompt}\n\n{workspace_instructions}\n\n{language_instructions}");
+    let compose_prompt = |info: &AgentInfo| -> String {
+        match info.system_prompt.as_deref() {
+            Some(instructions) if !instructions.trim().is_empty() => {
+                format!("{base_prompt}\n\n{instructions}")
+            }
+            _ => base_prompt.clone(),
+        }
+    };
+    let params_for = |info: &AgentInfo| opencode_session::prompt::AgentParams {
+        max_tokens: info.max_tokens,
+        temperature: info.temperature,
+        top_p: info.top_p,
+    };
+    let mut current_agent = initial_agent.name.clone();
+
+    // Interactive question support: the question tool / plan mode emits a NDJSON
+    // `question` event and waits for a matching `question_answer` / `question_reject`
+    // command on stdin. A dedicated reader task routes answers to pending waiters while
+    // the prompt loop is busy so normal prompt commands still arrive on cmd_rx.
+    let pending_answers: Arc<
+        tokio::sync::Mutex<
+            HashMap<String, tokio::sync::oneshot::Sender<Result<Vec<Vec<String>>, String>>>,
+        >,
+    > = Arc::new(tokio::sync::Mutex::new(HashMap::new()));
+    let next_question_id = Arc::new(std::sync::atomic::AtomicU64::new(1));
+    let (cmd_tx, mut cmd_rx) = tokio::sync::mpsc::unbounded_channel::<serde_json::Value>();
+    {
+        let pending = pending_answers.clone();
+        let cmd_tx = cmd_tx.clone();
+        tokio::spawn(async move {
+            let mut lines = BufReader::new(tokio::io::stdin()).lines();
+            while let Ok(Some(line)) = lines.next_line().await {
+                let trimmed = line.trim();
+                if trimmed.is_empty() {
+                    continue;
+                }
+                let Ok(req) = serde_json::from_str::<serde_json::Value>(trimmed) else {
+                    continue;
+                };
+                let req_type = req
+                    .get("type")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("prompt");
+                if req_type == "question_answer" || req_type == "question_reject" {
+                    let id = req
+                        .get("id")
+                        .and_then(serde_json::Value::as_str)
+                        .unwrap_or("")
+                        .to_string();
+                    let result = if req_type == "question_reject" {
+                        Err("User rejected the question".to_string())
+                    } else {
+                        let answers = req
+                            .get("answers")
+                            .cloned()
+                            .unwrap_or_else(|| serde_json::json!([]));
+                        match serde_json::from_value::<Vec<Vec<String>>>(answers) {
+                            Ok(list) => Ok(list),
+                            Err(e) => Err(format!("Invalid question answer payload: {e}")),
+                        }
+                    };
+                    let waiter = pending.lock().await.remove(&id);
+                    if let Some(tx) = waiter {
+                        let _unused = tx.send(result);
+                    }
+                    continue;
+                }
+                if cmd_tx.send(req).is_err() {
+                    break;
+                }
+            }
+            pending.lock().await.clear();
+        });
+    }
+
+    let question_callback: opencode_tool::QuestionCallback = {
+        let pending = pending_answers.clone();
+        let counter = next_question_id.clone();
+        Arc::new(move |questions: Vec<opencode_tool::QuestionDef>| {
+            let pending = pending.clone();
+            let id = format!(
+                "q{}",
+                counter.fetch_add(1, std::sync::atomic::Ordering::Relaxed)
+            );
+            let fut = async move {
+                let (tx, rx) = tokio::sync::oneshot::channel();
+                pending.lock().await.insert(id.clone(), tx);
+                let ev = serde_json::json!({
+                    "type": "question",
+                    "id": id,
+                    "questions": questions,
+                });
+                {
+                    let mut out = io::stdout().lock();
+                    let _unused = writeln!(out, "{ev}");
+                    let _unused = out.flush();
+                }
+                match rx.await {
+                    Ok(Ok(answers)) => Ok(answers),
+                    Ok(Err(reason)) => Err(opencode_tool::ToolError::QuestionRejected(reason)),
+                    Err(_) => Err(opencode_tool::ToolError::QuestionRejected(
+                        "Question was cancelled".to_string(),
+                    )),
+                }
+            };
+            let fut: std::pin::Pin<
+                Box<
+                    dyn std::future::Future<
+                            Output = Result<Vec<Vec<String>>, opencode_tool::ToolError>,
+                        > + Send,
+                >,
+            > = Box::pin(fut);
+            fut
+        })
+    };
+
+    let provider_for_reset = provider.clone();
+    let mut driver = opencode_cli::run_session::RunSessionDriver::with_model(
+        provider,
+        session,
+        Some(compose_prompt(&initial_agent)),
+        params_for(&initial_agent),
+        provider_id.clone(),
+        model_id.clone(),
+    )
+    .await
+    .with_json_events(true)
+    .with_question_callback(question_callback);
+    driver.configure_agent(
+        Some(initial_agent.name.clone()),
+        Some(compose_prompt(&initial_agent)),
+        params_for(&initial_agent),
+        Some(initial_agent.permission.clone()),
+    );
+
+    println!(
+        "{}",
+        serde_json::json!({
+            "type": "ready",
+            "sessionID": session_id,
+            "provider": provider_id,
+            "model": model_id,
+            "timestamp": chrono::Utc::now().timestamp_millis(),
+        })
+    );
+    let _unused = io::stdout().flush();
+
+    while let Some(req) = cmd_rx.recv().await {
+        let req_type = req.get("type").and_then(|v| v.as_str()).unwrap_or("prompt");
+        match req_type {
+            "quit" | "exit" => break,
+            "ping" => {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "pong",
+                        "sessionID": session_id,
+                    })
+                );
+                let _unused = io::stdout().flush();
+            }
+            "reset" => {
+                let save_snapshot = false;
+                let delete_cache = req
+                    .get("delete_cache")
+                    .and_then(serde_json::Value::as_bool)
+                    .unwrap_or(true);
+                let _unused = provider_for_reset
+                    .clear_context_with_options(Some(&session_id), save_snapshot, delete_cache)
+                    .await;
+                let fresh =
+                    opencode_session::session::Session::new(cwd_str.clone(), cwd_str.clone());
+                session_id.clone_from(&fresh.id);
+                driver.reset_session(fresh);
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "ready",
+                        "sessionID": session_id,
+                        "provider": provider_id,
+                        "model": model_id,
+                        "reset": true,
+                        "timestamp": chrono::Utc::now().timestamp_millis(),
+                    })
+                );
+                let _unused = io::stdout().flush();
+            }
+            "agent" => {
+                let requested = req
+                    .get("agent")
+                    .and_then(serde_json::Value::as_str)
+                    .unwrap_or("build");
+                let info = resolve_worker_agent(&cwd, requested);
+                current_agent.clone_from(&info.name);
+                driver.configure_agent(
+                    Some(info.name.clone()),
+                    Some(compose_prompt(&info)),
+                    params_for(&info),
+                    Some(info.permission.clone()),
+                );
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "agent_changed",
+                        "agent": current_agent,
+                        "sessionID": session_id,
+                    })
+                );
+                let _unused = io::stdout().flush();
+            }
+            "compact" => {
+                let summary = driver.compact_session();
+                let _unused = provider_for_reset
+                    .clear_context_with_options(Some(&session_id), false, false)
+                    .await;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "compacted",
+                        "summary": summary,
+                        "sessionID": session_id,
+                        "message_count": driver.message_count(),
+                    })
+                );
+                let _unused = io::stdout().flush();
+            }
+            "undo" => {
+                let restored = driver.undo_last_turn();
+                let _unused = provider_for_reset
+                    .clear_context_with_options(Some(&session_id), false, false)
+                    .await;
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "undone",
+                        "restored_prompt": restored,
+                        "sessionID": session_id,
+                        "message_count": driver.message_count(),
+                    })
+                );
+                let _unused = io::stdout().flush();
+            }
+            "status" => {
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "status",
+                        "sessionID": session_id,
+                        "provider": provider_id,
+                        "model": model_id,
+                        "agent": current_agent,
+                        "variant": driver.variant(),
+                        "message_count": driver.message_count(),
+                        "timestamp": chrono::Utc::now().timestamp_millis(),
+                    })
+                );
+                let _unused = io::stdout().flush();
+            }
+            _ => {
+                if let Some(agent_req) = req.get("agent").and_then(serde_json::Value::as_str) {
+                    if !agent_req.trim().is_empty() && agent_req != current_agent {
+                        let info = resolve_worker_agent(&cwd, agent_req);
+                        current_agent.clone_from(&info.name);
+                        driver.configure_agent(
+                            Some(info.name.clone()),
+                            Some(compose_prompt(&info)),
+                            params_for(&info),
+                            Some(info.permission.clone()),
+                        );
+                    }
+                }
+                if let Some(v) = req.get("variant") {
+                    let variant = v
+                        .as_str()
+                        .map(str::trim)
+                        .filter(|s| !s.is_empty())
+                        .map(ToString::to_string);
+                    driver.set_variant(variant);
+                }
+                let prompt_text = req
+                    .get("prompt")
+                    .and_then(|v| v.as_str())
+                    .unwrap_or("")
+                    .to_string();
+                if prompt_text.trim().is_empty() {
+                    continue;
+                }
+                let (outcome, err_msg) = match driver.run_turn(&prompt_text).await {
+                    Ok(opencode_cli::run_session::TurnOutcome::Completed) => ("completed", None),
+                    Ok(opencode_cli::run_session::TurnOutcome::MaxStepsTruncated) => {
+                        ("max_steps", None)
+                    }
+                    Ok(opencode_cli::run_session::TurnOutcome::Failed(e)) => ("failed", Some(e)),
+                    Err(e) => ("failed", Some(e.to_string())),
+                };
+                println!(
+                    "{}",
+                    serde_json::json!({
+                        "type": "turn_done",
+                        "outcome": outcome,
+                        "error": err_msg,
+                        "sessionID": session_id,
+                        "timestamp": chrono::Utc::now().timestamp_millis(),
+                    })
+                );
+                let _unused = io::stdout().flush();
+            }
+        }
+    }
+
+    // Worker closed (quit/exit command or stdin EOF): clear the live server context and
+    // cached snapshots so the next worker session starts a clean conversation.
+    let _unused = provider_for_reset
+        .clear_context_with_options(Some(&session_id), false, true)
+        .await;
+    // The dedicated stdin reader task blocks on stdin; exit directly so closing the
+    // worker never hangs waiting for that thread.
+    std::process::exit(0);
 }
 
 /// Holds the process open until no child session and no omo background task is still running.
@@ -1925,6 +2336,31 @@ async fn run_chat_session(
         }
     }
 
+    // If no agent/config/model was specified, automatically use the active model from
+    // Cobalt Server's local-ai provider (active model is ordered first by discover_models).
+    if agent_info.model.is_none() && model.is_none() {
+        let mut fallback: Option<(String, String)> = None;
+        for provider in provider_registry.list() {
+            if provider.id() == "local-ai" {
+                if let Some(m) = provider.models().into_iter().next() {
+                    fallback = Some((provider.id().to_string(), m.id));
+                    break;
+                }
+            }
+        }
+        if fallback.is_none() {
+            for provider in provider_registry.list() {
+                if let Some(m) = provider.models().into_iter().next() {
+                    fallback = Some((provider.id().to_string(), m.id));
+                    break;
+                }
+            }
+        }
+        if let Some((provider_id, model_id)) = fallback {
+            agent_info = agent_info.with_model(model_id, provider_id);
+        }
+    }
+
     if let Some(ref model_id) = model {
         let provider_id = match provider.clone() {
             Some(id) => id,
@@ -1942,16 +2378,18 @@ async fn run_chat_session(
         agent_info = agent_info.with_model(model_id.clone(), provider_id);
     }
 
-    println!("\n╔══════════════════════════════════════════╗");
-    println!("║       Cobalt 0.1 Interactive Mode       ║");
-    println!("╚══════════════════════════════════════════╝");
-    println!();
-    println!("  Model: {}", model.as_deref().unwrap_or("auto"));
-    println!("  Agent: {agent_name}");
-    println!("  Directory: {}", current_dir.display());
-    println!();
-    println!("  Commands: exit, quit, help, clear");
-    println!();
+    if !matches!(format, RunOutputFormat::Json) {
+        println!("\n╔══════════════════════════════════════════╗");
+        println!("║       Cobalt 0.1 Interactive Mode       ║");
+        println!("╚══════════════════════════════════════════╝");
+        println!();
+        println!("  Model: {}", model.as_deref().unwrap_or("auto"));
+        println!("  Agent: {agent_name}");
+        println!("  Directory: {}", current_dir.display());
+        println!();
+        println!("  Commands: exit, quit, help, clear");
+        println!();
+    }
 
     let mut executor =
         AgentExecutor::new(agent_info.clone(), provider_registry.clone(), tool_registry);
@@ -1970,12 +2408,27 @@ async fn run_chat_session(
         &model_provider_id,
         current_dir.to_string_lossy().as_ref(),
     );
-    let full_prompt = format!(
+    let base_prompt = format!(
         "{}\n\n{}",
         model_prompt,
         SystemPrompt::environment(&env_ctx)
     );
+    let mut full_prompt = base_prompt.clone();
+    if let Some(ref instructions) = agent_info.system_prompt {
+        full_prompt = format!("{full_prompt}\n\n{instructions}");
+    }
     executor = executor.with_system_prompt(full_prompt.clone());
+
+    if initial_prompt.is_none() && matches!(format, RunOutputFormat::Json) {
+        return run_persistent_json_worker(
+            provider_registry.clone(),
+            model_provider_id,
+            model_api_id,
+            base_prompt,
+            agent_info,
+        )
+        .await;
+    }
 
     if let Some(prompt_text) = initial_prompt {
         if single_shot {
@@ -2001,7 +2454,10 @@ async fn run_chat_session(
         io::stdout().flush()?;
 
         let mut input = String::new();
-        stdin.lock().read_line(&mut input)?;
+        let bytes_read = stdin.lock().read_line(&mut input)?;
+        if bytes_read == 0 {
+            break;
+        }
         let input = input.trim();
 
         if input.is_empty() {
@@ -2019,6 +2475,13 @@ async fn run_chat_session(
         }
 
         if input == "clear" {
+            provider_registry
+                .clear_all_contexts_with_options(None, false, true)
+                .await;
+            executor
+                .conversation_mut()
+                .messages
+                .retain(|m| matches!(m.role, opencode_agent::MessageRole::System));
             println!("Conversation cleared.\n");
             continue;
         }
@@ -2055,6 +2518,11 @@ async fn run_chat_session(
         }
     }
 
+    // Interactive session closed: clear live server KV context and cached snapshots so
+    // the next conversation always starts fresh.
+    provider_registry
+        .clear_all_contexts_with_options(None, false, true)
+        .await;
     Ok(())
 }
 

@@ -103,16 +103,40 @@ impl Tool for QuestionTool {
     async fn execute(
         &self,
         args: serde_json::Value,
-        _ctx: ToolContext,
+        ctx: ToolContext,
     ) -> Result<ToolResult, ToolError> {
         let input: QuestionInput =
             serde_json::from_value(args).map_err(|e| ToolError::InvalidArguments(e.to_string()))?;
 
         let mut all_answers: Vec<String> = Vec::new();
 
-        for q in &input.questions {
-            let answer = ask_question(q)?;
-            all_answers.extend(answer);
+        if ctx.ask_question.is_some() {
+            let questions: Vec<crate::QuestionDef> = input
+                .questions
+                .iter()
+                .map(|q| crate::QuestionDef {
+                    question: q.question.clone(),
+                    header: q.header.clone(),
+                    options: q
+                        .options
+                        .iter()
+                        .map(|o| crate::QuestionOption {
+                            label: o.label.clone(),
+                            description: o.description.clone(),
+                        })
+                        .collect(),
+                    multiple: q.multiple,
+                })
+                .collect();
+            let answers = ctx.question(questions).await?;
+            for group in answers {
+                all_answers.extend(group);
+            }
+        } else {
+            for q in &input.questions {
+                let answer = ask_question(q)?;
+                all_answers.extend(answer);
+            }
         }
 
         let response = QuestionResponse {

@@ -21,6 +21,11 @@
 | [`cobalt-agent/`](cobalt-agent) | Fast, Rust-based local-first coding agent TUI wired directly into Cobalt Server. |
 | [`cobalt-addons/`](cobalt-addons) | Optional addons downloaded directly from this repo (e.g. `whisper/` always-on `:8081` STT service via `cobalt-server -a whisper -start`). |
 
+## Dependencies
+
+- **Rust / Cargo** and a C compiler (`cc`/`clang`/`gcc`).
+- **Docker Engine** (required) — Cobalt Code Web runs every project inside its own per-project Docker container bind-mounted to `~/cobalt-server/Projects/<project>`. The project runtime image (`cobalt-codeweb-runtime:latest`) is prepared automatically from [`docker/Dockerfile.codeweb-project`](docker/Dockerfile.codeweb-project). Set `COBALT_SKIP_DOCKER_CHECK=1` only if you intentionally want to bypass the build-time Docker check.
+
 ## Build From Source
 
 ```bash

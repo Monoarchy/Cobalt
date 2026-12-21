@@ -1259,6 +1259,264 @@ pub(crate) fn default_catalog() -> Vec<CatalogFamily> {
         },
     };
 
+    // 4. Muse-Glimmer-1.5-30B (Unsloth Dynamic v3.1) & Uncensored (AtomicChat)
+    let mut muse_std = vec![
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-IQ2_XXS",
+            "UD-IQ2_XXS",
+            "Muse-Glimmer-1.5-30B-UD-IQ2_XXS.gguf",
+            10_740_580_128,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-IQ2_XS",
+            "UD-IQ2_XS",
+            "Muse-Glimmer-1.5-30B-UD-IQ2_XS.gguf",
+            11_508_309_792,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-IQ2_M",
+            "UD-IQ2_M",
+            "Muse-Glimmer-1.5-30B-UD-IQ2_M.gguf",
+            12_251_578_656,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-Q2_K_XL",
+            "UD-Q2_K_XL",
+            "Muse-Glimmer-1.5-30B-UD-Q2_K_XL.gguf",
+            12_439_331_104,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-IQ3_XXS",
+            "UD-IQ3_XXS",
+            "Muse-Glimmer-1.5-30B-UD-IQ3_XXS.gguf",
+            13_124_419_872,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-IQ3_M",
+            "UD-IQ3_M",
+            "Muse-Glimmer-1.5-30B-UD-IQ3_M.gguf",
+            13_354_025_248,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-Q3_K_XL",
+            "UD-Q3_K_XL",
+            "Muse-Glimmer-1.5-30B-UD-Q3_K_XL.gguf",
+            14_115_152_160,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-IQ4_XS",
+            "UD-IQ4_XS",
+            "Muse-Glimmer-1.5-30B-UD-IQ4_XS.gguf",
+            15_678_766_368,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-Q4_K_XL",
+            "UD-Q4_K_XL",
+            "Muse-Glimmer-1.5-30B-UD-Q4_K_XL.gguf",
+            15_686_273_120,
+            Some(true),
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-NVFP4",
+            "NVFP4",
+            "Muse-Glimmer-1.5-30B-NVFP4.gguf",
+            16_358_746_144,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-Q5_K_M",
+            "UD-Q5_K_M",
+            "Muse-Glimmer-1.5-30B-UD-Q5_K_M.gguf",
+            19_194_299_168,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-Q5_K_L",
+            "UD-Q5_K_L",
+            "Muse-Glimmer-1.5-30B-UD-Q5_K_L.gguf",
+            19_768_552_224,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-Q5_K_XL",
+            "UD-Q5_K_XL",
+            "Muse-Glimmer-1.5-30B-UD-Q5_K_XL.gguf",
+            21_777_060_128,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-UD-Q6_K_XL",
+            "UD-Q6_K_XL",
+            "Muse-Glimmer-1.5-30B-UD-Q6_K_XL.gguf",
+            26_245_435_936,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Q8_0",
+            "Q8_0",
+            "Muse-Glimmer-1.5-30B-Q8_0.gguf",
+            29_612_982_336,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-BF16",
+            "BF16",
+            "Muse-Glimmer-1.5-30B-BF16.gguf",
+            55_725_521_120,
+            None,
+        ),
+    ];
+    muse_std.sort_by_key(|q| q.vram_bytes);
+
+    let mut muse_unc = vec![
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ2_XXS",
+            "IQ2_XXS",
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ2_XXS.gguf",
+            7_955_190_560,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ2_XS",
+            "IQ2_XS",
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ2_XS.gguf",
+            8_713_868_064,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ2_S",
+            "IQ2_S",
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ2_S.gguf",
+            9_130_803_232,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ2_M",
+            "IQ2_M",
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ2_M.gguf",
+            9_845_178_400,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-Q2_K",
+            "Q2_K",
+            "Muse-Glimmer-1.5-30B-Uncensored-Q2_K.gguf",
+            10_686_723_104,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ3_XXS",
+            "IQ3_XXS",
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ3_XXS.gguf",
+            11_142_406_176,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ3_S",
+            "IQ3_S",
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ3_S.gguf",
+            12_524_101_920,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-Q3_K_M",
+            "Q3_K_M",
+            "Muse-Glimmer-1.5-30B-Uncensored-Q3_K_M.gguf",
+            13_680_541_792,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ4_XS",
+            "IQ4_XS",
+            "Muse-Glimmer-1.5-30B-Uncensored-IQ4_XS.gguf",
+            15_218_454_048,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M",
+            "Q4_K_M",
+            "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf",
+            16_935_315_808,
+            Some(true),
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-Q5_K_M",
+            "Q5_K_M",
+            "Muse-Glimmer-1.5-30B-Uncensored-Q5_K_M.gguf",
+            19_811_400_032,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-Q6_K",
+            "Q6_K",
+            "Muse-Glimmer-1.5-30B-Uncensored-Q6_K.gguf",
+            22_867_239_520,
+            None,
+        ),
+        make_single_quant(
+            "Muse-Glimmer-1.5-30B-Uncensored-Q8_0",
+            "Q8_0",
+            "Muse-Glimmer-1.5-30B-Uncensored-Q8_0.gguf",
+            29_612_982_368,
+            None,
+        ),
+    ];
+    muse_unc.sort_by_key(|q| q.vram_bytes);
+
+    let muse_glimmer = CatalogFamily {
+        id: "muse-glimmer-1.5-30b".into(),
+        name: "Muse-Glimmer-1.5-30B".into(),
+        category: EngineCategory::Llm,
+        category_key: "llm".into(),
+        target_engine: None,
+        has_uncensored_variant: true,
+        architecture: "muse_glimmer".into(),
+        arch_summary: "Dense Transformer + Perception Encoder (52 layers: 39 SWA + 13 full)".into(),
+        params_summary: "29.6B total (dense · ~1.8B ViT-G/14 vision encoder)".into(),
+        native_context: 1_048_576,
+        native_context_label: "1M tokens (1,048,576)".into(),
+        default_ctx_size: 65_536,
+        default_kv_cache: KvCacheType::Fp16,
+        kv_mib_per_1k_fp16: 13.0,
+        compute_mib_per_1k: 4.0,
+        has_ngram_streaming: false,
+        ngram_note: "Single-file dense multimodal transformer with tiny KV cache (~13 MiB/1K @ FP16 thanks to 39 SWA + 13 global layers).".into(),
+        thinking_summary: "Yes (low / medium / high / xhigh · default xhigh)".into(),
+        looping_summary: "No".into(),
+        tool_calling: true,
+        license: "Apache 2.0".into(),
+        recommended_engines: "PXA (recommended), llama.cpp".into(),
+        summary: "Meta's 30B dense multimodal coding & agentic model with 1M context, QAT-friendly 4-bit quantization, and controllable reasoning effort.".into(),
+        standard: CatalogVariant {
+            repo: "unsloth/Muse-Glimmer-1.5-30B-GGUF".into(),
+            publisher: "unsloth".into(),
+            variant_label: "Official / Unsloth Dynamic v3.1".into(),
+            variant_note: "Unsloth Dynamic v3.1 GGUFs. UD-Q4_K_XL is a near-lossless conversion of Meta's INT4 QAT checkpoint. Compatible with AtomicChat's Muse-Glimmer-1.5-30B-Uncensored-LoRA.gguf via --lora.".into(),
+            is_uncensored: false,
+            is_base_model: false,
+            companion_loras: Vec::new(),
+            quants: muse_std,
+        },
+        uncensored: CatalogVariant {
+            repo: "AtomicChat/Muse-Glimmer-1.5-30B-Uncensored-GGUF".into(),
+            publisher: "AtomicChat".into(),
+            variant_label: "No Refusals / Uncensored (Baked)".into(),
+            variant_note: "AtomicChat uncensored GGUFs with rank-1 refusal-direction edit baked in at strength 1.0. (AtomicChat's separate Uncensored-LoRA.gguf is for standard/Unsloth GGUFs — do not stack on baked files.)".into(),
+            is_uncensored: true,
+            is_base_model: false,
+            companion_loras: Vec::new(),
+            quants: muse_unc,
+        },
+    };
+
     // ── STT: Whisper.cpp (official ggerganov/whisper.cpp) ──────────────────
     let make_audio_quant = |model_id: &str,
                             quant_id: &str,
@@ -1770,6 +2028,7 @@ pub(crate) fn default_catalog() -> Vec<CatalogFamily> {
         qwen4,
         lfm3,
         inkling,
+        muse_glimmer,
         whisper_en,
         whisper_multi,
         pocket_tts,
@@ -2644,6 +2903,8 @@ fn extract_quant_suffix(model_id: &str) -> String {
         "LFM3-1.7B-",
         "Inkling-2-Mini-Base-",
         "Inkling-2-Mini-",
+        "Muse-Glimmer-1.5-30B-Uncensored-",
+        "Muse-Glimmer-1.5-30B-",
     ] {
         if let Some(rest) = model_id.strip_prefix(prefix) {
             return rest.to_string();
@@ -2719,12 +2980,12 @@ mod tests {
     #[test]
     fn catalog_has_three_categories_and_qwen4_repair_lora() {
         let cat = default_catalog();
-        assert_eq!(cat.len(), 8);
+        assert_eq!(cat.len(), 9);
         assert_eq!(
             cat.iter()
                 .filter(|f| f.category == EngineCategory::Llm)
                 .count(),
-            3
+            4
         );
         assert_eq!(
             cat.iter()
@@ -2741,9 +3002,11 @@ mod tests {
         assert_eq!(cat[0].id, "qwen4-35b-a3b");
         assert_eq!(cat[1].id, "lfm3-1.7b");
         assert_eq!(cat[2].id, "inkling-2-mini");
+        assert_eq!(cat[3].id, "muse-glimmer-1.5-30b");
         assert!(cat[0].has_ngram_streaming);
         assert!(!cat[1].has_ngram_streaming);
         assert!(!cat[2].has_ngram_streaming);
+        assert!(!cat[3].has_ngram_streaming);
         assert_eq!(cat[0].uncensored.companion_loras.len(), 1);
         assert_eq!(
             cat[0].uncensored.companion_loras[0].filename,
@@ -2785,6 +3048,16 @@ mod tests {
             "inkling2_mini",
         ] {
             assert!(crate::config::is_inkling2_model(name), "failed on {name}");
+        }
+        for name in [
+            "Muse-Glimmer-1.5-30B-UD-Q4_K_XL",
+            "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M",
+            "muse_glimmer_1_5_30b",
+        ] {
+            assert!(
+                crate::config::is_muse_glimmer_model(name),
+                "failed on {name}"
+            );
         }
     }
 }

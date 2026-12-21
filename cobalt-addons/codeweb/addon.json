@@ -1,0 +1,37 @@
+{
+  "schema": "cobalt-addon/v1",
+  "id": "codeweb",
+  "name": "Cobalt Code Web UI",
+  "version": "0.1.0",
+  "category": "agent",
+  "engine": "codeweb",
+  "dependencies": ["docker"],
+  "assets": ["codeweb.html", "README.md"],
+  "description": "Always-on dark web IDE & Cobalt coding agent UI on port 9000 with repo creation inside ~/cobalt-server/Projects/, interactive file explorer, code viewer, right-click file download, and live streaming agent output.",
+  "cli": {
+    "start": "cobalt-server -a codeweb -start",
+    "stop": "cobalt-server -a codeweb -stop",
+    "status": "cobalt-server -a codeweb -status",
+    "install": "cobalt-server -a codeweb -install"
+  },
+  "defaults": {
+    "host": "0.0.0.0",
+    "port": 9000,
+    "projects_dir": "",
+    "cobalt_bin": "",
+    "save_kv_cache": false,
+    "cargo_incremental": false
+  },
+  "endpoints": [
+    "GET /",
+    "GET /health",
+    "GET /api/projects",
+    "POST /api/projects",
+    "DELETE /api/projects/:name",
+    "GET /api/projects/:name/tree",
+    "GET /api/projects/:name/file",
+    "GET /api/projects/:name/download",
+    "POST /api/projects/:name/agent/stream",
+    "POST /api/projects/:name/agent/stop"
+  ]
+}

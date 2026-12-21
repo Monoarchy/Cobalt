@@ -23,6 +23,8 @@ Do not hand-assemble manual `cargo build` + copy/wrapper commands when building 
 - `cobalt-agent/` — Rust-based local-first coding agent TUI wired into Cobalt Server.
 - `cobalt-addons/` — Optional addons downloaded from GitHub (e.g. `whisper/` always-on `:8081` STT service via `cobalt-server -a whisper -start` / `-stop`).
 
-## Tuning Hardware & Submitting Pull Requests
+## Benchmarking & Tuning Hardware
 
-If the user asks you to tune inference flags for their GPU/CPU and contribute the results back to `Monoarchy/Cobalt`, follow [`CONTRIBUTE.md`](CONTRIBUTE.md) using `cobalt-server --headless` and `cobalt-server ctl <hw|sweep|bench|watch|profile|apply-profile>`.
+**If user is asking to benchmark it, read [`agents-help/benchmark.md`](agents-help/benchmark.md).**
+
+For the full tuning profile schema and hardware database (`hwdb.rs`) rules, see [`CONTRIBUTE.md`](CONTRIBUTE.md) using `cobalt-server --headless` and `cobalt-server ctl <hw|sweep|bench|watch|profile|apply-profile>`.

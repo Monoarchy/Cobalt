@@ -1,8 +1,8 @@
-//! CHIM (HerikaServer) addon — always-on audio.cpp TTS gateway on `:8086`.
+//! CHIM (`HerikaServer`) addon — always-on `audio.cpp` TTS gateway on `:8086`.
 //!
 //! CHIM's `tts-pockettts.php` detects audio.cpp when the endpoint contains `:8086`
 //! or `/v1/audio/speech`, and sends an OpenAI-style payload with `model: "pocket-tts"`,
-//! `language: "en"`, and either `voice_ref` (a path from CHIM's own host) or a PocketTTS
+//! `language: "en"`, and either `voice_ref` (a path from CHIM's own host) or a `PocketTTS`
 //! preset `voice`. This addon runs a dedicated `audiocpp_server` child on loopback and
 //! exposes a LAN-facing CHIM-compatible endpoint that rewrites cross-host `voice_ref`
 //! paths into Cobalt's `~/cobalt-server/voices/` library.
@@ -44,7 +44,7 @@ pub(crate) struct ChimAddonConfig {
     pub tts_voice: String,
     pub language: String,
     pub threads: u32,
-    /// GPU index for the audio.cpp child (-1 = Auto: last GPU on multi-GPU hosts, like WebChat's Voice pool).
+    /// GPU index for the audio.cpp child (-1 = Auto: last GPU on multi-GPU hosts, like `WebChat`'s Voice pool).
     pub gpu_device: i32,
 }
 
@@ -83,6 +83,10 @@ impl ChimAddonConfig {
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
+#[expect(
+    clippy::struct_excessive_bools,
+    reason = "status DTO serialized directly to JSON UI"
+)]
 pub(crate) struct ChimAddonStatus {
     pub id: String,
     pub installed: bool,
@@ -197,7 +201,7 @@ pub(crate) fn resolve_chim_model(
         model_file: PathBuf::from(&found.path),
         is_ngram_folder: false,
         engram_table_file: None,
-        ngram_storage: Default::default(),
+        ngram_storage: crate::config::NgramStorageMode::default(),
         ctx_size: 524_288,
         kv_offload_ram: false,
         kv_cache_type: None,
@@ -414,18 +418,16 @@ async fn chim_speech(
     Json(mut body): Json<Value>,
 ) -> Response {
     if let Some(obj) = body.as_object_mut() {
-        if obj
+        let missing_ref = obj
             .get("voice_ref")
             .and_then(Value::as_str)
-            .is_none_or(|s| s.trim().is_empty())
-            && obj
-                .get("voice")
-                .and_then(Value::as_str)
-                .is_none_or(|s| s.trim().is_empty())
-        {
-            if !st.cfg.tts_voice.trim().is_empty() {
-                obj.insert("voice".to_string(), json!(st.cfg.tts_voice.trim()));
-            }
+            .is_none_or(|s| s.trim().is_empty());
+        let missing_voice = obj
+            .get("voice")
+            .and_then(Value::as_str)
+            .is_none_or(|s| s.trim().is_empty());
+        if missing_ref && missing_voice && !st.cfg.tts_voice.trim().is_empty() {
+            obj.insert("voice".to_string(), json!(st.cfg.tts_voice.trim()));
         }
         if obj
             .get("language")
@@ -625,7 +627,9 @@ pub(crate) async fn start_chim_addon(server_cfg: &CobaltServerConfig) -> Result<
     if !crate::addons::is_addon_installed("chim") {
         let _unused = crate::addons::install_addon_from_github("chim").await;
     }
+    crate::addons::start_addon_dependencies("chim", server_cfg).await;
     let cfg = ChimAddonConfig::load();
+    crate::addons::ensure_ufw_lan_ports(&[(cfg.port, "CHIM TTS")]);
     if resolve_audiocpp_bin(server_cfg).is_none() {
         bail!("audiocpp_server not found. Install audio.cpp in Hardware & Install Engines first.");
     }

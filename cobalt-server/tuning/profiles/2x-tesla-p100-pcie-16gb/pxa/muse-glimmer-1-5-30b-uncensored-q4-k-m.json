@@ -1,0 +1,94 @@
+{
+  "agent": "opencode",
+  "cobalt_server_version": "0.1.0",
+  "contributor": "AlbertMerle",
+  "created": "2026-12-19T14:22:00Z",
+  "engine": "pxa",
+  "flags": {
+    "ctx_size": 65536,
+    "extra_args": [
+      "-sm",
+      "layer",
+      "-fa",
+      "on",
+      "-b",
+      "2048",
+      "-ub",
+      "1024"
+    ],
+    "kv_cache_type": "fp16",
+    "kv_offload_ram": false,
+    "n_gpu_layers": "999",
+    "ngram_storage": "nvme",
+    "threads": 14
+  },
+  "hardware": {
+    "arch": "x86_64",
+    "cpu_model": "Intel(R) Xeon(R) CPU E5-2680 v4 @ 2.40GHz",
+    "gpu_count": 2,
+    "gpu_detect_source": "nvidia-smi",
+    "gpu_names": [
+      "Tesla P100-PCIE-16GB",
+      "Tesla P100-PCIE-16GB"
+    ],
+    "gpu_vendor": "nvidia",
+    "has_avx2": true,
+    "has_avx512": false,
+    "has_neon": false,
+    "has_vulkan": true,
+    "logical_cores": 28,
+    "max_compute_cap": "6.0",
+    "max_single_gpu_vram_mib": 16384,
+    "os": "linux",
+    "physical_cores": 14,
+    "ram_total_mib": 31935,
+    "tier": "pascal_p100",
+    "total_vram_mib": 32768
+  },
+  "hardware_slug": "2x-tesla-p100-pcie-16gb",
+  "model": {
+    "file_name": "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M.gguf",
+    "id": "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M",
+    "lora_adapters": [],
+    "size_bytes": 16935315808
+  },
+  "notes": "2x Tesla P100 (PXA v5.1.0) winner: -sm layer -fa on -b 2048 -ub 1024, FP16 KV, ctx 65536. Standard Q4_K_M: 140.8-141.6 pp / 19.31 tg tok/s, 18,528-18,940 MiB. Baseline was 133.82 pp / 19.41 tg; -fa off was -8.1% tg and +4.5 GB VRAM; PXA refuses -sm tensor for muse-glimmer (no tensor-split graph builder); q8/q4 KV, threads, --no-mmap, -ts ratios gave no gain or were slower. PXQ4 requant is a separate model file and improves to 213.65 pp / 22.93 tg (+51.5% / +18.7%). PXA v5.1.0 needs a patched chat template (is sameas -> ==) for this model.",
+  "results": {
+    "bench_params": {
+      "effort": "off",
+      "max_tokens": 64,
+      "prompt_tokens": 512,
+      "runs": 3
+    },
+    "median_pp_tok_s": 140.8,
+    "median_tg_tok_s": 19.31,
+    "runs": [
+      {
+        "completion_tokens": 64,
+        "elapsed_s": 8.401,
+        "pp_tok_s": 141.34,
+        "prompt_tokens": 717,
+        "run": 1,
+        "tg_tok_s": 19.33
+      },
+      {
+        "completion_tokens": 64,
+        "elapsed_s": 8.414,
+        "pp_tok_s": 140.8,
+        "prompt_tokens": 717,
+        "run": 2,
+        "tg_tok_s": 19.31
+      },
+      {
+        "completion_tokens": 64,
+        "elapsed_s": 8.42,
+        "pp_tok_s": 140.69,
+        "prompt_tokens": 717,
+        "run": 3,
+        "tg_tok_s": 19.3
+      }
+    ],
+    "vram_used_mib": 18528
+  },
+  "schema": "cobalt-tuning-profile/v1"
+}

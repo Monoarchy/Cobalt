@@ -33,6 +33,16 @@
       "dependencies": [],
       "manifest_path": "chim/addon.json",
       "description": "Always-on CHIM/HerikaServer-compatible audio.cpp TTS gateway on port 8086 with cross-host voice_ref rewriting and Skyrim voice sync."
+    },
+    {
+      "id": "codeweb",
+      "name": "Cobalt Code Web UI",
+      "version": "0.1.0",
+      "category": "agent",
+      "default_port": 9000,
+      "dependencies": [],
+      "manifest_path": "codeweb/addon.json",
+      "description": "Always-on dark web IDE & Cobalt coding agent UI on port 9000 with repo creation inside ~/cobalt-server/Projects/, interactive file explorer, code viewer, right-click file download, and live streaming agent output."
     }
   ]
 }

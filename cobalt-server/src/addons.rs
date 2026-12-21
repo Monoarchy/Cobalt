@@ -227,7 +227,207 @@ pub(crate) fn builtin_addon_catalog() -> Vec<AddonCatalogEntry> {
             description: "Always-on CHIM/HerikaServer-compatible audio.cpp TTS gateway on port 8086 for LAN clients, with cross-host voice_ref rewriting and Skyrim voice-pack sync.".to_string(),
             installed: is_addon_installed("chim"),
         },
+        AddonCatalogEntry {
+            id: "codeweb".to_string(),
+            name: "Cobalt Code Web UI".to_string(),
+            version: "0.1.0".to_string(),
+            category: "agent".to_string(),
+            default_port: 9000,
+            dependencies: vec![],
+            manifest_path: "codeweb/addon.json".to_string(),
+            description: "Always-on dark web IDE & Cobalt coding agent UI on port 9000 with repo creation inside ~/cobalt-server/Projects/, interactive file explorer, code viewer, right-click file download, and live streaming agent output.".to_string(),
+            installed: is_addon_installed("codeweb"),
+        },
     ]
+}
+
+/// Detect the host's primary private RFC1918 LAN IPv4 `/24` subnet (e.g. `192.168.12.0/24`).
+/// Returns `None` if the host does not have a private LAN IPv4 address (never opens public IPs).
+pub(crate) fn detect_lan_subnet() -> Option<String> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    let std::net::IpAddr::V4(v4) = sock.local_addr().ok()?.ip() else {
+        return None;
+    };
+    if !v4.is_private() {
+        return None;
+    }
+    let o = v4.octets();
+    Some(format!("{}.{}.{}.0/24", o[0], o[1], o[2]))
+}
+
+fn ufw_lan_stamp_path() -> PathBuf {
+    runtime_dir().join("ufw-lan-ports.txt")
+}
+
+/// Allow the given `(port, label)` TCP ports in UFW **strictly from the local LAN `/24` subnet**.
+/// Never opens ports to `0.0.0.0/0` / the public internet.
+/// Runs silently when root or passwordless sudo is available, or prompts via `sudo` once when
+/// invoked from an interactive terminal. Already-allowed `(subnet, port)` pairs are stamped so
+/// subsequent starts never prompt again.
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive UFW LAN rule check and one-time prompt"
+)]
+pub(crate) fn ensure_ufw_lan_ports(ports: &[(u16, &str)]) {
+    #[cfg(target_os = "linux")]
+    {
+        use std::io::IsTerminal;
+        if ports.is_empty() {
+            return;
+        }
+        let ufw_bin = if std::path::Path::new("/usr/sbin/ufw").is_file() {
+            "/usr/sbin/ufw"
+        } else if std::path::Path::new("/sbin/ufw").is_file() {
+            "/sbin/ufw"
+        } else {
+            return;
+        };
+        let Some(subnet) = detect_lan_subnet() else {
+            return;
+        };
+
+        let stamp_path = ufw_lan_stamp_path();
+        let existing = std::fs::read_to_string(&stamp_path).unwrap_or_default();
+        let mut allowed: std::collections::HashSet<String> = existing
+            .lines()
+            .map(str::trim)
+            .filter(|l| !l.is_empty())
+            .map(ToString::to_string)
+            .collect();
+
+        let pending: Vec<(u16, &str)> = ports
+            .iter()
+            .copied()
+            .filter(|(p, _)| !allowed.contains(&format!("{subnet}:{p}")))
+            .collect();
+        if pending.is_empty() {
+            return;
+        }
+
+        let is_root = std::process::Command::new("id")
+            .arg("-u")
+            .output()
+            .ok()
+            .and_then(|o| String::from_utf8(o.stdout).ok())
+            .is_some_and(|s| s.trim() == "0");
+        let has_nopasswd_sudo = !is_root
+            && std::process::Command::new("sudo")
+                .args(["-n", "true"])
+                .stdin(Stdio::null())
+                .stdout(Stdio::null())
+                .stderr(Stdio::null())
+                .status()
+                .is_ok_and(|s| s.success());
+        let interactive = !is_root
+            && !has_nopasswd_sudo
+            && std::io::stdin().is_terminal()
+            && std::io::stdout().is_terminal();
+
+        if !is_root && !has_nopasswd_sudo && !interactive {
+            return;
+        }
+
+        if interactive {
+            let port_list: Vec<String> = pending.iter().map(|(p, _)| p.to_string()).collect();
+            println!(
+                "Allowing Cobalt TCP port(s) [{}] over LAN ({subnet}) in UFW...",
+                port_list.join(", ")
+            );
+        }
+
+        let mut changed = false;
+        for (port, label) in pending {
+            let port_num = port.to_string();
+            let comment = format!("Cobalt {label} (LAN)");
+            let args = [
+                "allow", "from", &subnet, "to", "any", "port", &port_num, "proto", "tcp",
+                "comment", &comment,
+            ];
+            let status = if is_root {
+                std::process::Command::new(ufw_bin)
+                    .args(args)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+            } else if has_nopasswd_sudo {
+                std::process::Command::new("sudo")
+                    .arg("-n")
+                    .arg(ufw_bin)
+                    .args(args)
+                    .stdout(Stdio::null())
+                    .stderr(Stdio::null())
+                    .status()
+            } else {
+                std::process::Command::new("sudo")
+                    .arg(ufw_bin)
+                    .args(args)
+                    .stdout(Stdio::null())
+                    .status()
+            };
+            if status.is_ok_and(|s| s.success()) {
+                allowed.insert(format!("{subnet}:{port}"));
+                changed = true;
+            }
+        }
+
+        if changed {
+            let _unused = ensure_runtime_dir();
+            let mut lines: Vec<String> = allowed.into_iter().collect();
+            lines.sort();
+            let _unused = std::fs::write(&stamp_path, format!("{}\n", lines.join("\n")));
+        }
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        let _ = ports;
+    }
+}
+
+/// Allow core Cobalt Server ports (`webapp`, LLM, STT, TTS, Image) over LAN only in UFW.
+pub(crate) fn ensure_cobalt_core_ufw_lan_ports(webapp_port: u16, llm_port: u16) {
+    ensure_ufw_lan_ports(&[
+        (webapp_port, "WebApp"),
+        (llm_port, "LLM Proxy"),
+        (8081, "STT Proxy"),
+        (8082, "TTS Proxy"),
+        (8083, "Image Proxy"),
+    ]);
+}
+
+/// Install and start any addons declared in `dependencies` for `id`.
+pub(crate) async fn start_addon_dependencies(id: &str, server_cfg: &CobaltServerConfig) {
+    let self_clean = id.trim().to_ascii_lowercase();
+    for dep in addon_dependencies(&self_clean) {
+        let dep_clean = dep.trim().to_ascii_lowercase();
+        if dep_clean.is_empty() || dep_clean == self_clean {
+            continue;
+        }
+        if !is_addon_installed(&dep_clean) {
+            let _unused = install_addon_from_github(&dep_clean).await;
+        }
+        match dep_clean.as_str() {
+            "whisper" => {
+                if !is_whisper_addon_running() {
+                    let _unused = Box::pin(start_whisper_addon(server_cfg)).await;
+                }
+            }
+            "webchat" => {
+                if !is_webchat_addon_running() {
+                    let _unused = Box::pin(start_webchat_addon(server_cfg)).await;
+                }
+            }
+            "chim" => {
+                if !crate::chim::is_chim_addon_running() {
+                    let _unused = Box::pin(crate::chim::start_chim_addon(server_cfg)).await;
+                }
+            }
+            "codeweb" if !crate::codeweb::is_codeweb_addon_running() => {
+                let _unused = Box::pin(crate::codeweb::start_codeweb_addon(server_cfg)).await;
+            }
+            _ => {}
+        }
+    }
 }
 
 /// Return declared addon dependencies (from installed `addon.json` or built-in catalog).
@@ -345,6 +545,20 @@ async fn fetch_or_fallback_addon_manifest(
             let _unused = std::fs::set_permissions(&script, std::fs::Permissions::from_mode(0o755));
         }
         Ok(v)
+    } else if clean == "codeweb" {
+        let raw = crate::codeweb::EMBEDDED_CODEWEB_MANIFEST;
+        let v: Value =
+            serde_json::from_str(raw).context("Embedded codeweb addon.json is invalid JSON")?;
+        std::fs::write(dest.join("addon.json"), raw)?;
+        std::fs::write(
+            dest.join("README.md"),
+            crate::codeweb::EMBEDDED_CODEWEB_README,
+        )?;
+        std::fs::write(
+            dest.join("codeweb.html"),
+            crate::codeweb::EMBEDDED_CODEWEB_HTML,
+        )?;
+        Ok(v)
     } else {
         bail!("Addon '{clean}' not found in {ADDONS_REPO}");
     }
@@ -461,6 +675,12 @@ fn install_addon_recursive<'a>(
                             std::fs::Permissions::from_mode(0o755),
                         );
                     }
+                } else if clean == "codeweb"
+                    && safe_name == "codeweb.html"
+                    && !dest.join(safe_name).is_file()
+                {
+                    let _unused =
+                        std::fs::write(dest.join(safe_name), crate::codeweb::EMBEDDED_CODEWEB_HTML);
                 }
             }
         }
@@ -730,6 +950,7 @@ pub(crate) async fn start_whisper_addon(
     }
 
     ensure_runtime_dir()?;
+    ensure_ufw_lan_ports(&[(wcfg.port, "Whisper STT")]);
     let _unused = std::fs::remove_file(whisper_error_path());
 
     let exe = std::env::current_exe()?;
@@ -1198,6 +1419,7 @@ pub(crate) async fn start_webchat_addon(
 
     let wcfg = crate::webchat::WebchatAddonConfig::load();
     ensure_runtime_dir()?;
+    ensure_ufw_lan_ports(&[(wcfg.port, "WebChat UI")]);
     let _unused = std::fs::remove_file(webchat_error_path());
 
     let exe = std::env::current_exe()?;
@@ -1271,6 +1493,9 @@ pub(crate) async fn stop_all_addons() -> Vec<String> {
     }
     if crate::chim::stop_chim_addon().await {
         stopped.push("chim".to_string());
+    }
+    if crate::codeweb::stop_codeweb_addon().await {
+        stopped.push("codeweb".to_string());
     }
     stopped
 }

@@ -38,6 +38,7 @@
     display: flex; flex-direction: column; transition: margin-left 0.18s ease;
   }
   .sidebar.collapsed { margin-left: -268px; }
+  .sidebar-backdrop { display: none; }
   .sb-header {
     padding: 14px 12px; border-bottom: 1px solid var(--border);
     display: flex; align-items: center; justify-content: space-between; gap: 8px;
@@ -255,6 +256,21 @@
     white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
   }
   .web-source-chip:hover { background: rgba(110,168,254,0.22); text-decoration: none; }
+  .tool-activity {
+    display: flex; flex-wrap: wrap; gap: 6px; margin-bottom: 8px;
+  }
+  .tool-chip {
+    display: inline-flex; align-items: center; gap: 5px; max-width: 100%;
+    padding: 3px 9px; border-radius: 99px; font-size: 11.5px;
+    background: rgba(110,168,254,0.12); border: 1px solid rgba(110,168,254,0.32);
+    color: var(--accent); white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+  }
+  .tool-chip.done {
+    background: rgba(93,211,158,0.12); border-color: rgba(93,211,158,0.35); color: var(--ok);
+  }
+  .tool-chip.err {
+    background: rgba(248,113,113,0.12); border-color: rgba(248,113,113,0.35); color: var(--danger);
+  }
   .composer textarea {
     flex: 1; background: transparent; border: none; outline: none; resize: none;
     min-height: 24px; max-height: 160px; line-height: 1.45; font-size: 14px; padding: 3px 2px;
@@ -291,8 +307,36 @@
   .modal-footer { display: flex; justify-content: flex-end; gap: 8px; margin-top: 4px; }
 
   @media (max-width: 720px) {
-    .sidebar { position: fixed; z-index: 40; height: 100vh; left: 0; top: 0; }
+    .app, .main { height: 100vh; height: 100dvh; }
+    .sidebar {
+      position: fixed; z-index: 60; height: 100vh; height: 100dvh; left: 0; top: 0;
+      width: min(82vw, 268px); min-width: 0; max-width: 268px;
+      margin-left: 0;
+      transform: translateX(-105%);
+      -webkit-transform: translateX(-105%);
+      visibility: hidden; pointer-events: none;
+      transition: transform 0.22s ease, -webkit-transform 0.22s ease;
+      padding-bottom: env(safe-area-inset-bottom, 0px);
+      box-shadow: 8px 0 28px rgba(0,0,0,0.45);
+    }
+    .sidebar.collapsed { margin-left: 0; }
+    .sidebar.open {
+      transform: translateX(0);
+      -webkit-transform: translateX(0);
+      visibility: visible; pointer-events: auto;
+    }
+    .sidebar .sb-header { padding-top: calc(14px + env(safe-area-inset-top, 0px)); }
+    .sidebar-backdrop.open {
+      display: block; position: fixed; inset: 0; z-index: 55;
+      background: rgba(0,0,0,0.55); -webkit-tap-highlight-color: transparent;
+    }
+    .topbar { padding: 0 8px; height: 48px; }
+    .topbar-left, .topbar-right { gap: 6px; }
+    .voice-select { max-width: 92px; padding: 5px 4px; }
     .model-badge { display: none; }
+    .messages { padding: 14px 10px 20px; -webkit-overflow-scrolling: touch; }
+    .composer-wrap { padding: 8px 10px calc(10px + env(safe-area-inset-bottom, 0px)); }
+    .chat-list { -webkit-overflow-scrolling: touch; }
   }
 </style>
 </head>
@@ -307,7 +351,7 @@
         </svg>
         WEBCHAT
       </div>
-      <button class="btn btn-icon" onclick="toggleSidebar()" title="Hide sidebar">✕</button>
+      <button class="btn btn-icon" onclick="closeSidebar()" title="Hide menu" aria-label="Hide menu">✕</button>
     </div>
 
     <div class="new-chat-wrap">
@@ -328,12 +372,13 @@
       </div>
     </div>
   </aside>
+  <div class="sidebar-backdrop" id="sidebar-backdrop" onclick="closeSidebar()" aria-hidden="true"></div>
 
   <!-- Main Chat Area -->
   <main class="main">
     <header class="topbar">
       <div class="topbar-left">
-        <button class="btn btn-icon" onclick="toggleSidebar()" title="Toggle chats">☰</button>
+        <button class="btn btn-icon" id="menu-btn" onclick="toggleSidebar()" title="Toggle chat menu" aria-label="Toggle chat menu" aria-controls="sidebar">☰</button>
         <span class="model-badge" id="model-badge" title="Active model">Connecting…</span>
       </div>
       <div class="topbar-right">
@@ -378,7 +423,7 @@
 
         <div class="composer">
           <button class="btn btn-icon" id="mic-btn" onclick="toggleRecording()" title="Live speech-to-text via Whisper addon">🎤</button>
-          <button class="btn web-mode-btn" id="web-mode-btn" onclick="cycleWebMode()" title="Internet Search &amp; Research mode (Off / Search / Deep Research)">🌐 Off</button>
+          <button class="btn web-mode-btn" id="web-mode-btn" onclick="cycleWebMode()" title="Web Tools (Off / Web Search + Fetch + DateTime / Deep Research)">🌐 Off</button>
           <textarea id="chat-input" rows="1" placeholder="Type a message… (or type mid-thinking to interject)" onkeydown="onInputKeyDown(event)" oninput="autoGrow(this)"></textarea>
           <button class="btn btn-danger" id="stop-btn" style="display:none;" onclick="stopGeneration()" title="Stop generation">■</button>
           <button class="btn btn-primary" id="send-btn" onclick="sendOrInterject()">Send</button>
@@ -460,7 +505,7 @@ let ttsModels = [];
 let ttsVoicesByModel = {};
 let autoSpeak = false; // Muted/OFF by default per user request
 let autoSendVoice = false;
-let webMode = 'off'; // 'off' | 'search' | 'research'
+let webMode = 'search'; // 'search' (Web Tools ON by default) | 'research' | 'off'
 let ctxStatusTimer = null;
 let unloadContextCleared = false;
 
@@ -495,7 +540,7 @@ async function init() {
     const savedAutoSend = localStorage.getItem('webchat_auto_send_voice');
     if (savedAutoSend === '1') autoSendVoice = true;
     const savedWebMode = localStorage.getItem('webchat_web_mode');
-    if (savedWebMode === 'search' || savedWebMode === 'research') webMode = savedWebMode;
+    if (savedWebMode === 'off' || savedWebMode === 'search' || savedWebMode === 'research') webMode = savedWebMode;
   } catch (_) {}
   updateWebModeBtn();
   await Promise.all([loadConfig(), loadHealth(), loadModels(), loadTtsCatalog(), loadChats()]);
@@ -514,15 +559,15 @@ function updateWebModeBtn() {
   btn.classList.remove('search-on', 'research-on');
   if (webMode === 'search') {
     btn.classList.add('search-on');
-    btn.textContent = '🌐 Search';
-    btn.title = 'Web Search ON — searches the internet for snippets before answering (click for Deep Research)';
+    btn.textContent = '🌐 Web Tools';
+    btn.title = 'Web Tools ON — LLM can call web_search, web_fetch & get_datetime tools live (click for Deep Research)';
   } else if (webMode === 'research') {
     btn.classList.add('research-on');
     btn.textContent = '🌐 Research';
-    btn.title = 'Deep Web Research ON — searches & reads full web pages with citations (click to turn Off)';
+    btn.title = 'Deep Research ON — pre-reads top pages AND enables web_search, web_fetch & get_datetime tools (click to turn Off)';
   } else {
     btn.textContent = '🌐 Off';
-    btn.title = 'Web Research OFF — click to enable Web Search or Deep Research';
+    btn.title = 'Web Tools OFF — click to enable live web_search, web_fetch & get_datetime tools';
   }
 }
 
@@ -716,6 +761,7 @@ async function loadChats() {
 }
 
 async function createNewChat() {
+  closeSidebar();
   if (isStreaming) stopGeneration();
   const prevId = activeChatId;
   const prevHasMessages = messages.length > 0;
@@ -738,6 +784,7 @@ async function createNewChat() {
 }
 
 async function selectChat(id) {
+  closeSidebar();
   if (isStreaming) stopGeneration();
   const isSwitch = activeChatId !== id;
   try {
@@ -906,6 +953,7 @@ function ensureStreamingNode() {
         </div>
         <div class="thinking-stream" id="live-thinking-stream" style="display:none;"></div>
       </div>
+      <div class="tool-activity" id="live-tool-activity" style="display:none;"></div>
       <div class="bubble" id="live-content-bubble" style="display:none;"></div>`;
     container.appendChild(node);
   }
@@ -980,6 +1028,58 @@ function setStreamingUIState(streaming) {
   }
 }
 
+async function handleSlashCommand(text) {
+  const parts = text.trim().split(/\s+/);
+  const cmd = parts[0].toLowerCase();
+  const arg = parts.slice(1).join(' ').trim();
+  if (cmd === '/effort' || cmd === '/reasoning' || cmd === '/thinking-effort') {
+    const val = (!arg || arg.toLowerCase() === 'auto') ? '' : arg.toLowerCase();
+    try {
+      const r = await fetch('/api/llm/effort', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ reasoning_effort: val }),
+      });
+      const d = await r.json().catch(() => ({}));
+      const msg = r.ok
+        ? `Reasoning effort set to ${val || 'auto'}.`
+        : `Failed to set effort: ${d.error || r.status}`;
+      messages.push({ id: uid(), role: 'assistant', content: msg, thinking: '', ts: Math.floor(Date.now() / 1000) });
+    } catch (e) {
+      messages.push({ id: uid(), role: 'assistant', content: `Failed to set effort: ${e.message}`, thinking: '', ts: Math.floor(Date.now() / 1000) });
+    }
+    renderMessages();
+    return true;
+  }
+  if (cmd === '/loop' || cmd === '/loops') {
+    const a = arg.toLowerCase();
+    const count = (a === 'default' || a === 'auto' || a === 'reset' || a === '0') ? 0 : parseInt(a, 10);
+    if (Number.isNaN(count) || count < 0 || count > 6) {
+      messages.push({ id: uid(), role: 'assistant', content: 'Usage: /loop <1-6|default>', thinking: '', ts: Math.floor(Date.now() / 1000) });
+      renderMessages();
+      return true;
+    }
+    try {
+      const r = await fetch('/api/llm/loop', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ loop_count: count }),
+      });
+      const d = await r.json().catch(() => ({}));
+      const label = count === 0 ? 'default' : `${count}x`;
+      const msg = r.ok
+        ? `Recurrent loop count set to ${label} (reloading model).`
+        : `Failed to set loop count: ${d.error || r.status}`;
+      messages.push({ id: uid(), role: 'assistant', content: msg, thinking: '', ts: Math.floor(Date.now() / 1000) });
+    } catch (e) {
+      messages.push({ id: uid(), role: 'assistant', content: `Failed to set loop count: ${e.message}`, thinking: '', ts: Math.floor(Date.now() / 1000) });
+    }
+    renderMessages();
+    return true;
+  }
+  return false;
+}
+
 async function sendOrInterject() {
   const inp = document.getElementById('chat-input');
   const text = inp.value.trim();
@@ -989,6 +1089,10 @@ async function sendOrInterject() {
   autoGrow(inp);
 
   if (!activeChatId) await createNewChat();
+
+  if (text.startsWith('/effort') || text.startsWith('/reasoning') || text.startsWith('/thinking-effort') || text.startsWith('/loop')) {
+    if (await handleSlashCommand(text)) return;
+  }
 
   if (isStreaming) {
     // Mid-thinking interjection! Abort current stream and let runStream() handle seamlessly continuing.
@@ -1042,6 +1146,66 @@ function buildApiMessages() {
   return out;
 }
 
+function formatToolLabel(name, argsStr) {
+  let args = {};
+  try { args = JSON.parse(argsStr || '{}'); } catch (_) {}
+  if (name === 'web_search') {
+    const q = (args.query || '').trim();
+    return q ? `🔍 Search: "${q.slice(0, 48)}${q.length > 48 ? '…' : ''}"` : '🔍 Web Search';
+  }
+  if (name === 'web_fetch') {
+    const u = (args.url || '').trim();
+    try {
+      const parsed = new URL(u);
+      const shortPath = (parsed.hostname + parsed.pathname).slice(0, 46);
+      return `📄 Fetch: ${shortPath}`;
+    } catch (_) {
+      return `📄 Fetch: ${u.slice(0, 42)}`;
+    }
+  }
+  if (name === 'get_datetime') {
+    const tz = (args.timezone || '').trim();
+    return tz ? `🕒 Date/Time (${tz})` : '🕒 Date/Time';
+  }
+  return `🔧 ${name}`;
+}
+
+function handleLiveToolEvent(ev, webSources) {
+  const box = document.getElementById('live-tool-activity');
+  if (!box) return;
+  box.style.display = 'flex';
+  const chipId = 'tool-chip-' + String(ev.id || ev.name || '0').replace(/[^a-zA-Z0-9_-]/g, '_');
+  let chip = document.getElementById(chipId);
+  if (!chip) {
+    chip = document.createElement('span');
+    chip.id = chipId;
+    chip.className = 'tool-chip';
+    box.appendChild(chip);
+  }
+  if (ev.phase === 'start') {
+    chip.dataset.baseLabel = formatToolLabel(ev.name, ev.arguments);
+    chip.textContent = chip.dataset.baseLabel + '…';
+    const thinkLabel = document.getElementById('live-thinking-label');
+    if (thinkLabel) thinkLabel.textContent = chip.textContent;
+  } else if (ev.phase === 'result') {
+    chip.classList.remove('done', 'err');
+    chip.classList.add(ev.ok ? 'done' : 'err');
+    const base = chip.dataset.baseLabel || formatToolLabel(ev.name, '');
+    const mark = ev.ok ? '✓' : '✕';
+    chip.textContent = ev.summary ? `${base} ${mark} ${ev.summary}` : `${base} ${mark}`;
+    if (Array.isArray(ev.sources)) {
+      const seen = new Set(webSources.map(s => s.url));
+      for (const s of ev.sources) {
+        if (s && s.url && !seen.has(s.url)) {
+          seen.add(s.url);
+          webSources.push(s);
+        }
+      }
+    }
+  }
+  scrollToBottom();
+}
+
 async function runStream() {
   setStreamingUIState(true);
   abortCtrl = new AbortController();
@@ -1059,15 +1223,15 @@ async function runStream() {
     const apiMessages = buildApiMessages();
     let webSources = [];
 
-    // Optional live internet search / deep research before calling the :8080 LLM
-    if (webMode !== 'off') {
+    // In Deep Research mode, pre-fetch top pages before calling the :8080 LLM.
+    // In both 'search' (Web Tools) and 'research' modes, the LLM also gets full
+    // agentic web_search, web_fetch, and get_datetime tools via enable_web_tools.
+    if (webMode === 'research') {
       const lastUser = [...messages].reverse().find(m => m.role === 'user' && m.content && m.content.trim());
       if (lastUser) {
         const thinkLabel = document.getElementById('live-thinking-label');
         if (thinkLabel) {
-          thinkLabel.textContent = webMode === 'research'
-            ? 'Researching the web (searching & reading pages)…'
-            : 'Searching the web…';
+          thinkLabel.textContent = 'Researching the web (searching & reading pages)…';
         }
         try {
           const rResp = await fetch('/api/web/research', {
@@ -1075,8 +1239,8 @@ async function runStream() {
             headers: { 'Content-Type': 'application/json' },
             body: JSON.stringify({
               query: lastUser.content.trim().slice(0, 300),
-              max_results: webMode === 'research' ? 6 : 5,
-              fetch_pages: webMode === 'research' ? 4 : 0,
+              max_results: 6,
+              fetch_pages: 4,
               max_chars_per_page: 5000,
             }),
             signal: abortCtrl.signal,
@@ -1104,6 +1268,7 @@ async function runStream() {
       stream: true,
       messages: apiMessages,
       chat_id: activeChatId || undefined,
+      enable_web_tools: webMode !== 'off',
     };
     const streamHeaders = { 'Content-Type': 'application/json' };
     if (activeChatId) {
@@ -1138,6 +1303,13 @@ async function runStream() {
         if (!dataStr || dataStr === '[DONE]') continue;
         let obj;
         try { obj = JSON.parse(dataStr); } catch (_) { continue; }
+        if (obj.cobalt_tool_error) {
+          throw new Error(obj.cobalt_tool_error);
+        }
+        if (obj.cobalt_tool_event) {
+          handleLiveToolEvent(obj.cobalt_tool_event, webSources);
+          continue;
+        }
         const delta = obj.choices?.[0]?.delta;
         if (!delta) continue;
 
@@ -1653,9 +1825,36 @@ async function saveSettings() {
 }
 
 // ── Helpers ───────────────────────────────────────────────────────────────────
-function toggleSidebar() {
-  document.getElementById('sidebar').classList.toggle('collapsed');
+function isMobileViewport() {
+  return !!(window.matchMedia && window.matchMedia('(max-width: 720px)').matches);
 }
+
+function setSidebarOpen(open) {
+  const sb = document.getElementById('sidebar');
+  const backdrop = document.getElementById('sidebar-backdrop');
+  if (!sb) return;
+  sb.classList.toggle('open', !!open);
+  if (backdrop) backdrop.classList.toggle('open', !!open);
+}
+
+function closeSidebar() {
+  setSidebarOpen(false);
+}
+
+function toggleSidebar() {
+  const sb = document.getElementById('sidebar');
+  if (!sb) return;
+  if (isMobileViewport()) {
+    setSidebarOpen(!sb.classList.contains('open'));
+    return;
+  }
+  setSidebarOpen(false);
+  sb.classList.toggle('collapsed');
+}
+
+window.addEventListener('keydown', (e) => {
+  if (e.key === 'Escape') closeSidebar();
+});
 
 function copyMessageById(id) {
   const m = messages.find(x => x.id === id);

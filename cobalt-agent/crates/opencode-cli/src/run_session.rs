@@ -6,6 +6,7 @@
 //! server uses — tools run, awaited subagents complete, pending subtasks drain — and returns only
 //! once the turn is genuinely over.
 
+use std::collections::{HashMap, HashSet};
 use std::io::Write;
 use std::sync::{Arc, Mutex};
 
@@ -14,6 +15,14 @@ use opencode_provider::Provider;
 use opencode_session::prompt::{AgentParams, PromptInput};
 use opencode_session::session::Session;
 use opencode_session::{PartType, SessionPrompt};
+
+#[derive(Default)]
+struct TranscriptTracker {
+    text_offsets: HashMap<(String, String), usize>,
+    emitted_parts: HashSet<(String, String)>,
+    tool_names: HashMap<String, String>,
+    part_status: HashMap<(String, String), String>,
+}
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 /// Turn outcome.
@@ -39,7 +48,11 @@ pub struct RunSessionDriver {
     tools: Vec<ToolDefinition>,
     agent_params: AgentParams,
     sink: Arc<Mutex<Box<dyn Write + Send>>>,
-    printed: Arc<Mutex<String>>,
+    tracker: Arc<Mutex<TranscriptTracker>>,
+    json_events: bool,
+    agent_name: Option<String>,
+    permission: Option<opencode_permission::PermissionRuleset>,
+    variant: Option<String>,
 }
 
 impl RunSessionDriver {
@@ -83,8 +96,131 @@ impl RunSessionDriver {
             tools: opencode_session::default_tool_definitions().await,
             agent_params,
             sink: Arc::new(Mutex::new(Box::new(std::io::stdout()))),
-            printed: Arc::new(Mutex::new(String::new())),
+            tracker: Arc::new(Mutex::new(TranscriptTracker::default())),
+            json_events: false,
+            agent_name: None,
+            permission: None,
+            variant: None,
         }
+    }
+
+    /// Installs a callback that lets tools (question / plan mode) ask the user for input.
+    #[must_use]
+    pub fn with_question_callback(mut self, callback: opencode_tool::QuestionCallback) -> Self {
+        self.prompt.set_question_callback(callback);
+        self
+    }
+
+    /// Applies the active agent's system prompt, sampling params, and permission ruleset.
+    pub fn configure_agent(
+        &mut self,
+        agent_name: Option<String>,
+        system_prompt: Option<String>,
+        agent_params: AgentParams,
+        permission: Option<opencode_permission::PermissionRuleset>,
+    ) {
+        self.agent_name = agent_name;
+        self.system_prompt = system_prompt;
+        self.agent_params = agent_params;
+        self.permission = permission;
+    }
+
+    /// Sets the per-turn reasoning effort / model variant (None clears it).
+    pub fn set_variant(&mut self, variant: Option<String>) {
+        self.variant = variant;
+    }
+
+    /// Current reasoning effort / model variant.
+    #[must_use]
+    pub fn variant(&self) -> Option<&str> {
+        self.variant.as_deref()
+    }
+
+    fn reset_tracker(&self) {
+        if let Ok(mut state) = self.tracker.lock() {
+            *state = TranscriptTracker::default();
+        }
+    }
+
+    /// Removes the last user turn (user message + following assistant messages) and
+    /// returns the restored prompt text, if any.
+    pub fn undo_last_turn(&mut self) -> Option<String> {
+        let idx = self
+            .session
+            .messages
+            .iter()
+            .rposition(|m| m.role == opencode_session::MessageRole::User)?;
+        let restored = self.session.messages[idx]
+            .parts
+            .iter()
+            .find_map(|p| match &p.part_type {
+                PartType::Text { text, .. } => Some(text.clone()),
+                _ => None,
+            })
+            .unwrap_or_default();
+        self.session.messages.truncate(idx);
+        self.reset_tracker();
+        Some(restored)
+    }
+
+    /// Collapses prior history into a single compaction checkpoint so the next turn
+    /// starts from the summary instead of the full transcript.
+    pub fn compact_session(&mut self) -> String {
+        let mut lines: Vec<String> = Vec::new();
+        for msg in self
+            .session
+            .messages
+            .iter()
+            .rev()
+            .take(24)
+            .collect::<Vec<_>>()
+            .into_iter()
+            .rev()
+        {
+            for part in &msg.parts {
+                match &part.part_type {
+                    PartType::Text { text, .. } if !text.trim().is_empty() => {
+                        let role = match msg.role {
+                            opencode_session::MessageRole::User => "User",
+                            opencode_session::MessageRole::Assistant => "Assistant",
+                            _ => "Context",
+                        };
+                        lines.push(format!("{role}: {}", text.trim()));
+                    }
+                    PartType::ToolResult { content, .. } if !content.trim().is_empty() => {
+                        lines.push(format!("Tool: {}", content.trim()));
+                    }
+                    _ => {}
+                }
+            }
+        }
+        let joined = lines.join("\n");
+        let truncated: String = joined.chars().take(4000).collect();
+        let summary =
+            format!("[Context Compaction Triggered]\nRecent conversation summary:\n{truncated}");
+        let mut msg = opencode_session::SessionMessage::assistant(self.session.id.clone());
+        msg.parts.push(opencode_session::MessagePart {
+            id: format!(
+                "prt_{}",
+                chrono::Utc::now().timestamp_nanos_opt().unwrap_or_default()
+            ),
+            part_type: PartType::Compaction {
+                summary: summary.clone(),
+            },
+            created_at: chrono::Utc::now(),
+            message_id: None,
+        });
+        self.session.messages.push(msg);
+        self.session.time.compacting = Some(chrono::Utc::now().timestamp_millis());
+        self.session.touch();
+        self.reset_tracker();
+        summary
+    }
+
+    /// Number of messages currently held in the session.
+    #[must_use]
+    pub const fn message_count(&self) -> usize {
+        self.session.messages.len()
     }
 
     /// Redirects transcript output, so a test can assert on what a user would see.
@@ -92,6 +228,22 @@ impl RunSessionDriver {
     pub fn with_sink(mut self, sink: Box<dyn Write + Send>) -> Self {
         self.sink = Arc::new(Mutex::new(sink));
         self
+    }
+
+    /// Emits newline-delimited JSON events for reasoning, text, tool calls, tool results,
+    /// patches, subtasks, agents, retries, and compaction as they stream.
+    #[must_use]
+    pub const fn with_json_events(mut self, enabled: bool) -> Self {
+        self.json_events = enabled;
+        self
+    }
+
+    /// Replaces the active session and resets transcript tracking (used by persistent worker resets).
+    pub fn reset_session(&mut self, session: Session) {
+        self.session = session;
+        if let Ok(mut state) = self.tracker.lock() {
+            *state = TranscriptTracker::default();
+        }
     }
 
     /// Replaces the toolset. Only the definitions are swapped; the driver keeps driving the real
@@ -117,19 +269,45 @@ impl RunSessionDriver {
             })
         };
 
+        // SessionPrompt reads reasoning effort / agent metadata from the session, matching
+        // the HTTP server path (which sets these before starting a turn).
+        if let Some(ref variant) = self.variant {
+            self.session
+                .metadata
+                .insert("model_variant".to_string(), serde_json::json!(variant));
+        } else {
+            self.session.metadata.remove("model_variant");
+        }
+        if !self.provider_id.is_empty() {
+            self.session.metadata.insert(
+                "model_provider".to_string(),
+                serde_json::json!(&self.provider_id),
+            );
+        }
+        if !self.model_id.is_empty() {
+            self.session
+                .metadata
+                .insert("model_id".to_string(), serde_json::json!(&self.model_id));
+        }
+        if let Some(ref agent) = self.agent_name {
+            self.session
+                .metadata
+                .insert("agent".to_string(), serde_json::json!(agent));
+        }
+
         let input = PromptInput {
             session_id: self.session.id.clone(),
             message_id: None,
             model,
-            agent: None,
+            agent: self.agent_name.clone(),
             no_reply: false,
             system: None,
-            variant: None,
+            variant: self.variant.clone(),
             parts: vec![opencode_session::PartInput::Text {
                 text: text.to_string(),
             }],
             tools: None,
-            permission: None,
+            permission: self.permission.clone(),
         };
 
         let hook = self.transcript_hook();
@@ -155,44 +333,224 @@ impl RunSessionDriver {
     /// not await.
     #[expect(
         clippy::string_slice,
-        reason = "boundaries derived from checked delimiters or ASCII positions"
+        reason = "boundaries validated with is_char_boundary before slicing"
+    )]
+    #[expect(
+        clippy::too_many_lines,
+        reason = "cohesive transcript diff emitter for text, reasoning, tools, and patches"
     )]
     fn transcript_hook(&self) -> opencode_session::prompt::SessionUpdateHook {
-        let printed = self.printed.clone();
+        let tracker = self.tracker.clone();
         let sink = self.sink.clone();
+        let json_events = self.json_events;
         Arc::new(move |session: &Session| {
-            // The hook fires after every mutation, so the newest message is usually the user's
-            // prompt or a tool result. Only the assistant's own text is transcript.
-            let Some(last) = session
-                .messages
-                .iter()
-                .rev()
-                .find(|m| m.role == opencode_session::MessageRole::Assistant)
-            else {
-                return;
-            };
-            let mut text = String::new();
-            for part in &last.parts {
-                if let PartType::Text { text: t, .. } = &part.part_type {
-                    text.push_str(t);
-                }
-            }
-            if text.is_empty() {
-                return;
-            }
-            let mut seen = printed
+            let mut out = String::new();
+            let mut state = tracker
                 .lock()
                 .unwrap_or_else(std::sync::PoisonError::into_inner);
-            if !text.starts_with(seen.as_str()) {
-                return;
+
+            for msg in &session.messages {
+                if msg.role != opencode_session::MessageRole::Assistant {
+                    continue;
+                }
+                for part in &msg.parts {
+                    let key = (msg.id.clone(), part.id.clone());
+                    if !json_events {
+                        if let PartType::Text { text, .. } = &part.part_type {
+                            let prev = state.text_offsets.get(&key).copied().unwrap_or(0);
+                            if text.len() > prev && text.is_char_boundary(prev) {
+                                out.push_str(&text[prev..]);
+                                state.text_offsets.insert(key, text.len());
+                            }
+                        }
+                        continue;
+                    }
+
+                    match &part.part_type {
+                        PartType::Reasoning { text } => {
+                            let prev = state.text_offsets.get(&key).copied().unwrap_or(0);
+                            if text.len() > prev && text.is_char_boundary(prev) {
+                                let delta = &text[prev..];
+                                state.text_offsets.insert(key, text.len());
+                                let ev = serde_json::json!({
+                                    "type": "reasoning_delta",
+                                    "message_id": msg.id,
+                                    "part_id": part.id,
+                                    "delta": delta,
+                                });
+                                out.push_str(&ev.to_string());
+                                out.push('\n');
+                            }
+                        }
+                        PartType::Text { text, .. } => {
+                            let prev = state.text_offsets.get(&key).copied().unwrap_or(0);
+                            if text.len() > prev && text.is_char_boundary(prev) {
+                                let delta = &text[prev..];
+                                state.text_offsets.insert(key, text.len());
+                                let ev = serde_json::json!({
+                                    "type": "text_delta",
+                                    "message_id": msg.id,
+                                    "part_id": part.id,
+                                    "delta": delta,
+                                });
+                                out.push_str(&ev.to_string());
+                                out.push('\n');
+                            }
+                        }
+                        PartType::ToolCall { id, name, input } => {
+                            state.tool_names.insert(id.clone(), name.clone());
+                            if state.emitted_parts.insert(key) {
+                                let ev = serde_json::json!({
+                                    "type": "tool_call",
+                                    "message_id": msg.id,
+                                    "part_id": part.id,
+                                    "id": id,
+                                    "name": name,
+                                    "input": input,
+                                });
+                                out.push_str(&ev.to_string());
+                                out.push('\n');
+                            }
+                        }
+                        PartType::ToolResult {
+                            tool_call_id,
+                            content,
+                            is_error,
+                        } => {
+                            if state.emitted_parts.insert(key) {
+                                let tool_name = state
+                                    .tool_names
+                                    .get(tool_call_id)
+                                    .cloned()
+                                    .unwrap_or_default();
+                                let ev = serde_json::json!({
+                                    "type": "tool_result",
+                                    "message_id": msg.id,
+                                    "part_id": part.id,
+                                    "tool_call_id": tool_call_id,
+                                    "name": tool_name,
+                                    "content": content,
+                                    "is_error": is_error,
+                                });
+                                out.push_str(&ev.to_string());
+                                out.push('\n');
+                            }
+                        }
+                        PartType::Patch {
+                            filepath,
+                            old_string,
+                            new_string,
+                        } => {
+                            if state.emitted_parts.insert(key) {
+                                let ev = serde_json::json!({
+                                    "type": "patch",
+                                    "message_id": msg.id,
+                                    "part_id": part.id,
+                                    "filepath": filepath,
+                                    "old_string": old_string,
+                                    "new_string": new_string,
+                                });
+                                out.push_str(&ev.to_string());
+                                out.push('\n');
+                            }
+                        }
+                        PartType::Subtask {
+                            id,
+                            description,
+                            status,
+                        } => {
+                            if state.part_status.get(&key).map(String::as_str)
+                                != Some(status.as_str())
+                            {
+                                state.part_status.insert(key, status.clone());
+                                let ev = serde_json::json!({
+                                    "type": "subtask",
+                                    "message_id": msg.id,
+                                    "part_id": part.id,
+                                    "id": id,
+                                    "description": description,
+                                    "status": status,
+                                });
+                                out.push_str(&ev.to_string());
+                                out.push('\n');
+                            }
+                        }
+                        PartType::Agent { name, status } => {
+                            if state.part_status.get(&key).map(String::as_str)
+                                != Some(status.as_str())
+                            {
+                                state.part_status.insert(key, status.clone());
+                                let ev = serde_json::json!({
+                                    "type": "agent",
+                                    "message_id": msg.id,
+                                    "part_id": part.id,
+                                    "name": name,
+                                    "status": status,
+                                });
+                                out.push_str(&ev.to_string());
+                                out.push('\n');
+                            }
+                        }
+                        PartType::Retry { count, reason } => {
+                            if state.emitted_parts.insert(key) {
+                                let ev = serde_json::json!({
+                                    "type": "retry",
+                                    "message_id": msg.id,
+                                    "part_id": part.id,
+                                    "count": count,
+                                    "reason": reason,
+                                });
+                                out.push_str(&ev.to_string());
+                                out.push('\n');
+                            }
+                        }
+                        PartType::Compaction { summary } => {
+                            if state.emitted_parts.insert(key) {
+                                let ev = serde_json::json!({
+                                    "type": "compaction",
+                                    "message_id": msg.id,
+                                    "part_id": part.id,
+                                    "summary": summary,
+                                });
+                                out.push_str(&ev.to_string());
+                                out.push('\n');
+                            }
+                        }
+                        PartType::StepStart { id, name } => {
+                            if state.emitted_parts.insert(key) {
+                                let ev = serde_json::json!({
+                                    "type": "step_start",
+                                    "message_id": msg.id,
+                                    "part_id": part.id,
+                                    "id": id,
+                                    "name": name,
+                                });
+                                out.push_str(&ev.to_string());
+                                out.push('\n');
+                            }
+                        }
+                        PartType::StepFinish { id, output } => {
+                            if state.emitted_parts.insert(key) {
+                                let ev = serde_json::json!({
+                                    "type": "step_finish",
+                                    "message_id": msg.id,
+                                    "part_id": part.id,
+                                    "id": id,
+                                    "output": output,
+                                });
+                                out.push_str(&ev.to_string());
+                                out.push('\n');
+                            }
+                        }
+                        PartType::File { .. } | PartType::Snapshot { .. } => {}
+                    }
+                }
             }
-            let suffix = text[seen.len()..].to_string();
-            seen.clear();
-            seen.push_str(&text);
-            drop(seen);
-            if !suffix.is_empty() {
+            drop(state);
+
+            if !out.is_empty() {
                 if let Ok(mut w) = sink.lock() {
-                    let _unused = w.write_all(suffix.as_bytes());
+                    let _unused = w.write_all(out.as_bytes());
                     let _unused = w.flush();
                 }
             }

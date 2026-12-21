@@ -451,6 +451,15 @@ pub(crate) fn is_inkling2_model(model_id: &str) -> bool {
     norm.contains("inkling2")
 }
 
+pub(crate) fn is_muse_glimmer_model(model_id: &str) -> bool {
+    let norm: String = model_id
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | ' ' | '.'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    norm.contains("museglimmer") || norm.contains("glimmer15")
+}
+
 pub(crate) fn supports_looping(model_id: &str) -> bool {
     let lower = model_id.to_ascii_lowercase();
     is_inkling2_model(model_id)
@@ -483,6 +492,8 @@ pub(crate) fn supported_efforts_for_model(model_id: &str) -> Vec<&'static str> {
         vec!["off", "low", "high", "xhigh"]
     } else if is_inkling2_model(model_id) {
         vec!["off", "minimal", "low", "medium", "high", "xhigh"]
+    } else if is_muse_glimmer_model(model_id) {
+        vec!["low", "medium", "high", "xhigh"]
     } else {
         vec!["off", "low", "medium", "high", "xhigh"]
     }
@@ -507,6 +518,14 @@ pub(crate) fn normalize_effort_for_model(model_id: &str, effort: &str) -> String
             "high" => "high".to_string(),
             "xhigh" | "max" => "xhigh".to_string(),
             other => other.to_string(),
+        }
+    } else if is_muse_glimmer_model(model_id) {
+        match lower.as_str() {
+            "off" | "none" | "0" | "minimal" | "low" => "low".to_string(),
+            "medium" | "med" => "medium".to_string(),
+            "high" => "high".to_string(),
+            // "xhigh" | "max" and unrecognized values map to Muse Glimmer 1.5's default "xhigh"
+            _ => "xhigh".to_string(),
         }
     } else {
         match lower.as_str() {

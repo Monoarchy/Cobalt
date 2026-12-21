@@ -3,6 +3,7 @@
 mod addons;
 mod catalog;
 mod chim;
+mod codeweb;
 mod config;
 mod ctl;
 mod engines;
@@ -59,6 +60,10 @@ struct Cli {
     /// Launch the Cobalt Server HTTPS `WebApp` in the background on <https://0.0.0.0:9090>
     #[arg(long)]
     webapp: bool,
+
+    /// Launch Cobalt Agent Web UI (same harness as codeweb, Add Repo folder picker) on <http://0.0.0.0:9001>
+    #[arg(long = "agent-ui")]
+    agent_ui: bool,
 
     /// Launch Cobalt Server headlessly (HTTP APIs on :8080/:8081/:8082/:8083, no WebApp/TUI/GUI)
     #[arg(long)]
@@ -433,12 +438,19 @@ async fn run_headless_daemon(cfg: CobaltServerConfig) -> Result<()> {
     reason = "top-level CLI mode and subcommand dispatcher"
 )]
 async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>) -> Result<()> {
+    // Launch Cobalt Agent Web UI (same backend harness as codeweb, local repo picker mode)
+    if cli.agent_ui {
+        let host = cli.host.clone();
+        return codeweb::run_agent_ui_server(host, cli_port).await;
+    }
+
     // Internal foreground runner for `--addon-daemon <name>`
     if let Some(ref addon_name) = cli.addon_daemon {
         return match addon_name.to_ascii_lowercase().as_str() {
             "whisper" => addons::run_whisper_addon_daemon(cfg).await,
             "webchat" => addons::run_webchat_addon_daemon(cfg).await,
             "chim" => chim::run_chim_addon_daemon(cfg).await,
+            "codeweb" => codeweb::run_codeweb_addon_daemon(cfg).await,
             other => bail!("Unknown addon daemon '{other}'"),
         };
     }
@@ -465,13 +477,14 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 let w = addons::install_addon_from_github("whisper").await?;
                 let c = addons::install_addon_from_github("webchat").await?;
                 let ch = addons::install_addon_from_github("chim").await?;
+                let cw = addons::install_addon_from_github("codeweb").await?;
                 if cli.json {
                     println!(
                         "{}",
-                        serde_json::json!({ "ok": true, "installed": ["whisper", "webchat", "chim"], "paths": [w, c, ch] })
+                        serde_json::json!({ "ok": true, "installed": ["whisper", "webchat", "chim", "codeweb"], "paths": [w, c, ch, cw] })
                     );
                 } else {
-                    println!("Installed all addons: whisper, webchat, chim");
+                    println!("Installed all addons: whisper, webchat, chim, codeweb");
                 }
                 return Ok(());
             }
@@ -740,9 +753,62 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
                 }
                 return Ok(());
             }
+            "codeweb" => {
+                if cli.stop {
+                    let stopped = codeweb::stop_codeweb_addon().await;
+                    if cli.json {
+                        println!(
+                            "{}",
+                            serde_json::json!({ "addon": "codeweb", "stopped": stopped })
+                        );
+                    } else if stopped {
+                        println!("CodeWeb addon stopped.");
+                    } else {
+                        println!("CodeWeb addon is not running.");
+                    }
+                    return Ok(());
+                }
+                if cli.start {
+                    let st = codeweb::start_codeweb_addon(&cfg).await?;
+                    if cli.json {
+                        println!("{}", serde_json::to_string_pretty(&st)?);
+                    } else {
+                        println!(
+                            "CodeWeb addon is Live (PID {}, url={}, projects={})",
+                            st.pid.unwrap_or(0),
+                            st.base_url,
+                            st.projects_dir
+                        );
+                    }
+                    return Ok(());
+                }
+                let st = codeweb::codeweb_addon_status(&cfg);
+                if cli.json {
+                    println!("{}", serde_json::to_string_pretty(&st)?);
+                } else {
+                    println!("Cobalt 0.1 Addon: codeweb");
+                    println!(
+                        "  Status:    {}",
+                        if st.running { "RUNNING" } else { "STOPPED" }
+                    );
+                    if let Some(pid) = st.pid {
+                        println!("  PID:       {pid}");
+                    }
+                    println!("  URL:       {}", st.base_url);
+                    println!("  Projects:  {}", st.projects_dir);
+                    println!(
+                        "  Agent Bin: {}",
+                        st.cobalt_bin.as_deref().unwrap_or("missing")
+                    );
+                    if let Some(err) = st.last_error {
+                        println!("  Error:     {err}");
+                    }
+                }
+                return Ok(());
+            }
             other => {
                 bail!(
-                    "Unknown addon '{other}'. Available addons: whisper, webchat, chim (or '*' / 'all' to manage all)."
+                    "Unknown addon '{other}'. Available addons: whisper, webchat, chim, codeweb (or '*' / 'all' to manage all)."
                 );
             }
         }
@@ -861,6 +927,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
 
     // `cobalt-server --webapp` (spawns detached daemon and prints "WebApp is Live")
     if cli.webapp {
+        addons::ensure_cobalt_core_ufw_lan_ports(WEBAPP_PORT, cfg.port);
         if active_webapp_pid().is_some() {
             println!("WebApp is Live");
             return Ok(());

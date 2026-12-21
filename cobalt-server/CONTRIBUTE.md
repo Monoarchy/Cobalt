@@ -130,6 +130,7 @@ Starter variant files live in [`tuning/variants/`](tuning/variants/). Copy one a
 |---|---|---:|---:|---|
 | Inkling-2 Mini | 1 GPU, `-b 4096 -ub 2048 -fa on` | 317 | 28.6 | FA off was −40%; layer-split across both P100s was −58% (PCIe hops) |
 | Qwen4-35B-A3B | 2 GPUs, `-b 4096 -ub 4096 -ts 0.45,0.55`, `q8` KV, FA on | 582 (pp2k) | 87.5 | Big MoE ubatch: 2.5× prefill vs auto `-ub 256` |
+| Muse-Glimmer-1.5-30B | 2 GPUs, `-b 2048 -ub 1024 -fa on`, FP16 KV, ctx 65536 | 141.05 (213.65 PXQ4) | 19.31 (22.93 PXQ4) | PXA v5.1.0 refuses `-sm tensor` for `muse-glimmer`; PXQ4 requant +51.5% pp / +18.7% tg, 17,326 MiB |
 
 These ship as rules in `src/hwdb.rs` (`seed_hw_rules` / `recommended_model_defaults`), so every P100 owner gets them with no extra setup. That is the end goal for every contribution.
 

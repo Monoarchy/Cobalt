@@ -516,6 +516,13 @@ impl ToolContext {
         self
     }
 
+    /// With a pre-built question callback.
+    #[must_use]
+    pub fn with_question_callback(mut self, callback: QuestionCallback) -> Self {
+        self.ask_question = Some(callback);
+        self
+    }
+
     /// Question.
     ///
     /// # Errors

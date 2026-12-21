@@ -835,10 +835,10 @@ impl ApiClient {
     ///
     /// Returns an error if the operation fails.
     pub fn clear_context(&self, session_id: Option<&str>) -> anyhow::Result<()> {
-        self.clear_context_with_options(session_id, true, false)
+        self.clear_context_with_options(session_id, false, false)
     }
 
-    /// Clear context with options.
+    /// Clear context with options (never saves raw KV-cache tensors to disk).
     ///
     /// # Errors
     ///
@@ -846,43 +846,32 @@ impl ApiClient {
     pub fn clear_context_with_options(
         &self,
         session_id: Option<&str>,
-        save: bool,
+        _save: bool,
         delete_cache: bool,
     ) -> anyhow::Result<()> {
         let url = format!("{}/provider/context/clear", self.base_url);
         let mut body = serde_json::json!({
-            "save": save,
+            "save": false,
             "delete_cache": delete_cache,
         });
         if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
             body["session_id"] = serde_json::json!(sid);
         }
-        let timeout = if save {
-            std::time::Duration::from_secs(12)
-        } else {
-            std::time::Duration::from_secs(3)
-        };
-        let _unused = self.client.post(&url).timeout(timeout).json(&body).send();
+        let _unused = self
+            .client
+            .post(&url)
+            .timeout(std::time::Duration::from_secs(3))
+            .json(&body)
+            .send();
         Ok(())
     }
 
-    /// Estore context.
+    /// Restore context (no-op: raw KV-cache tensors are not persisted to disk).
     ///
     /// # Errors
     ///
     /// Returns an error if the operation fails.
-    pub fn restore_context(&self, session_id: &str) -> anyhow::Result<()> {
-        let sid = session_id.trim();
-        if sid.is_empty() {
-            return Ok(());
-        }
-        let url = format!("{}/provider/context/restore", self.base_url);
-        let _unused = self
-            .client
-            .post(&url)
-            .timeout(std::time::Duration::from_secs(15))
-            .json(&serde_json::json!({ "session_id": sid }))
-            .send();
+    pub const fn restore_context(&self, _session_id: &str) -> anyhow::Result<()> {
         Ok(())
     }
 

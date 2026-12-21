@@ -53,7 +53,29 @@ if ! command -v cc >/dev/null 2>&1 && ! command -v clang >/dev/null 2>&1 && ! co
   fi
 fi
 
+# Docker is a required dependency for Cobalt Code Web project containers.
+if [[ "${COBALT_SKIP_DOCKER_CHECK:-0}" != "1" ]]; then
+  if ! command -v docker >/dev/null 2>&1; then
+    die "Docker not found. Cobalt Code Web requires Docker for per-project containers. Install Docker Engine (https://docs.docker.com/engine/install/) or set COBALT_SKIP_DOCKER_CHECK=1 to bypass."
+  fi
+  if ! docker info >/dev/null 2>&1; then
+    die "Docker daemon is not reachable. Start Docker (e.g. sudo systemctl start docker) and ensure your user is in the docker group, or set COBALT_SKIP_DOCKER_CHECK=1 to bypass."
+  fi
+fi
+
 mkdir -p "$INSTALL_DIR"
+
+cargo_target_dir() {
+  local crate_dir="$1"
+  local dir=""
+  if command -v python3 >/dev/null 2>&1; then
+    dir="$(cd "$crate_dir" && cargo metadata --format-version 1 --no-deps 2>/dev/null | python3 -c 'import sys,json; print(json.load(sys.stdin).get("target_directory",""))' 2>/dev/null || true)"
+  fi
+  if [[ -z "$dir" ]]; then
+    dir="$crate_dir/target"
+  fi
+  printf '%s\n' "$dir"
+}
 
 # 2. Build & install cobalt-server
 if [[ "$BUILD_SERVER" -eq 1 ]]; then
@@ -84,7 +106,8 @@ if [[ "$BUILD_SERVER" -eq 1 ]]; then
     (cd "$SERVER_DIR" && cargo build --release)
   fi
 
-  cp "$SERVER_DIR/target/release/cobalt-server" "$INSTALL_DIR/cobalt-server.tmp"
+  SERVER_TARGET_DIR="$(cargo_target_dir "$SERVER_DIR")"
+  cp "$SERVER_TARGET_DIR/release/cobalt-server" "$INSTALL_DIR/cobalt-server.tmp"
   chmod +x "$INSTALL_DIR/cobalt-server.tmp"
   mv -f "$INSTALL_DIR/cobalt-server.tmp" "$INSTALL_DIR/cobalt-server"
   log "Installed $INSTALL_DIR/cobalt-server"
@@ -98,7 +121,8 @@ if [[ "$BUILD_AGENT" -eq 1 ]]; then
   log "Building cobalt-agent (release)..."
   (cd "$AGENT_DIR" && cargo build --release -p opencode-cli)
 
-  cp "$AGENT_DIR/target/release/opencode" "$INSTALL_DIR/cobalt-bin.tmp"
+  AGENT_TARGET_DIR="$(cargo_target_dir "$AGENT_DIR")"
+  cp "$AGENT_TARGET_DIR/release/opencode" "$INSTALL_DIR/cobalt-bin.tmp"
   chmod +x "$INSTALL_DIR/cobalt-bin.tmp"
   mv -f "$INSTALL_DIR/cobalt-bin.tmp" "$INSTALL_DIR/cobalt-bin"
 

@@ -1,6 +1,7 @@
 # Reference sweep that found the shipped 2x Tesla P100 (sm_60) PXA defaults.
 # Inkling-2 Mini winner : 1 GPU, -b 4096 -ub 2048 -fa on   (317 pp / 28.6 tg)
 # Qwen4-35B-A3B winner  : -b 4096 -ub 4096 -ts 0.45,0.55, q8 KV, FA on (582 pp2k / 87.5 tg)
+# Muse-Glimmer-1.5-30B winner: -sm layer -fa on -b 2048 -ub 1024, FP16 KV (141.05 pp / 19.31 tg Q4_K_M; 213.65 / 22.93 PXQ4; -sm tensor refused for this arch in PXA v5.1.0)
 -b 4096 -ub 2048 -fa on -sm none -mg 0
 -b 4096 -ub 2048 -fa off -sm none -mg 0
 -b 4096 -ub 2048 -fa on -sm layer
