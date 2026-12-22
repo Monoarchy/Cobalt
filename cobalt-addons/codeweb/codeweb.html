@@ -27,6 +27,63 @@
       --mono: "JetBrains Mono", ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
       --sans: "Inter", system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
     }
+    [data-theme="midnight"] {
+      --bg: #05070d; --surface: #0b0f1a; --surface-2: #111827; --surface-3: #172033;
+      --border: #1e293b; --border-hi: #334155; --accent: #818cf8; --accent-hi: #a5b4fc;
+      --accent-soft: rgba(129, 140, 248, 0.16); --accent-border: rgba(129, 140, 248, 0.48);
+    }
+    [data-theme="nord"] {
+      --bg: #2e3440; --surface: #3b4252; --surface-2: #434c5e; --surface-3: #4c566a;
+      --border: #4c566a; --border-hi: #5e6b85; --text: #eceff4; --text-2: #d8dee9; --muted: #a3be8c;
+      --accent: #88c0d0; --accent-hi: #8fbcbb;
+      --accent-soft: rgba(136, 192, 208, 0.16); --accent-border: rgba(136, 192, 208, 0.48);
+    }
+    [data-theme="solarized"] {
+      --bg: #002b36; --surface: #073642; --surface-2: #0a3f4d; --surface-3: #124c5c;
+      --border: #1b5666; --border-hi: #2a6d7d; --text: #fdf6e3; --text-2: #eee8d5; --muted: #93a1a1;
+      --accent: #268bd2; --accent-hi: #2aa198;
+      --accent-soft: rgba(38, 139, 210, 0.18); --accent-border: rgba(38, 139, 210, 0.5);
+    }
+    [data-theme="light"] {
+      --bg: #f6f7fb; --surface: #ffffff; --surface-2: #f0f2f8; --surface-3: #e6eaf3;
+      --border: #d7dce8; --border-hi: #bcc5d6; --text: #141923; --text-2: #3b4458; --muted: #657087;
+      --accent: #2563eb; --accent-hi: #1d4ed8;
+      --accent-soft: rgba(37, 99, 235, 0.12); --accent-border: rgba(37, 99, 235, 0.4);
+    }
+    body.hide-thinking .think-box { display: none !important; }
+    body.hide-header .app { grid-template-rows: 0px 1fr; }
+    body.hide-header .topbar { display: none; }
+    body.hide-sidebar .main { grid-template-columns: 0px minmax(0, 1fr) 460px; }
+    body.hide-sidebar .main.viewer-collapsed { grid-template-columns: 0px minmax(0, 1fr) 0px; }
+    body.hide-sidebar .sidebar { display: none; }
+    body.density-compact .turn { margin-bottom: 10px; }
+    body.density-compact .assistant-card { padding: 8px 11px; }
+    body.density-compact .composer-wrap { padding: 6px 12px 10px; }
+    .turn-ts { display: none; color: var(--muted); font-size: 10.5px; }
+    body.show-timestamps .turn-ts { display: inline; }
+    .slash-wrap { position: relative; }
+    .slash-popup {
+      display: none; position: absolute; left: 0; right: 0; bottom: calc(100% + 6px);
+      background: var(--surface); border: 1px solid var(--border-hi); border-radius: 10px;
+      box-shadow: 0 12px 32px rgba(0, 0, 0, 0.45); max-height: 240px; overflow-y: auto;
+      z-index: 40; padding: 4px;
+    }
+    .slash-popup.open { display: block; }
+    .slash-item {
+      display: flex; align-items: center; justify-content: space-between; gap: 10px;
+      width: 100%; border: 0; background: transparent; color: var(--text);
+      padding: 6px 10px; border-radius: 7px; cursor: pointer; text-align: left;
+      font-size: 12px;
+    }
+    .slash-item:hover, .slash-item.active { background: var(--accent-soft); }
+    .slash-item .slash-key { font-family: var(--mono); color: var(--accent-hi); font-weight: 600; white-space: nowrap; }
+    .slash-item .slash-desc { color: var(--muted); font-size: 11px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+    .mc-form { display: grid; grid-template-columns: 140px 1fr; gap: 8px 10px; align-items: center; font-size: 12px; }
+    .mc-form label { color: var(--text-2); font-family: var(--mono); font-size: 11.5px; }
+    .mc-form input, .mc-form select {
+      background: var(--surface-2); color: var(--text); border: 1px solid var(--border-hi);
+      border-radius: 7px; padding: 6px 9px; font-family: var(--mono); font-size: 12px;
+    }
     * { box-sizing: border-box; }
     html, body {
       margin: 0; padding: 0; height: 100%;
@@ -863,26 +920,29 @@
         </div>
 
         <div class="composer-wrap">
-          <div class="composer-card">
-            <textarea id="promptInput" rows="2" placeholder="Ask Cobalt to build web apps, WASM games, edit files, or inspect code… Type / for commands"></textarea>
-            <div class="composer-bar">
-              <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
-                <div class="mode-switch">
-                  <button class="mode-btn active" data-mode="build">Build</button>
-                  <button class="mode-btn" data-mode="plan">Plan</button>
+          <div class="slash-wrap">
+            <div class="slash-popup" id="slashPopup"></div>
+            <div class="composer-card">
+              <textarea id="promptInput" rows="2" placeholder="Ask Cobalt to build web apps, WASM games, edit files, or inspect code… Type / for commands"></textarea>
+              <div class="composer-bar">
+                <div style="display:flex;align-items:center;gap:8px;flex-wrap:wrap;">
+                  <div class="mode-switch">
+                    <button class="mode-btn active" data-mode="build">Build</button>
+                    <button class="mode-btn" data-mode="plan">Plan</button>
+                  </div>
+                  <span class="pill" id="composerModelPill" style="font-size:10.5px;">local-ai / auto</span>
+                  <select class="mini-select" id="effortSelect" title="Reasoning effort">
+                    <option value="">Effort: Auto</option>
+                  </select>
+                  <select class="mini-select" id="loopSelect" title="Recurrent loop count (Inkling 2 Mini)" style="display:none;">
+                    <option value="0">Loops: Default</option>
+                  </select>
                 </div>
-                <span class="pill" id="composerModelPill" style="font-size:10.5px;">local-ai / auto</span>
-                <select class="mini-select" id="effortSelect" title="Reasoning effort">
-                  <option value="">Effort: Auto</option>
-                </select>
-                <select class="mini-select" id="loopSelect" title="Recurrent loop count (Inkling 2 Mini)" style="display:none;">
-                  <option value="0">Loops: Default</option>
-                </select>
-              </div>
-              <div class="composer-right">
-                <span class="hint-key">Enter ↵ · / commands</span>
-                <button class="btn btn-danger btn-sm" id="btnStopStream" style="display:none;">■ Stop</button>
-                <button class="btn btn-primary btn-sm" id="btnSend">Send ↵</button>
+                <div class="composer-right">
+                  <span class="hint-key">Enter ↵ · / commands</span>
+                  <button class="btn btn-danger btn-sm" id="btnStopStream" style="display:none;">■ Stop</button>
+                  <button class="btn btn-primary btn-sm" id="btnSend">Send ↵</button>
+                </div>
               </div>
             </div>
           </div>
@@ -1000,11 +1060,23 @@
 
   <!-- Command Palette Modal -->
   <div class="modal-backdrop" id="commandsModal">
-    <div class="modal" style="width:520px;">
+    <div class="modal" style="width:560px;max-height:82vh;display:flex;flex-direction:column;">
       <h3>Commands</h3>
-      <div class="cmd-list" id="commandsList"></div>
+      <input id="cmdFilterInput" type="text" placeholder="Filter commands (e.g. loop, effort, fork, init, review)…" style="width:100%;margin-bottom:8px;background:var(--surface-2);color:var(--text);border:1px solid var(--border-hi);border-radius:7px;padding:7px 10px;font-family:var(--mono);font-size:12px;" />
+      <div class="cmd-list" id="commandsList" style="overflow-y:auto;max-height:420px;"></div>
       <div class="modal-actions">
         <button class="btn" onclick="document.getElementById('commandsModal').style.display='none'">Close</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- Generic Picker / Info Modal (Loops, Effort, Sessions, Agents, MCPs, Skills, ModelConfig, Timeline, Themes, Stash) -->
+  <div class="modal-backdrop" id="pickerModal">
+    <div class="modal" style="width:580px;max-height:82vh;display:flex;flex-direction:column;">
+      <h3 id="pickerModalTitle">Select</h3>
+      <div id="pickerModalBody" style="overflow-y:auto;max-height:460px;"></div>
+      <div class="modal-actions" id="pickerModalActions">
+        <button class="btn" onclick="document.getElementById('pickerModal').style.display='none'">Close</button>
       </div>
     </div>
   </div>
@@ -1905,14 +1977,34 @@
     }
 
     const WEB_COMMANDS = [
-      { key: '/new', desc: 'Start a new agent session', run: () => $('btnNewSession').click() },
-      { key: '/compact', desc: 'Compact conversation context', run: compactSession },
+      { key: '/new', desc: 'Start a new agent session (/clear)', run: () => $('btnNewSession').click() },
+      { key: '/sessions', desc: 'Switch / resume a session (/resume, /continue)', run: openSessionsModal },
+      { key: '/rename', desc: 'Rename current session (/rename <title>)', run: () => renameSessionPrompt('') },
+      { key: '/fork', desc: 'Fork the current session into a branch', run: forkCurrentSession },
+      { key: '/compact', desc: 'Compact conversation context (/summarize)', run: compactSession },
+      { key: '/timeline', desc: 'Jump to a message in this session', run: openTimelineModal },
       { key: '/undo', desc: 'Undo last turn and restore prompt', run: undoSession },
-      { key: '/status', desc: 'Show LLM, agent, session & todo status', run: openStatusModal },
-      { key: '/models', desc: 'List / switch Cobalt Server LLM models', run: openModelsModal },
-      { key: '/loop', desc: 'Set recurrent loop count (e.g. /loop 1..6) and reload', run: () => { const sel = $('loopSelect'); if (sel && sel.style.display !== 'none') sel.focus(); else showToast('Active model does not support looping (load Inkling 2 Mini)', 'warn'); } },
-      { key: '/agent build', desc: 'Switch to build agent', run: () => setMode('build') },
-      { key: '/agent plan', desc: 'Switch to plan agent', run: () => setMode('plan') },
+      { key: '/redo', desc: 'Restore last undone prompt', run: () => { const p = state.activeProject ? state.lastUndoByProject[state.activeProject] : ''; if (p) { $('promptInput').value = p; sendPrompt(); } else showToast('Nothing to redo', 'warn'); } },
+      { key: '/share', desc: 'Create a share URL for this session', run: () => shareCurrentSession(false) },
+      { key: '/unshare', desc: 'Revoke session share link', run: () => shareCurrentSession(true) },
+      { key: '/models', desc: 'List / switch Cobalt Server LLM models (/model)', run: openModelsModal },
+      { key: '/modelconfig', desc: 'Configure active model (ctx, effort, loops, ngram)', run: openModelConfigModal },
+      { key: '/agents', desc: 'Browse and switch agents (/agent)', run: openAgentsModal },
+      { key: '/effort', desc: 'Set reasoning effort level (/reasoning)', run: openEffortModal },
+      { key: '/loop', desc: 'Set recurrent loop count 1x–6x (/loops)', run: openLoopsModal },
+      { key: '/mcps', desc: 'View configured MCP servers (/mcp)', run: openMcpsModal },
+      { key: '/skills', desc: 'Browse available skills', run: openSkillsModal },
+      { key: '/init', desc: 'Initialize Cobalt in the current repo', run: () => runPromptCommand('init', '') },
+      { key: '/review', desc: 'Review current changes in the repo', run: () => runPromptCommand('review', '') },
+      { key: '/commit', desc: 'Create a git commit with current changes', run: () => runPromptCommand('commit', '') },
+      { key: '/test', desc: 'Run tests for the project', run: () => runPromptCommand('test', '') },
+      { key: '/themes', desc: 'Switch color theme (/theme)', run: openThemesModal },
+      { key: '/thinking', desc: 'Toggle thinking/reasoning blocks', run: () => toggleDisplayPref('hideThinking', 'hide-thinking', 'Thinking blocks') },
+      { key: '/timestamps', desc: 'Toggle message timestamps', run: () => toggleDisplayPref('showTimestamps', 'show-timestamps', 'Timestamps') },
+      { key: '/density', desc: 'Toggle compact / cozy message layout', run: () => toggleDisplayPref('compactDensity', 'density-compact', 'Compact density') },
+      { key: '/sidebar', desc: 'Toggle left repository sidebar', run: () => toggleDisplayPref('hideSidebar', 'hide-sidebar', 'Sidebar', true) },
+      { key: '/header', desc: 'Toggle top header bar', run: () => toggleDisplayPref('hideHeader', 'hide-header', 'Header bar', true) },
+      { key: '/stash', desc: 'Save or restore prompt stash', run: openStashModal },
       { key: '/language', desc: 'Open project language questionnaire', run: openLanguageModal },
       { key: '/docker', desc: 'Start / stop the project Docker container', run: toggleContainer },
       { key: '/build', desc: 'Build project inside its Docker container', run: buildProject },
@@ -1921,13 +2013,454 @@
       { key: '/preview', desc: 'Open live preview of the project', run: () => $('btnRunProjectPreview')?.click() },
       { key: '/viewer', desc: 'Toggle the file viewer panel', run: () => $('btnToggleViewer').click() },
       { key: '/refresh', desc: 'Refresh file tree and previews', run: async () => { await Promise.all([loadTree(), loadProjectPreviews()]); showToast('Files refreshed', 'ok'); } },
-      { key: '/help', desc: 'Show this command list', run: openCommandsModal },
+      { key: '/stop', desc: 'Stop current generation', run: () => $('btnStopStream').click() },
+      { key: '/status', desc: 'Show LLM, agent, session & todo status (/stats)', run: openStatusModal },
+      { key: '/help', desc: 'Show this command palette (/command, /palette)', run: openCommandsModal },
     ];
 
-    function openCommandsModal() {
+    state.repoCommands = [];
+    let slashSelectedIdx = 0;
+
+    function allAvailableCommands() {
+      const merged = [...WEB_COMMANDS];
+      const seen = new Set(merged.map(c => c.key.toLowerCase()));
+      for (const rc of (state.repoCommands || [])) {
+        const key = '/' + String(rc.id || rc.name || '').replace(/^\/+/, '');
+        if (!key || key === '/' || seen.has(key.toLowerCase())) continue;
+        seen.add(key.toLowerCase());
+        merged.push({
+          key,
+          desc: rc.description || `Run command ${key}`,
+          run: () => runPromptCommand(key.slice(1), ''),
+        });
+      }
+      return merged;
+    }
+
+    async function loadRepoCommands(projectName) {
+      if (!projectName) { state.repoCommands = []; return; }
+      try {
+        const r = await fetch(`/api/projects/${encodeURIComponent(projectName)}/agent/commands`);
+        if (r.ok) {
+          const d = await r.json();
+          state.repoCommands = Array.isArray(d.commands) ? d.commands : [];
+        }
+      } catch {}
+    }
+
+    function openPickerModal(title, bodyHtml, actionsHtml) {
+      $('pickerModalTitle').textContent = title;
+      $('pickerModalBody').innerHTML = bodyHtml;
+      $('pickerModalActions').innerHTML = actionsHtml ||
+        `<button class="btn" onclick="document.getElementById('pickerModal').style.display='none'">Close</button>`;
+      $('pickerModal').style.display = 'flex';
+    }
+
+    function closePickerModal() {
+      $('pickerModal').style.display = 'none';
+    }
+
+    const DISPLAY_PREF_KEY = 'cobalt_codeweb_prefs_v1';
+    function loadDisplayPrefs() {
+      try { return JSON.parse(localStorage.getItem(DISPLAY_PREF_KEY) || '{}') || {}; } catch { return {}; }
+    }
+    function saveDisplayPrefs(prefs) {
+      try { localStorage.setItem(DISPLAY_PREF_KEY, JSON.stringify(prefs)); } catch {}
+    }
+    function applyDisplayPrefs() {
+      const p = loadDisplayPrefs();
+      if (p.theme && p.theme !== 'cobalt') document.documentElement.setAttribute('data-theme', p.theme);
+      else document.documentElement.removeAttribute('data-theme');
+      document.body.classList.toggle('hide-thinking', Boolean(p.hideThinking));
+      document.body.classList.toggle('show-timestamps', Boolean(p.showTimestamps));
+      document.body.classList.toggle('density-compact', Boolean(p.compactDensity));
+      document.body.classList.toggle('hide-sidebar', Boolean(p.hideSidebar));
+      document.body.classList.toggle('hide-header', Boolean(p.hideHeader));
+    }
+    function toggleDisplayPref(key, className, label, invertToast) {
+      const p = loadDisplayPrefs();
+      p[key] = !p[key];
+      saveDisplayPrefs(p);
+      document.body.classList.toggle(className, Boolean(p[key]));
+      const on = invertToast ? !p[key] : p[key];
+      showToast(`${label}: ${className === 'hide-thinking' ? (p[key] ? 'hidden' : 'shown') : (on ? 'on' : 'off')}`, 'ok');
+    }
+
+    function openThemesModal() {
+      const cur = loadDisplayPrefs().theme || 'cobalt';
+      const themes = [
+        { id: 'cobalt', name: 'Cobalt Dark (default)', desc: 'Default dark slate & electric blue' },
+        { id: 'midnight', name: 'Midnight', desc: 'Deep blue-black & indigo accents' },
+        { id: 'nord', name: 'Nord', desc: 'Arctic blue-grey palette' },
+        { id: 'solarized', name: 'Solarized Dark', desc: 'Classic teal-slate high-contrast palette' },
+        { id: 'light', name: 'Light', desc: 'Clean bright theme' },
+      ];
+      const html = `<div class="cmd-list">${themes.map(t =>
+        `<button class="cmd-row" data-theme-id="${escAttr(t.id)}"><span class="cmd-key">${t.id === cur ? '● ' : ''}${escHtml(t.name)}</span><span class="cmd-desc">${escHtml(t.desc)}</span></button>`
+      ).join('')}</div>`;
+      openPickerModal('Switch Theme', html);
+      $('pickerModalBody').querySelectorAll('[data-theme-id]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const p = loadDisplayPrefs();
+          p.theme = btn.dataset.themeId;
+          saveDisplayPrefs(p);
+          applyDisplayPrefs();
+          closePickerModal();
+          showToast(`Theme: ${p.theme}`, 'ok');
+        });
+      });
+    }
+
+    function openLoopsModal() {
+      const llm = state.llm || {};
+      if (!llm.supports_looping) {
+        showToast('Current model does not support looping (switch to Inkling 2 Mini first)', 'warn');
+        return;
+      }
+      const loops = Array.isArray(llm.supported_loops) && llm.supported_loops.length ? llm.supported_loops : [1, 2, 3, 4, 5, 6];
+      const cur = llm.loop_count || 0;
+      const items = [0, ...loops].map(n => {
+        const label = n === 0 ? 'Default (model default)' : `${n}x recurrent loops`;
+        const active = (n === 0 && !cur) || cur === n;
+        return `<button class="cmd-row" data-loop-val="${n}"><span class="cmd-key">${active ? '● ' : ''}${escHtml(label)}</span><span class="cmd-desc">${n === 0 ? 'Reset loop_count' : 'Reloads engine'}</span></button>`;
+      }).join('');
+      openPickerModal('Recurrent Loops', `<div class="cmd-list">${items}</div>`);
+      $('pickerModalBody').querySelectorAll('[data-loop-val]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          closePickerModal();
+          await setLoopCount(Number(btn.dataset.loopVal));
+        });
+      });
+    }
+
+    function openEffortModal() {
+      const efforts = (state.llm && Array.isArray(state.llm.supported_efforts)) ? state.llm.supported_efforts : [];
+      const cur = state.effort || '';
+      const rows = ['', ...efforts].map(e => {
+        const label = e === '' ? 'Auto (server default)' : e;
+        const active = cur === e;
+        return `<button class="cmd-row" data-effort-val="${escAttr(e)}"><span class="cmd-key">${active ? '● ' : ''}${escHtml(label)}</span><span class="cmd-desc">${e === '' ? 'Use model default' : 'Set reasoning_effort'}</span></button>`;
+      }).join('');
+      openPickerModal('Thinking / Reasoning Effort', `<div class="cmd-list">${rows}</div>`);
+      $('pickerModalBody').querySelectorAll('[data-effort-val]').forEach(btn => {
+        btn.addEventListener('click', async () => {
+          closePickerModal();
+          await setEffortLevel(btn.dataset.effortVal);
+        });
+      });
+    }
+
+    async function openModelConfigModal() {
+      openPickerModal('Model Config (Cobalt Server)', '<div class="status-val">Loading config…</div>');
+      try {
+        const r = await fetch('/api/llm/modelconfig');
+        const d = await r.json();
+        const m = d.active_model || {};
+        const st = d.status || {};
+        const modelId = m.id || st.model_id || '';
+        if (!modelId) {
+          $('pickerModalBody').innerHTML = '<div class="err-box">No active model loaded on Cobalt Server (:8080).</div>';
+          return;
+        }
+        $('pickerModalBody').innerHTML = `
+          <div class="mc-form">
+            <label>Model</label><div><code>${escHtml(modelId)}</code></div>
+            <label>Engine</label><div><code>${escHtml(st.engine || m.engine || 'auto')}</code></div>
+            <label for="mcCtx">ctx_size</label><input id="mcCtx" type="number" value="${escAttr(m.ctx_size ?? '')}" placeholder="auto" />
+            <label for="mcEffort">reasoning_effort</label><input id="mcEffort" type="text" value="${escAttr(m.reasoning_effort ?? st.reasoning_effort ?? '')}" placeholder="off | low | medium | high | xhigh" />
+            <label for="mcLoop">loop_count</label><input id="mcLoop" type="number" min="0" max="6" value="${escAttr(m.loop_count ?? st.loop_count ?? 0)}" />
+            <label for="mcNgram">ngram_storage</label>
+            <select id="mcNgram">
+              <option value="nvme"${(m.ngram_storage || '') === 'nvme' ? ' selected' : ''}>nvme</option>
+              <option value="ram"${(m.ngram_storage || '') === 'ram' ? ' selected' : ''}>ram</option>
+            </select>
+            <label for="mcEngram">engram_table_file</label><input id="mcEngram" type="text" value="${escAttr(m.engram_table_file ?? '')}" placeholder="(optional path)" />
+          </div>
+          <label style="display:flex;align-items:center;gap:6px;margin-top:12px;font-size:12px;color:var(--text-2);">
+            <input type="checkbox" id="mcReload" /> Reload engine after saving
+          </label>
+        `;
+        $('pickerModalActions').innerHTML = `
+          <button class="btn" onclick="document.getElementById('pickerModal').style.display='none'">Cancel</button>
+          <button class="btn btn-primary" id="btnMcSave">Save Config</button>
+        `;
+        $('btnMcSave').addEventListener('click', async () => {
+          const payload = {
+            id: modelId,
+            reload: $('mcReload').checked,
+            reasoning_effort: $('mcEffort').value.trim(),
+            ngram_storage: $('mcNgram').value,
+          };
+          const ctxVal = parseInt($('mcCtx').value, 10);
+          if (!Number.isNaN(ctxVal) && ctxVal > 0) payload.ctx_size = ctxVal;
+          const loopVal = parseInt($('mcLoop').value, 10);
+          if (!Number.isNaN(loopVal) && loopVal >= 0) payload.loop_count = loopVal;
+          const engVal = $('mcEngram').value.trim();
+          if (engVal) payload.engram_table_file = engVal;
+          try {
+            const sr = await fetch('/api/llm/modelconfig', {
+              method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(payload),
+            });
+            const sd = await sr.json().catch(() => ({}));
+            if (!sr.ok) throw new Error(sd.error || `HTTP ${sr.status}`);
+            closePickerModal();
+            showToast(`Saved config for ${modelId}`, 'ok');
+            await pollLlmStatus();
+          } catch (e) {
+            showToast(`Save failed: ${e.message || e}`, 'err');
+          }
+        });
+      } catch (e) {
+        $('pickerModalBody').innerHTML = `<div class="err-box">${escHtml(e.message || String(e))}</div>`;
+      }
+    }
+
+    async function openSessionsModal() {
+      if (!state.activeProject) { showToast('Select a repository first', 'warn'); return; }
+      openPickerModal('Sessions', '<div class="status-val">Loading sessions…</div>');
+      try {
+        const r = await fetch(`/api/projects/${encodeURIComponent(state.activeProject)}/agent/sessions`);
+        const d = await r.json();
+        const sessions = Array.isArray(d.sessions) ? d.sessions : [];
+        if (!sessions.length) {
+          $('pickerModalBody').innerHTML = '<div class="status-val">No sessions yet for this repository.</div>';
+          return;
+        }
+        $('pickerModalBody').innerHTML = `<div class="cmd-list">${sessions.map(s => {
+          const id = s.id || '';
+          const title = s.title || id;
+          const act = s.active ? '● ' : '';
+          return `<button class="cmd-row" data-sid="${escAttr(id)}"><span class="cmd-key">${act}${escHtml(title)}</span><span class="cmd-desc">${escHtml(id.slice(0, 18))}</span></button>`;
+        }).join('')}</div>`;
+        $('pickerModalBody').querySelectorAll('[data-sid]').forEach(btn => {
+          btn.addEventListener('click', async () => {
+            const sid = btn.dataset.sid;
+            const sr = await fetch(`/api/projects/${encodeURIComponent(state.activeProject)}/agent/sessions/${encodeURIComponent(sid)}/select`, { method: 'POST' });
+            const sd = await sr.json();
+            if (!sr.ok) { showToast(sd.error || 'Failed to switch session', 'err'); return; }
+            state.sessions[state.activeProject] = sid;
+            const restored = [];
+            for (const m of (sd.messages || [])) {
+              const info = m.info || {};
+              const parts = Array.isArray(m.parts) ? m.parts : [];
+              if (info.role === 'user') {
+                const txt = parts.filter(p => p.type === 'text').map(p => p.text || '').join('\n');
+                restored.push({ role: 'user', mode: info.agent || 'build', text: txt });
+              } else if (info.role === 'assistant') {
+                const blocks = [];
+                for (const p of parts) {
+                  if (p.type === 'reasoning') blocks.push({ kind: 'reasoning', partId: p.id, uiKey: makeBlockId('think'), text: p.text || '', done: true });
+                  else if (p.type === 'text') blocks.push({ kind: 'text', partId: p.id, uiKey: makeBlockId('txt'), text: p.text || '' });
+                  else if (p.type === 'tool') blocks.push({ kind: 'tool', callId: p.callID || p.id, uiKey: makeBlockId('tool'), name: p.tool || 'tool', input: (p.state && p.state.input) || {}, status: (p.state && p.state.status === 'error') ? 'error' : 'done', output: (p.state && p.state.output) || '', isError: Boolean(p.state && p.state.status === 'error') });
+                }
+                restored.push({ role: 'assistant', model: info.model || state.llm.model_id || 'local-ai', text: '', blocks, activity: '', outcome: 'completed', error: '', previews: [], streaming: false });
+              }
+            }
+            state.messagesByProject[state.activeProject] = restored;
+            renderChat();
+            closePickerModal();
+            showToast(`Switched to session ${sid.slice(0, 12)}`, 'ok');
+          });
+        });
+      } catch (e) {
+        $('pickerModalBody').innerHTML = `<div class="err-box">${escHtml(e.message || String(e))}</div>`;
+      }
+    }
+
+    async function renameSessionPrompt(arg) {
+      if (!state.activeProject) { showToast('Select a repository first', 'warn'); return; }
+      const title = (arg && arg.trim()) || prompt('New session title:');
+      if (!title || !title.trim()) return;
+      try {
+        const r = await fetch(`/api/projects/${encodeURIComponent(state.activeProject)}/agent/rename`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({ title: title.trim() }),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        appendSystemNotice(`Session renamed to "${title.trim()}"`);
+        showToast('Session renamed', 'ok');
+      } catch (e) { showToast(`Rename failed: ${e.message || e}`, 'err'); }
+    }
+
+    async function forkCurrentSession() {
+      if (!state.activeProject) { showToast('Select a repository first', 'warn'); return; }
+      try {
+        const r = await fetch(`/api/projects/${encodeURIComponent(state.activeProject)}/agent/fork`, {
+          method: 'POST', headers: { 'Content-Type': 'application/json' }, body: JSON.stringify({}),
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        if (d.session_id) state.sessions[state.activeProject] = d.session_id;
+        appendSystemNotice(`Session forked → ${d.session_id || 'new branch'}`);
+        showToast('Session forked', 'ok');
+      } catch (e) { showToast(`Fork failed: ${e.message || e}`, 'err'); }
+    }
+
+    async function shareCurrentSession(unshare) {
+      if (!state.activeProject) { showToast('Select a repository first', 'warn'); return; }
+      try {
+        const r = await fetch(`/api/projects/${encodeURIComponent(state.activeProject)}/agent/share`, {
+          method: unshare ? 'DELETE' : 'POST',
+        });
+        const d = await r.json();
+        if (!r.ok) throw new Error(d.error || `HTTP ${r.status}`);
+        if (unshare) {
+          appendSystemNotice('Session unshared');
+          showToast('Session unshared', 'ok');
+        } else {
+          const url = (d.share && d.share.url) || '';
+          appendSystemNotice(`Share URL: ${url}`);
+          if (url) navigator.clipboard?.writeText(url).catch(() => {});
+          showToast(url ? `Share link copied: ${url}` : 'Session shared', 'ok');
+        }
+      } catch (e) { showToast(`${unshare ? 'Unshare' : 'Share'} failed: ${e.message || e}`, 'err'); }
+    }
+
+    async function openAgentsModal() {
+      if (!state.activeProject) { showToast('Select a repository first', 'warn'); return; }
+      openPickerModal('Agents', '<div class="status-val">Loading agents…</div>');
+      try {
+        const r = await fetch(`/api/projects/${encodeURIComponent(state.activeProject)}/agent/agents`);
+        const d = await r.json();
+        const raw = Array.isArray(d.agents) ? d.agents : [];
+        const agents = raw.length ? raw : [
+          { id: 'build', name: 'build', description: 'Default build agent (edits files & runs tools)' },
+          { id: 'plan', name: 'plan', description: 'Plan mode (read-only analysis & planning)' },
+        ];
+        $('pickerModalBody').innerHTML = `<div class="cmd-list">${agents.map(a => {
+          const id = (a.id || a.name || '').toLowerCase();
+          return `<button class="cmd-row" data-agent-id="${escAttr(id)}"><span class="cmd-key">${state.mode === id ? '● ' : ''}${escHtml(a.name || id)}</span><span class="cmd-desc">${escHtml(a.description || '')}</span></button>`;
+        }).join('')}</div>`;
+        $('pickerModalBody').querySelectorAll('[data-agent-id]').forEach(btn => {
+          btn.addEventListener('click', () => {
+            setMode(btn.dataset.agentId);
+            closePickerModal();
+          });
+        });
+      } catch (e) {
+        $('pickerModalBody').innerHTML = `<div class="err-box">${escHtml(e.message || String(e))}</div>`;
+      }
+    }
+
+    async function openMcpsModal() {
+      if (!state.activeProject) { showToast('Select a repository first', 'warn'); return; }
+      openPickerModal('MCP Servers', '<div class="status-val">Loading MCP status…</div>');
+      try {
+        const r = await fetch(`/api/projects/${encodeURIComponent(state.activeProject)}/agent/mcps`);
+        const d = await r.json();
+        const mcps = d.mcps || {};
+        const entries = Array.isArray(mcps) ? mcps : Object.entries(mcps).map(([k, v]) => ({ name: k, ...(typeof v === 'object' ? v : { status: v }) }));
+        if (!entries.length) {
+          $('pickerModalBody').innerHTML = '<div class="status-val">No MCP servers configured.</div>';
+          return;
+        }
+        $('pickerModalBody').innerHTML = `<div class="cmd-list">${entries.map(m =>
+          `<div class="cmd-row" style="cursor:default;"><span class="cmd-key">${escHtml(m.name || m.id || 'mcp')}</span><span class="cmd-desc">${escHtml(JSON.stringify(m.status || m))}</span></div>`
+        ).join('')}</div>`;
+      } catch (e) {
+        $('pickerModalBody').innerHTML = `<div class="err-box">${escHtml(e.message || String(e))}</div>`;
+      }
+    }
+
+    async function openSkillsModal() {
+      if (!state.activeProject) { showToast('Select a repository first', 'warn'); return; }
+      openPickerModal('Skills', '<div class="status-val">Loading skills…</div>');
+      try {
+        const r = await fetch(`/api/projects/${encodeURIComponent(state.activeProject)}/agent/skills`);
+        const d = await r.json();
+        const skills = Array.isArray(d.skills) ? d.skills : [];
+        if (!skills.length) {
+          $('pickerModalBody').innerHTML = '<div class="status-val">No skills found in this environment.</div>';
+          return;
+        }
+        $('pickerModalBody').innerHTML = `<div class="cmd-list">${skills.map(s =>
+          `<div class="cmd-row" style="cursor:default;"><span class="cmd-key">${escHtml(s.name || s.id || 'skill')}</span><span class="cmd-desc">${escHtml(s.description || '')}</span></div>`
+        ).join('')}</div>`;
+      } catch (e) {
+        $('pickerModalBody').innerHTML = `<div class="err-box">${escHtml(e.message || String(e))}</div>`;
+      }
+    }
+
+    function openTimelineModal() {
+      const msgs = getMessages();
+      if (!msgs.length) { showToast('No messages yet', 'warn'); return; }
+      const html = `<div class="cmd-list">${msgs.map((m, idx) => {
+        const preview = m.role === 'user'
+          ? (m.text || '').slice(0, 72)
+          : ((m.blocks || []).filter(b => b.kind === 'text').map(b => b.text).join(' ') || m.activity || 'assistant').slice(0, 72);
+        return `<button class="cmd-row" data-msg-idx="${idx}"><span class="cmd-key">#${idx + 1} ${escHtml(m.role)}</span><span class="cmd-desc">${escHtml(preview)}</span></button>`;
+      }).join('')}</div>`;
+      openPickerModal('Timeline', html);
+      $('pickerModalBody').querySelectorAll('[data-msg-idx]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.msgIdx);
+          const turns = document.querySelectorAll('#chatInner .turn');
+          if (turns[idx]) turns[idx].scrollIntoView({ behavior: 'smooth', block: 'center' });
+          closePickerModal();
+        });
+      });
+    }
+
+    const STASH_KEY = 'cobalt_prompt_stash_v1';
+    function getPromptStash() {
+      try { return JSON.parse(localStorage.getItem(STASH_KEY) || '[]'); } catch { return []; }
+    }
+    function openStashModal() {
+      const cur = $('promptInput').value.trim();
+      const stash = getPromptStash();
+      let html = '';
+      if (cur) {
+        html += `<div style="margin-bottom:10px;"><button class="btn btn-primary btn-sm" id="btnStashSaveCurrent">+ Save current prompt to stash</button></div>`;
+      }
+      if (!stash.length) {
+        html += '<div class="status-val">Prompt stash is empty. Type a prompt and run /stash to save it.</div>';
+      } else {
+        html += `<div class="cmd-list">${stash.map((s, i) =>
+          `<button class="cmd-row" data-stash-idx="${i}"><span class="cmd-key">#${i + 1}</span><span class="cmd-desc">${escHtml(s.slice(0, 90))}</span></button>`
+        ).join('')}</div>`;
+      }
+      openPickerModal('Prompt Stash', html);
+      const saveBtn = $('btnStashSaveCurrent');
+      if (saveBtn) {
+        saveBtn.addEventListener('click', () => {
+          const next = [cur, ...getPromptStash()].slice(0, 20);
+          localStorage.setItem(STASH_KEY, JSON.stringify(next));
+          $('promptInput').value = '';
+          autoResizePrompt();
+          closePickerModal();
+          showToast('Prompt stashed', 'ok');
+        });
+      }
+      $('pickerModalBody').querySelectorAll('[data-stash-idx]').forEach(btn => {
+        btn.addEventListener('click', () => {
+          const idx = Number(btn.dataset.stashIdx);
+          const list = getPromptStash();
+          if (list[idx] != null) {
+            $('promptInput').value = list[idx];
+            autoResizePrompt();
+            list.splice(idx, 1);
+            localStorage.setItem(STASH_KEY, JSON.stringify(list));
+          }
+          closePickerModal();
+          $('promptInput').focus();
+        });
+      });
+    }
+
+    async function runPromptCommand(command, args) {
+      if (!state.activeProject) { showToast('Select a repository first', 'warn'); return; }
+      const label = args ? `/${command} ${args}` : `/${command}`;
+      await sendPrompt(label, false, { command, arguments: args || '' });
+    }
+
+    function renderCommandsList(filterText) {
+      const q = (filterText || '').trim().toLowerCase();
       const list = $('commandsList');
       list.innerHTML = '';
-      for (const cmd of WEB_COMMANDS) {
+      const cmds = allAvailableCommands().filter(c =>
+        !q || c.key.toLowerCase().includes(q) || (c.desc || '').toLowerCase().includes(q)
+      );
+      for (const cmd of cmds) {
         const btn = document.createElement('button');
         btn.className = 'cmd-row';
         btn.innerHTML = `<span class="cmd-key">${escHtml(cmd.key)}</span><span class="cmd-desc">${escHtml(cmd.desc)}</span>`;
@@ -1937,7 +2470,49 @@
         });
         list.appendChild(btn);
       }
+      if (!cmds.length) {
+        list.innerHTML = '<div class="status-val">No matching commands.</div>';
+      }
+    }
+
+    function openCommandsModal() {
+      const inp = $('cmdFilterInput');
+      if (inp) inp.value = '';
+      renderCommandsList('');
       $('commandsModal').style.display = 'flex';
+      if (inp) setTimeout(() => inp.focus(), 20);
+    }
+
+    function getSlashMatches(inputVal) {
+      if (!inputVal.startsWith('/') || /\s/.test(inputVal)) return [];
+      const q = inputVal.toLowerCase();
+      return allAvailableCommands().filter(c => c.key.toLowerCase().startsWith(q) || c.desc.toLowerCase().includes(q.slice(1))).slice(0, 10);
+    }
+
+    function updateSlashPopup() {
+      const popup = $('slashPopup');
+      const val = $('promptInput').value;
+      const matches = getSlashMatches(val);
+      if (!popup || !matches.length) {
+        if (popup) popup.classList.remove('open');
+        slashSelectedIdx = 0;
+        return;
+      }
+      if (slashSelectedIdx >= matches.length) slashSelectedIdx = 0;
+      popup.innerHTML = matches.map((c, i) =>
+        `<button type="button" class="slash-item${i === slashSelectedIdx ? ' active' : ''}" data-cmd-key="${escAttr(c.key)}"><span class="slash-key">${escHtml(c.key)}</span><span class="slash-desc">${escHtml(c.desc)}</span></button>`
+      ).join('');
+      popup.classList.add('open');
+      popup.querySelectorAll('[data-cmd-key]').forEach((btn, i) => {
+        btn.addEventListener('mousedown', (e) => {
+          e.preventDefault();
+          const chosen = matches[i];
+          if (!chosen) return;
+          $('promptInput').value = chosen.key + ' ';
+          popup.classList.remove('open');
+          $('promptInput').focus();
+        });
+      });
     }
 
     async function runSlashCommand(raw) {
@@ -1946,9 +2521,15 @@
       const cmd = (space === -1 ? trimmed : trimmed.slice(0, space)).toLowerCase();
       const arg = space === -1 ? '' : trimmed.slice(space + 1).trim();
       switch (cmd) {
-        case '/help': case '/commands': case '/?': openCommandsModal(); break;
+        case '/help': case '/commands': case '/command': case '/cmd': case '/palette': case '/?': openCommandsModal(); break;
         case '/new': case '/clear': $('btnNewSession').click(); break;
+        case '/sessions': case '/resume': case '/continue': await openSessionsModal(); break;
+        case '/rename': await renameSessionPrompt(arg); break;
+        case '/fork': await forkCurrentSession(); break;
+        case '/share': await shareCurrentSession(false); break;
+        case '/unshare': await shareCurrentSession(true); break;
         case '/compact': case '/summarize': await compactSession(); break;
+        case '/timeline': openTimelineModal(); break;
         case '/undo': await undoSession(); break;
         case '/redo': {
           const p = state.activeProject ? state.lastUndoByProject[state.activeProject] : '';
@@ -1967,10 +2548,20 @@
             await openModelsModal();
           }
           break;
-        case '/agent':
+        case '/modelconfig': await openModelConfigModal(); break;
+        case '/agents': case '/agent':
           if (arg) setMode(arg.toLowerCase());
-          else openCommandsModal();
+          else await openAgentsModal();
           break;
+        case '/mcps': case '/mcp': await openMcpsModal(); break;
+        case '/skills': await openSkillsModal(); break;
+        case '/themes': case '/theme': openThemesModal(); break;
+        case '/thinking': case '/toggle-thinking': toggleDisplayPref('hideThinking', 'hide-thinking', 'Thinking blocks'); break;
+        case '/timestamps': case '/toggle-timestamps': toggleDisplayPref('showTimestamps', 'show-timestamps', 'Timestamps'); break;
+        case '/density': case '/toggle-density': toggleDisplayPref('compactDensity', 'density-compact', 'Compact density'); break;
+        case '/sidebar': toggleDisplayPref('hideSidebar', 'hide-sidebar', 'Sidebar', true); break;
+        case '/header': toggleDisplayPref('hideHeader', 'hide-header', 'Header bar', true); break;
+        case '/stash': openStashModal(); break;
         case '/language': await openLanguageModal(); break;
         case '/docker': await toggleContainer(); break;
         case '/build': await buildProject(); break;
@@ -1978,8 +2569,7 @@
           const sel = $('effortSelect');
           const opts = Array.from(sel.options).map(o => o.value);
           if (!arg) {
-            sel.focus();
-            showToast(`Available efforts: ${opts.filter(Boolean).join(', ') || 'none (auto only)'}`);
+            openEffortModal();
           } else if (arg.toLowerCase() === 'auto') {
             await setEffortLevel('');
           } else if (opts.includes(arg.toLowerCase())) {
@@ -1997,8 +2587,7 @@
           }
           const a = (arg || '').trim().toLowerCase();
           if (!a) {
-            const avail = (llm.supported_loops || [1, 2, 3, 4, 5, 6]).join(', ');
-            showToast(`Current loops: ${llm.loop_count || 3}x · Usage: /loop <${avail}|default>`);
+            openLoopsModal();
           } else if (a === 'default' || a === 'auto' || a === 'reset' || a === '0') {
             await setLoopCount(0);
           } else {
@@ -2017,8 +2606,16 @@
         case '/viewer': $('btnToggleViewer').click(); break;
         case '/refresh': await Promise.all([loadTree(), loadProjectPreviews()]); showToast('Files refreshed', 'ok'); break;
         case '/stop': $('btnStopStream').click(); break;
-        default:
-          showToast(`Unknown command ${cmd}. Type /help for commands.`, 'warn');
+        default: {
+          const bare = cmd.slice(1);
+          const isRepoCmd = ['init', 'review', 'commit', 'test'].includes(bare)
+            || (state.repoCommands || []).some(c => String(c.id || c.name || '').toLowerCase() === bare);
+          if (isRepoCmd) {
+            await runPromptCommand(bare, arg);
+          } else {
+            showToast(`Unknown command ${cmd}. Type /help for commands.`, 'warn');
+          }
+        }
       }
     }
 
@@ -2162,7 +2759,7 @@
       updateProjectLangPill();
       renderProjects();
       state.dockerStatus = null;
-      await Promise.all([loadTree(), loadProjectPreviews(), refreshContainerStatus()]);
+      await Promise.all([loadTree(), loadProjectPreviews(), refreshContainerStatus(), loadRepoCommands(name)]);
       renderChat();
       // Pre-warm persistent cobalt-bin worker in the background so prompts start instantly
       warmConnectProject(name);
@@ -2413,10 +3010,11 @@
     $('btnCommands').addEventListener('click', openCommandsModal);
     $('btnStatusRefresh').addEventListener('click', refreshStatusModal);
     $('btnModelsRefresh').addEventListener('click', renderModelsList);
-    for (const id of ['commandsModal', 'statusModal', 'modelsModal', 'folderPickerModal']) {
+    for (const id of ['commandsModal', 'pickerModal', 'statusModal', 'modelsModal', 'folderPickerModal']) {
       const el = $(id);
       if (el) el.addEventListener('click', (e) => { if (e.target === el) el.style.display = 'none'; });
     }
+    $('cmdFilterInput')?.addEventListener('input', (e) => renderCommandsList(e.target.value));
     document.addEventListener('keydown', (e) => {
       const activeEl = document.activeElement;
       const tag = (activeEl && activeEl.tagName) || '';
@@ -2609,7 +3207,7 @@
         const tail = logs.length > 1200 ? '…\n' + logs.slice(-1200) : logs;
         appendSystemNotice(`Docker build (${d.exit_code === 0 ? 'success' : 'failed'}): ${lang}${tail ? '\n' + tail : ''}`);
         showToast(d.exit_code === 0 ? 'Build succeeded' : `Build failed (${d.exit_code})`, d.exit_code === 0 ? 'ok' : 'err');
-        await Promise.all([loadTree(), loadProjectPreviews(), refreshContainerStatus()]);
+        await Promise.all([loadTree(), loadProjectPreviews(), refreshContainerStatus(), loadRepoCommands(name)]);
       } catch (e) {
         showToast(`Build failed: ${e.message || e}`, 'err');
       }
@@ -3430,7 +4028,7 @@
       }
     }
 
-    async function sendPrompt(overridePrompt, isInterjection) {
+    async function sendPrompt(overridePrompt, isInterjection, commandPayload) {
       const isOverride = typeof overridePrompt === 'string';
       if (!isOverride && state.streaming) {
         const text = $('promptInput').value.trim();
@@ -3501,7 +4099,9 @@
           headers: { 'Content-Type': 'application/json' },
           signal: state.abortController.signal,
           body: JSON.stringify({
-            prompt: wirePrompt,
+            prompt: commandPayload ? '' : wirePrompt,
+            command: commandPayload ? commandPayload.command : null,
+            arguments: commandPayload ? (commandPayload.arguments || '') : null,
             agent: state.mode,
             effort: state.effort || null,
             session_id: state.sessions[state.activeProject] || null,
@@ -3612,8 +4212,25 @@
     }
 
     $('btnSend').addEventListener('click', () => sendPrompt());
-    $('promptInput').addEventListener('input', autoResizePrompt);
+    $('promptInput').addEventListener('input', () => { autoResizePrompt(); updateSlashPopup(); });
     $('promptInput').addEventListener('keydown', (e) => {
+      const popup = $('slashPopup');
+      if (popup && popup.classList.contains('open')) {
+        const matches = getSlashMatches($('promptInput').value);
+        if (e.key === 'ArrowDown') { e.preventDefault(); slashSelectedIdx = (slashSelectedIdx + 1) % matches.length; updateSlashPopup(); return; }
+        if (e.key === 'ArrowUp') { e.preventDefault(); slashSelectedIdx = (slashSelectedIdx - 1 + matches.length) % matches.length; updateSlashPopup(); return; }
+        if (e.key === 'Escape') { e.preventDefault(); popup.classList.remove('open'); return; }
+        if (e.key === 'Tab' && matches[slashSelectedIdx]) { e.preventDefault(); $('promptInput').value = matches[slashSelectedIdx].key + ' '; popup.classList.remove('open'); return; }
+        if (e.key === 'Enter' && !e.shiftKey && matches[slashSelectedIdx]) {
+          e.preventDefault();
+          const chosen = matches[slashSelectedIdx];
+          $('promptInput').value = '';
+          $('promptInput').style.height = 'auto';
+          popup.classList.remove('open');
+          chosen.run();
+          return;
+        }
+      }
       if (e.key === 'Enter' && !e.shiftKey) {
         if ($('promptInput').value.trim() === '') {
           const openCards = Array.from(document.querySelectorAll('.question-card')).filter(
@@ -3623,6 +4240,12 @@
         }
         e.preventDefault();
         sendPrompt();
+      }
+    });
+    document.addEventListener('keydown', (e) => {
+      if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'p') {
+        e.preventDefault();
+        openCommandsModal();
       }
     });
     $('btnStopStream').addEventListener('click', async () => {
@@ -3657,6 +4280,7 @@
       } catch {}
     }
 
+    applyDisplayPrefs();
     initAppConfig().then(() => loadProjects());
     pollLlmStatus();
     setInterval(pollLlmStatus, 5000);

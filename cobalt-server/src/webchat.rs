@@ -224,44 +224,23 @@ pub(crate) struct InstalledAudioCppModel {
     pub size_bytes: u64,
 }
 
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ChatMessage {
-    pub id: String,
-    pub role: String,
-    #[serde(default)]
-    pub content: String,
-    #[serde(default)]
-    pub thinking: String,
-    #[serde(default)]
-    pub interjection: bool,
-    #[serde(default, rename = "thoughtSecs")]
-    pub thought_secs: String,
-    #[serde(default)]
-    pub ts: u64,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ChatConversation {
-    pub id: String,
-    pub title: String,
-    pub created_at: u64,
-    pub updated_at: u64,
-    #[serde(default)]
-    pub messages: Vec<ChatMessage>,
-}
-
-#[derive(Debug, Clone, Serialize, Deserialize)]
-pub(crate) struct ChatSummary {
-    pub id: String,
-    pub title: String,
-    pub updated_at: u64,
-    pub message_count: usize,
-}
-
-fn now_unix() -> u64 {
-    SystemTime::now()
-        .duration_since(UNIX_EPOCH)
-        .map_or(0, |d| d.as_secs())
+/// Securely wipe any legacy server-side WebChat JSON files and remove the empty folder.
+fn purge_legacy_server_chats() -> usize {
+    let dir = webchat_chats_dir();
+    if !dir.exists() {
+        return 0;
+    }
+    let mut wiped = 0usize;
+    if let Ok(rd) = std::fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if p.is_file() && secure_wipe_file(&p).is_ok() {
+                wiped += 1;
+            }
+        }
+    }
+    let _unused = std::fs::remove_dir_all(&dir);
+    wiped
 }
 
 /// Sanitize a chat ID so path traversal is impossible.
@@ -892,158 +871,36 @@ async fn handle_chat_stream(
     }
 }
 
-async fn handle_chats_list() -> Json<Value> {
-    let dir = webchat_chats_dir();
-    let _unused = std::fs::create_dir_all(&dir);
-    let mut summaries = Vec::new();
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.extension().and_then(|s| s.to_str()) != Some("json") {
-                continue;
-            }
-            if let Ok(raw) = std::fs::read_to_string(&p) {
-                if let Ok(chat) = serde_json::from_str::<ChatConversation>(&raw) {
-                    summaries.push(ChatSummary {
-                        id: chat.id,
-                        title: chat.title,
-                        updated_at: chat.updated_at,
-                        message_count: chat.messages.len(),
-                    });
-                }
-            }
-        }
-    }
-    summaries.sort_by_key(|a| std::cmp::Reverse(a.updated_at));
-    Json(json!({ "chats": summaries }))
-}
-
-#[derive(Deserialize)]
-struct CreateChatReq {
-    #[serde(default)]
-    title: String,
-}
-
-async fn handle_chats_create(Json(req): Json<CreateChatReq>) -> Response {
-    let dir = webchat_chats_dir();
-    if let Err(e) = std::fs::create_dir_all(&dir) {
-        return (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response();
-    }
-    let now = now_unix();
-    let chat = ChatConversation {
-        id: format!("chat-{}", Uuid::new_v4().simple()),
-        title: if req.title.trim().is_empty() {
-            "New Chat".to_string()
-        } else {
-            req.title.trim().to_string()
-        },
-        created_at: now,
-        updated_at: now,
-        messages: Vec::new(),
-    };
-    let path = dir.join(format!("{}.json", chat.id));
-    match serde_json::to_vec_pretty(&chat) {
-        Ok(bytes) => {
-            if let Err(e) = std::fs::write(&path, bytes) {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-                    .into_response();
-            }
-            Json(chat).into_response()
-        }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
-    }
-}
-
-async fn handle_chat_get(AxumPath(id): AxumPath<String>) -> Response {
-    let Some(clean) = sanitize_chat_id(&id) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "Invalid chat id" })),
-        )
-            .into_response();
-    };
-    let path = webchat_chats_dir().join(format!("{clean}.json"));
-    std::fs::read_to_string(&path).map_or_else(
-        |_| {
-            (
-                StatusCode::NOT_FOUND,
-                Json(json!({ "error": "Chat not found" })),
-            )
-                .into_response()
-        },
-        |raw| match serde_json::from_str::<ChatConversation>(&raw) {
-            Ok(chat) => Json(chat).into_response(),
-            Err(e) => (
-                StatusCode::INTERNAL_SERVER_ERROR,
-                Json(json!({ "error": e.to_string() })),
-            )
-                .into_response(),
-        },
+fn server_chat_storage_disabled() -> Response {
+    (
+        StatusCode::GONE,
+        Json(json!({
+            "ok": false,
+            "storage": "browser",
+            "error": "Server-side WebChat storage is disabled; conversations are stored only in the user's browser.",
+        })),
     )
+        .into_response()
 }
 
-#[derive(Deserialize)]
-struct SaveChatReq {
-    title: String,
-    messages: Vec<ChatMessage>,
+#[expect(clippy::unused_async, reason = "axum handler signature")]
+async fn handle_chats_list() -> Json<Value> {
+    Json(json!({ "chats": [], "storage": "browser" }))
 }
 
-async fn handle_chat_put(AxumPath(id): AxumPath<String>, Json(req): Json<SaveChatReq>) -> Response {
-    let Some(clean) = sanitize_chat_id(&id) else {
-        return (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "error": "Invalid chat id" })),
-        )
-            .into_response();
-    };
-    let dir = webchat_chats_dir();
-    let _unused = std::fs::create_dir_all(&dir);
-    let path = dir.join(format!("{clean}.json"));
-    let created_at = std::fs::read_to_string(&path)
-        .ok()
-        .and_then(|s| serde_json::from_str::<ChatConversation>(&s).ok())
-        .map_or_else(now_unix, |c| c.created_at);
+#[expect(clippy::unused_async, reason = "axum handler signature")]
+async fn handle_chats_create() -> Response {
+    server_chat_storage_disabled()
+}
 
-    let chat = ChatConversation {
-        id: clean,
-        title: if req.title.trim().is_empty() {
-            "New Chat".to_string()
-        } else {
-            req.title.trim().to_string()
-        },
-        created_at,
-        updated_at: now_unix(),
-        messages: req.messages,
-    };
-    match serde_json::to_vec_pretty(&chat) {
-        Ok(bytes) => {
-            if let Err(e) = std::fs::write(&path, bytes) {
-                return (
-                    StatusCode::INTERNAL_SERVER_ERROR,
-                    Json(json!({ "error": e.to_string() })),
-                )
-                    .into_response();
-            }
-            Json(json!({ "ok": true, "id": chat.id, "updated_at": chat.updated_at }))
-                .into_response()
-        }
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e.to_string() })),
-        )
-            .into_response(),
-    }
+#[expect(clippy::unused_async, reason = "axum handler signature")]
+async fn handle_chat_get(AxumPath(_id): AxumPath<String>) -> Response {
+    server_chat_storage_disabled()
+}
+
+#[expect(clippy::unused_async, reason = "axum handler signature")]
+async fn handle_chat_put(AxumPath(_id): AxumPath<String>) -> Response {
+    server_chat_storage_disabled()
 }
 
 #[derive(Debug, Deserialize, Default)]
@@ -1124,9 +981,7 @@ async fn handle_chat_delete(
         )
             .into_response();
     };
-    let path = webchat_chats_dir().join(format!("{clean}.json"));
-    let wipe_res = secure_wipe_file(&path);
-    // Always clear live LLM KV tokens (if active) and shred any saved `.kvbin` snapshot for this chat.
+    // Conversations are browser-only; only clear live LLM KV tokens for this chat id.
     let sid = format!("webchat-{clean}");
     let (_, ctx_val) = forward_llm_context_post(
         &st,
@@ -1139,28 +994,12 @@ async fn handle_chat_delete(
         }),
     )
     .await;
-    match wipe_res {
-        Ok(()) => Json(json!({ "ok": true, "wiped": true, "id": clean, "context": ctx_val }))
-            .into_response(),
-        Err(e) => (
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "ok": false, "error": e.to_string() })),
-        )
-            .into_response(),
-    }
+    Json(json!({ "ok": true, "storage": "browser", "id": clean, "context": ctx_val }))
+        .into_response()
 }
 
 async fn handle_chats_wipe_all(State(st): State<Arc<WebchatState>>) -> Response {
-    let dir = webchat_chats_dir();
-    let mut wiped = 0usize;
-    if let Ok(rd) = std::fs::read_dir(&dir) {
-        for e in rd.flatten() {
-            let p = e.path();
-            if p.is_file() && secure_wipe_file(&p).is_ok() {
-                wiped += 1;
-            }
-        }
-    }
+    let wiped = purge_legacy_server_chats();
     let (_, ctx_val) = forward_llm_context_post(
         &st,
         "/v1/context/clear",
@@ -1607,7 +1446,7 @@ pub(crate) async fn serve_webchat(
     server_cfg: CobaltServerConfig,
     wcfg: WebchatAddonConfig,
 ) -> Result<()> {
-    let _unused = std::fs::create_dir_all(webchat_chats_dir());
+    let _wiped = purge_legacy_server_chats();
     let app = build_webchat_router(server_cfg.clone(), wcfg.clone());
     tokio::spawn(auto_launch_llm_for_webchat(server_cfg, wcfg.clone()));
     let bind_addr: std::net::SocketAddr = format!("{}:{}", wcfg.host, wcfg.port)

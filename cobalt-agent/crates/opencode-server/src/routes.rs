@@ -149,6 +149,7 @@ fn session_routes() -> Router<Arc<ServerState>> {
             post(session_revert).delete(clear_session_revert),
         )
         .route("/{id}/unrevert", post(session_unrevert))
+        .route("/{id}/undo", post(session_undo))
         .route("/{id}/compaction", post(start_compaction))
         .route("/{id}/summarize", post(summarize_session))
         .route("/{id}/init", post(init_session))
@@ -926,6 +927,49 @@ async fn clear_session_revert(
     drop(sessions);
     persist_session_if_enabled(&state, &id).await;
     Ok(Json(info))
+}
+
+async fn session_undo(
+    State(state): State<Arc<ServerState>>,
+    Path(id): Path<String>,
+) -> Result<Json<serde_json::Value>> {
+    let (restored, count) = {
+        let mut sessions = state.sessions.lock().await;
+        let session = sessions
+            .get_mut(&id)
+            .ok_or_else(|| ApiError::SessionNotFound(id.clone()))?;
+        let restored = session
+            .messages
+            .iter()
+            .rposition(|m| m.role == opencode_session::MessageRole::User)
+            .map(|idx| {
+                let text = session.messages[idx]
+                    .parts
+                    .iter()
+                    .find_map(|p| match &p.part_type {
+                        opencode_session::PartType::Text { text, .. } => Some(text.clone()),
+                        _ => None,
+                    })
+                    .unwrap_or_default();
+                session.messages.truncate(idx);
+                session.touch();
+                text
+            });
+        let count = session.messages.len();
+        (restored, count)
+    };
+    persist_session_if_enabled(&state, &id).await;
+    state
+        .providers
+        .clear_all_contexts_with_options(Some(&id), false, false)
+        .await;
+    Ok(Json(serde_json::json!({
+        "ok": true,
+        "type": "undone",
+        "restored_prompt": restored,
+        "sessionID": id,
+        "message_count": count,
+    })))
 }
 
 async fn start_compaction(
@@ -1963,9 +2007,7 @@ async fn run_prompt_turn(
     // mandatory output format was ignored. Appended last so the agent's own
     // instructions take precedence over the generic harness text.
     if let Some(agent_name) = agent.as_deref() {
-        let agent_config = std::env::current_dir()
-            .ok()
-            .and_then(|cwd| load_config(&cwd).ok());
+        let agent_config = load_config(std::path::Path::new(&session.directory)).ok();
         if let Some(instructions) = AgentRegistry::from_optional_config(agent_config.as_ref())
             .get_resolved(agent_name)
             .and_then(|info| info.system_prompt.clone())
@@ -1986,9 +2028,56 @@ async fn run_prompt_turn(
     }
     let system_prompt = Some(system_prompt);
 
-    let prompt_runner = Arc::new(opencode_session::SessionPrompt::new(Arc::new(RwLock::new(
+    let mut prompt_runner = opencode_session::SessionPrompt::new(Arc::new(RwLock::new(
         opencode_session::SessionStateManager::new(),
-    ))));
+    )));
+    {
+        let q_bus = state.event_bus.clone();
+        let q_sid = session_id.clone();
+        prompt_runner.set_question_callback(Arc::new(
+            move |questions: Vec<opencode_tool::QuestionDef>| {
+                let q_bus = q_bus.clone();
+                let q_sid = q_sid.clone();
+                Box::pin(async move {
+                    let qid = format!("q_{}", uuid::Uuid::new_v4().simple());
+                    let (tx, rx) = tokio::sync::oneshot::channel();
+                    let q_texts: Vec<String> =
+                        questions.iter().map(|q| q.question.clone()).collect();
+                    let q_opts: Vec<Vec<String>> = questions
+                        .iter()
+                        .map(|q| q.options.iter().map(|o| o.label.clone()).collect())
+                        .collect();
+                    QUESTION_REQUESTS.write().await.insert(
+                        qid.clone(),
+                        QuestionInfo {
+                            id: qid.clone(),
+                            session_id: q_sid.clone(),
+                            questions: q_texts,
+                            options: Some(q_opts),
+                        },
+                    );
+                    QUESTION_WAITERS.write().await.insert(qid.clone(), tx);
+                    let ev = crate::events::envelope(
+                        "question.asked",
+                        serde_json::json!({
+                            "id": qid,
+                            "sessionID": q_sid,
+                            "questions": questions,
+                        }),
+                    );
+                    let _unused = q_bus.send(ev.to_string());
+                    match rx.await {
+                        Ok(Ok(answers)) => Ok(answers),
+                        Ok(Err(reason)) => Err(opencode_tool::ToolError::QuestionRejected(reason)),
+                        Err(_) => Err(opencode_tool::ToolError::QuestionRejected(
+                            "Question was cancelled".to_string(),
+                        )),
+                    }
+                })
+            },
+        ));
+    }
+    let prompt_runner = Arc::new(prompt_runner);
     state
         .active_prompts
         .lock()
@@ -2008,7 +2097,7 @@ async fn run_prompt_turn(
         parts: vec![opencode_session::PartInput::Text { text: prompt_text }],
         tools: None,
         permission: agent.as_deref().and_then(|name| {
-            load_config(std::env::current_dir().unwrap_or_default())
+            load_config(std::path::Path::new(&session.directory))
                 .ok()
                 .and_then(|loaded| {
                     AgentRegistry::from_optional_config(Some(&loaded))
@@ -2036,6 +2125,7 @@ async fn run_prompt_turn(
         )
         .await;
     state.active_prompts.lock().await.remove(&session_id);
+    let prompt_error = outcome.as_ref().err().map(ToString::to_string);
     if let Err(error) = outcome {
         tracing::error!(
             session_id = %session_id,
@@ -2074,6 +2164,7 @@ async fn run_prompt_turn(
             "type": "session.updated",
             "sessionID": session_id,
             "source": "prompt.final",
+            "error": prompt_error,
         })
         .to_string(),
     );
@@ -2092,25 +2183,39 @@ async fn session_prompt(
     Path(id): Path<String>,
     Json(req): Json<SessionPromptRequest>,
 ) -> Result<Json<serde_json::Value>> {
+    let session_dir = {
+        let sessions = state.sessions.lock().await;
+        let Some(s) = sessions.get(&id) else {
+            return Err(ApiError::SessionNotFound(id));
+        };
+        s.directory.clone()
+    };
+
     let prompt_text = if let Some(message) = req.message.as_deref() {
         message.to_string()
     } else if let Some(command) = req.command.as_deref() {
-        req.arguments.as_deref().map_or_else(
-            || format!("/{command}"),
-            |args| format!("/{command} {args}"),
-        )
+        let mut registry = opencode_command::CommandRegistry::new();
+        let _unused = registry.load_from_directory(std::path::Path::new(&session_dir));
+        let args: Vec<String> = req
+            .arguments
+            .as_deref()
+            .map(|a| a.split_whitespace().map(ToString::to_string).collect())
+            .unwrap_or_default();
+        let ctx = opencode_command::CommandContext::new(std::path::PathBuf::from(&session_dir))
+            .with_arguments(args);
+        if let Ok(rendered) = registry.execute_with_hooks(command, ctx).await {
+            rendered
+        } else {
+            req.arguments.as_deref().map_or_else(
+                || format!("/{command}"),
+                |a| format!("/{command} {a}"),
+            )
+        }
     } else {
         return Err(ApiError::BadRequest(
             "Either `message` or `command` must be provided".to_string(),
         ));
     };
-
-    {
-        let sessions = state.sessions.lock().await;
-        if sessions.get(&id).is_none() {
-            return Err(ApiError::SessionNotFound(id));
-        }
-    }
 
     let config = CONFIG_STATE.read().await;
     let (provider, provider_id, model_id) =
@@ -4380,6 +4485,10 @@ pub struct QuestionInfo {
 static QUESTION_REQUESTS: std::sync::LazyLock<RwLock<HashMap<String, QuestionInfo>>> =
     std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
 
+type QuestionWaiter = tokio::sync::oneshot::Sender<std::result::Result<Vec<Vec<String>>, String>>;
+static QUESTION_WAITERS: std::sync::LazyLock<RwLock<HashMap<String, QuestionWaiter>>> =
+    std::sync::LazyLock::new(|| RwLock::new(HashMap::new()));
+
 #[expect(
     clippy::significant_drop_tightening,
     reason = "lock guard intentionally spans the enclosing critical section"
@@ -4409,6 +4518,11 @@ async fn reply_question(
         .ok_or_else(|| ApiError::NotFound(format!("Question request not found: {id}")))?;
     drop(pending);
 
+    let waiter = QUESTION_WAITERS.write().await.remove(&id);
+    if let Some(tx) = waiter {
+        let _unused = tx.send(Ok(req.answers.clone()));
+    }
+
     state.broadcast(
         &serde_json::json!({
             "type": "question.replied",
@@ -4430,6 +4544,11 @@ async fn reject_question(
         .remove(&id)
         .ok_or_else(|| ApiError::NotFound(format!("Question request not found: {id}")))?;
     drop(pending);
+
+    let waiter = QUESTION_WAITERS.write().await.remove(&id);
+    if let Some(tx) = waiter {
+        let _unused = tx.send(Err("User rejected the question".to_string()));
+    }
 
     state.broadcast(
         &serde_json::json!({
@@ -5212,24 +5331,27 @@ struct CommandInfo {
     description: Option<String>,
 }
 
-async fn list_commands() -> Result<Json<Vec<CommandInfo>>> {
-    Ok(Json(vec![
-        CommandInfo {
-            id: "build".to_string(),
-            name: "Build".to_string(),
-            description: Some("Build the project".to_string()),
-        },
-        CommandInfo {
-            id: "test".to_string(),
-            name: "Test".to_string(),
-            description: Some("Run tests".to_string()),
-        },
-        CommandInfo {
-            id: "lint".to_string(),
-            name: "Lint".to_string(),
-            description: Some("Run linter".to_string()),
-        },
-    ]))
+async fn list_commands(Query(params): Query<PathQuery>) -> Result<Json<Vec<CommandInfo>>> {
+    let dir = params
+        .directory
+        .filter(|d| !d.trim().is_empty())
+        .unwrap_or_else(|| {
+            std::env::current_dir()
+                .map_or_else(|_| ".".to_string(), |p| p.to_string_lossy().to_string())
+        });
+    let mut registry = opencode_command::CommandRegistry::new();
+    let _unused = registry.load_from_directory(std::path::Path::new(&dir));
+    let mut list: Vec<CommandInfo> = registry
+        .list()
+        .into_iter()
+        .map(|cmd| CommandInfo {
+            id: cmd.name.clone(),
+            name: cmd.name.clone(),
+            description: Some(cmd.description.clone()),
+        })
+        .collect();
+    list.sort_by(|a, b| a.id.cmp(&b.id));
+    Ok(Json(list))
 }
 
 #[derive(Debug, Serialize)]

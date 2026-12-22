@@ -2255,6 +2255,7 @@ dependencies = [
  "http-body-util",
  "once_cell",
  "opencode-agent",
+ "opencode-command",
  "opencode-config",
  "opencode-core",
  "opencode-mcp",

@@ -2,7 +2,7 @@
 //!
 //! Manages repositories inside `~/cobalt-server/Projects/`, provides an interactive
 //! file explorer with code viewing and right-click file downloads, and streams
-//! live `cobalt-bin run` coding-agent sessions over Server-Sent Events (SSE).
+//! live `cobalt-bin serve` (`opencode-server`) coding-agent sessions over Server-Sent Events (SSE).
 
 use anyhow::{bail, Context, Result};
 use axum::{
@@ -15,7 +15,7 @@ use axum::{
     routing::{delete, get, post},
     Json, Router,
 };
-use futures_util::stream::Stream;
+use futures_util::stream::{Stream, StreamExt};
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -25,7 +25,7 @@ use std::path::{Component, Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, LazyLock};
 use std::time::{Duration, Instant};
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::AsyncWriteExt;
 use tokio::sync::{mpsc, Mutex};
 use tokio_stream::wrappers::ReceiverStream;
 use tower_http::cors::CorsLayer;
@@ -265,24 +265,18 @@ pub(crate) async fn start_codeweb_addon(cfg: &CobaltServerConfig) -> Result<Code
     Ok(codeweb_addon_status(cfg))
 }
 
-type WorkerStdin = Arc<Mutex<tokio::process::ChildStdin>>;
-
-#[derive(Clone)]
-struct WorkerHandle {
+struct AgentServerProcess {
     pid: u32,
-    stdin: WorkerStdin,
-    session_id: Arc<Mutex<String>>,
+    base_url: String,
+    child: tokio::process::Child,
 }
 
-struct PersistentWorker {
+#[derive(Clone, Debug)]
+struct ProjectSession {
+    session_id: String,
+    directory: PathBuf,
     model_id: String,
     agent: String,
-    session_id: String,
-    pid: u32,
-    child: tokio::process::Child,
-    stdin: WorkerStdin,
-    stdout_lines: tokio::io::Lines<BufReader<tokio::process::ChildStdout>>,
-    stderr_buf: Arc<Mutex<Vec<String>>>,
 }
 
 #[derive(Clone, Debug)]
@@ -382,9 +376,9 @@ struct CodewebState {
     port: u16,
     agent_ui_mode: bool,
     repos: Arc<std::sync::Mutex<Vec<RepoEntry>>>,
-    workers: Arc<Mutex<HashMap<String, Arc<Mutex<PersistentWorker>>>>>,
-    worker_handles: Arc<Mutex<HashMap<String, WorkerHandle>>>,
-    worker_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
+    agent_server: Arc<Mutex<Option<AgentServerProcess>>>,
+    project_sessions: Arc<Mutex<HashMap<String, ProjectSession>>>,
+    session_locks: Arc<Mutex<HashMap<String, Arc<Mutex<()>>>>>,
     docker: DockerManager,
 }
 
@@ -396,6 +390,10 @@ fn build_codeweb_router(state: CodewebState) -> Router {
         .route("/api/llm/status", get(api_llm_status))
         .route("/api/llm/effort", post(api_llm_effort))
         .route("/api/llm/loop", post(api_llm_loop))
+        .route(
+            "/api/llm/modelconfig",
+            get(api_llm_modelconfig_get).post(api_llm_modelconfig_set),
+        )
         .route("/api/repos", post(api_add_repo))
         .route("/api/repos/pick", post(api_pick_repo_dir))
         .route("/api/fs/browse", get(api_fs_browse))
@@ -422,6 +420,27 @@ fn build_codeweb_router(state: CodewebState) -> Router {
         .route("/api/projects/{name}/agent/status", get(api_agent_status))
         .route("/api/projects/{name}/agent/stream", post(api_agent_stream))
         .route("/api/projects/{name}/agent/stop", post(api_agent_stop))
+        .route(
+            "/api/projects/{name}/agent/sessions",
+            get(api_agent_sessions),
+        )
+        .route(
+            "/api/projects/{name}/agent/sessions/{sid}/select",
+            post(api_agent_session_select),
+        )
+        .route("/api/projects/{name}/agent/rename", post(api_agent_rename))
+        .route("/api/projects/{name}/agent/fork", post(api_agent_fork))
+        .route(
+            "/api/projects/{name}/agent/share",
+            post(api_agent_share).delete(api_agent_unshare),
+        )
+        .route("/api/projects/{name}/agent/agents", get(api_agent_agents))
+        .route("/api/projects/{name}/agent/mcps", get(api_agent_mcps))
+        .route("/api/projects/{name}/agent/skills", get(api_agent_skills))
+        .route(
+            "/api/projects/{name}/agent/commands",
+            get(api_agent_commands),
+        )
         .route(
             "/api/projects/{name}/language",
             post(api_set_project_language),
@@ -465,9 +484,9 @@ pub(crate) async fn run_agent_ui_server(host: Option<String>, port: Option<u16>)
         port: bind_port,
         agent_ui_mode: true,
         repos: Arc::new(std::sync::Mutex::new(repos)),
-        workers: Arc::new(Mutex::new(HashMap::new())),
-        worker_handles: Arc::new(Mutex::new(HashMap::new())),
-        worker_locks: Arc::new(Mutex::new(HashMap::new())),
+        agent_server: Arc::new(Mutex::new(None)),
+        project_sessions: Arc::new(Mutex::new(HashMap::new())),
+        session_locks: Arc::new(Mutex::new(HashMap::new())),
         docker: DockerManager::new(),
     };
     let app = build_codeweb_router(state);
@@ -496,9 +515,9 @@ pub(crate) async fn run_codeweb_addon_daemon(_cfg: CobaltServerConfig) -> Result
         port: acfg.port,
         agent_ui_mode: false,
         repos: Arc::new(std::sync::Mutex::new(Vec::new())),
-        workers: Arc::new(Mutex::new(HashMap::new())),
-        worker_handles: Arc::new(Mutex::new(HashMap::new())),
-        worker_locks: Arc::new(Mutex::new(HashMap::new())),
+        agent_server: Arc::new(Mutex::new(None)),
+        project_sessions: Arc::new(Mutex::new(HashMap::new())),
+        session_locks: Arc::new(Mutex::new(HashMap::new())),
         docker: DockerManager::new(),
     };
 
@@ -1021,6 +1040,70 @@ async fn api_llm_loop(
 async fn api_llm_status() -> Json<Value> {
     let info = detect_loaded_llm().await;
     Json(json!(info))
+}
+
+async fn api_llm_modelconfig_get() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let status = detect_loaded_llm().await;
+    let resp = AGENT_HTTP_CLIENT
+        .get("http://127.0.0.1:8080/api/v1/cobalt/models")
+        .send()
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": format!("Failed to reach Cobalt Server: {e}") })),
+            )
+        })?;
+    let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    let active_id = status.model_id.clone().unwrap_or_default();
+    let active_model = body
+        .get("models")
+        .and_then(Value::as_array)
+        .and_then(|arr| {
+            arr.iter()
+                .find(|m| m.get("id").and_then(Value::as_str) == Some(active_id.as_str()))
+                .cloned()
+        });
+    Ok(Json(json!({
+        "ok": true,
+        "status": status,
+        "active_model": active_model,
+        "models": body.get("models").cloned().unwrap_or_else(|| json!([])),
+    })))
+}
+
+async fn api_llm_modelconfig_set(
+    Json(req): Json<Value>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(120))
+        .build()
+        .map_err(|e| {
+            (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": e.to_string() })),
+            )
+        })?;
+    let resp = client
+        .post("http://127.0.0.1:8080/api/v1/cobalt/modelconfig")
+        .json(&req)
+        .send()
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": format!("Failed to update model config: {e}") })),
+            )
+        })?;
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if !status.is_success() {
+        return Err((
+            StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            Json(body),
+        ));
+    }
+    Ok(Json(body))
 }
 
 async fn api_health(State(st): State<CodewebState>) -> Json<Value> {
@@ -2769,7 +2852,12 @@ try {{
 
 #[derive(Debug, Deserialize)]
 struct AgentStreamReq {
+    #[serde(default)]
     prompt: String,
+    #[serde(default)]
+    command: Option<String>,
+    #[serde(default)]
+    arguments: Option<String>,
     #[serde(default)]
     agent: Option<String>,
     #[serde(default)]
@@ -2788,124 +2876,158 @@ struct AgentConnectReq {
     agent: Option<String>,
 }
 
-async fn spawn_persistent_worker(
-    cobalt_bin: &Path,
-    root: &Path,
-    model_id: &str,
-    agent: &str,
-    language: &str,
-) -> Result<PersistentWorker> {
-    let model_arg = format!("local-ai/{model_id}");
+static AGENT_HTTP_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .timeout(Duration::from_secs(30))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+static AGENT_SSE_CLIENT: LazyLock<reqwest::Client> = LazyLock::new(|| {
+    reqwest::Client::builder()
+        .connect_timeout(Duration::from_secs(3))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new())
+});
+
+fn pick_free_local_port() -> Result<u16> {
+    let listener = std::net::TcpListener::bind("127.0.0.1:0")
+        .context("Failed to bind ephemeral localhost port for cobalt-bin serve")?;
+    Ok(listener.local_addr()?.port())
+}
+
+fn codeweb_project_system_note(root: &Path, language: &str) -> String {
+    let workspace = format!(
+        "## Project Workspace & Runtime\nYour working directory `{}` IS the project directory on the host. Create and edit ALL project files directly inside this directory using `write` and `edit` tools — NEVER just print code blocks in chat instead of editing files on disk. Do NOT search `/workspace`, `/home/albert/agent-sandbox`, or call `docker exec` — Cobalt automatically runs this project in its own Docker container to serve previews and the Build button runs container builds.",
+        root.display()
+    );
+    let lang_note = match language {
+        "rust" => format!(
+            "## Project Language & Runtime\nThis project's language is Rust. Create a Cargo project under `{}` (`Cargo.toml`, `src/main.rs` or `src/lib.rs`). Build with `cargo build --release`.",
+            root.display()
+        ),
+        "wasm" => format!(
+            "## Project Language & Runtime\nThis project is a WASM Game. Deliver a complete browser-playable game under `{}`: create `index.html` at the project root plus JS/CSS and WebAssembly assets.",
+            root.display()
+        ),
+        _ => format!(
+            "## Project Language & Runtime\nThis project's language is Web (HTML/CSS/JS/TS). Build browser-runnable files directly under `{}` and prefer `index.html` at the project root for the live interactive preview.",
+            root.display()
+        ),
+    };
+    format!("{workspace}\n\n{lang_note}")
+}
+
+#[expect(
+    clippy::significant_drop_tightening,
+    reason = "guard serializes check-and-spawn of the shared cobalt-bin serve sidecar"
+)]
+async fn ensure_agent_server(st: &CodewebState, cobalt_bin: &Path) -> Result<(String, u32)> {
+    let mut guard = st.agent_server.lock().await;
+    if let Some(proc_info) = guard.as_mut() {
+        if matches!(proc_info.child.try_wait(), Ok(None)) {
+            return Ok((proc_info.base_url.clone(), proc_info.pid));
+        }
+        let _unused = proc_info.child.start_kill();
+        *guard = None;
+    }
+
+    let port = pick_free_local_port()?;
+    let base_url = format!("http://127.0.0.1:{port}");
     let mut cmd = tokio::process::Command::new(cobalt_bin);
     cmd.env("LOCAL_AI_URL", "http://127.0.0.1:8080/v1")
         .env("NO_COLOR", "1")
-        .env("COBALT_JSON_WORKER", "1")
-        .env("COBALT_PROJECT_LANGUAGE", language)
         .env("CARGO_INCREMENTAL", "0")
-        .arg("run")
-        .arg("--dir")
-        .arg(root)
-        .arg("--model")
-        .arg(&model_arg)
-        .arg("--format")
-        .arg("json");
-    if !agent.is_empty() {
-        cmd.arg("--agent").arg(agent);
-    }
-    cmd.stdin(Stdio::piped())
-        .stdout(Stdio::piped())
-        .stderr(Stdio::piped());
+        .env("OPENCODE_AUTO_APPROVE", "1")
+        .arg("serve")
+        .arg("--hostname")
+        .arg("127.0.0.1")
+        .arg("--port")
+        .arg(port.to_string())
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
 
-    let mut child = cmd.spawn().context("Failed to spawn cobalt-bin worker")?;
+    let mut child = cmd.spawn().context("Failed to spawn cobalt-bin serve")?;
     let pid = child.id().unwrap_or(0);
-    let stdin = child.stdin.take().context("Missing worker stdin")?;
-    let stdout = child.stdout.take().context("Missing worker stdout")?;
-    let stderr_buf = Arc::new(Mutex::new(Vec::<String>::new()));
+    let health_url = format!("{base_url}/health");
 
-    if let Some(stderr) = child.stderr.take() {
-        let buf_ref = stderr_buf.clone();
-        tokio::spawn(async move {
-            let mut err_lines = BufReader::new(stderr).lines();
-            while let Ok(Some(line)) = err_lines.next_line().await {
-                let cleaned = strip_ansi_codes(&line);
-                let t = cleaned.trim();
-                if t.is_empty()
-                    || t.contains("failed to initialize plugin loader")
-                    || t.contains("WARN opencode:")
-                    || t.contains("WARN ")
-                    || t.contains("INFO ")
-                    || t.starts_with("Note: session/share flags")
-                {
-                    continue;
-                }
-                let mut guard = buf_ref.lock().await;
-                if guard.len() < 200 {
-                    guard.push(t.to_string());
-                }
-            }
-        });
-    }
-
-    let mut stdout_lines = BufReader::new(stdout).lines();
-    let mut session_id = String::new();
-    let ready_res = tokio::time::timeout(Duration::from_secs(60), async {
-        while let Ok(Some(line)) = stdout_lines.next_line().await {
-            let trimmed = line.trim();
-            if trimmed.starts_with('{') && trimmed.ends_with('}') {
-                if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-                    if v.get("type").and_then(Value::as_str) == Some("ready") {
-                        session_id = v
-                            .get("sessionID")
-                            .and_then(Value::as_str)
-                            .unwrap_or("")
-                            .to_string();
-                        return Ok(());
-                    }
-                }
+    let mut ready = false;
+    for _ in 0..300 {
+        if !matches!(child.try_wait(), Ok(None)) {
+            bail!("cobalt-bin serve exited before becoming healthy");
+        }
+        if let Ok(resp) = AGENT_HTTP_CLIENT.get(&health_url).send().await {
+            if resp.status().is_success() {
+                ready = true;
+                break;
             }
         }
-        let errs = stderr_buf.lock().await.join("\n");
-        if errs.is_empty() {
-            bail!("cobalt-bin worker exited before ready");
-        }
-        bail!("cobalt-bin worker failed: {errs}");
-    })
-    .await;
-
-    match ready_res {
-        Ok(Ok(())) => Ok(PersistentWorker {
-            model_id: model_id.to_string(),
-            agent: agent.to_string(),
-            session_id,
-            pid,
-            child,
-            stdin: Arc::new(Mutex::new(stdin)),
-            stdout_lines,
-            stderr_buf,
-        }),
-        Ok(Err(e)) => {
-            let _unused = child.start_kill();
-            Err(e)
-        }
-        Err(_) => {
-            let _unused = child.start_kill();
-            bail!("Timed out waiting for cobalt-bin worker to initialize");
-        }
+        tokio::time::sleep(Duration::from_millis(100)).await;
     }
+
+    if !ready {
+        let _unused = child.start_kill();
+        bail!("Timed out waiting for cobalt-bin serve to become healthy at {health_url}");
+    }
+
+    *guard = Some(AgentServerProcess {
+        pid,
+        base_url: base_url.clone(),
+        child,
+    });
+    Ok((base_url, pid))
 }
 
-async fn ensure_worker(
+async fn create_remote_session(base_url: &str, root: &Path, agent: &str) -> Result<String> {
+    let dir_str = root.to_string_lossy();
+    let encoded_dir = percent_encode_query_value(&dir_str);
+    let url = format!("{base_url}/session?directory={encoded_dir}");
+    let resp = AGENT_HTTP_CLIENT
+        .post(&url)
+        .json(&json!({ "agent": agent }))
+        .send()
+        .await
+        .context("Failed to create opencode-server session")?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let body = resp.text().await.unwrap_or_default();
+        bail!("POST {url} failed ({status}): {body}");
+    }
+    let v: Value = resp
+        .json()
+        .await
+        .context("Invalid JSON from POST /session")?;
+    let sid = v
+        .get("id")
+        .and_then(Value::as_str)
+        .filter(|s| !s.is_empty())
+        .ok_or_else(|| anyhow::anyhow!("POST /session response missing id"))?;
+    Ok(sid.to_string())
+}
+
+fn percent_encode_query_value(input: &str) -> String {
+    let mut out = String::with_capacity(input.len());
+    for b in input.bytes() {
+        if b.is_ascii_alphanumeric() || matches!(b, b'-' | b'_' | b'.' | b'~') {
+            out.push(b as char);
+        } else {
+            let _ = std::fmt::Write::write_fmt(&mut out, format_args!("%{b:02X}"));
+        }
+    }
+    out
+}
+
+async fn ensure_project_session(
     st: &CodewebState,
     project_key: &str,
     root: &Path,
     cobalt_bin: &Path,
     model_id: &str,
     agent: &str,
-) -> Result<(Arc<Mutex<PersistentWorker>>, bool)> {
-    // Serialize check-and-spawn per project so simultaneous connect/stream requests
-    // reuse one warm worker instead of leaking duplicate cobalt-bin processes.
+) -> Result<(String, u32, ProjectSession, bool)> {
     let spawn_lock = {
-        let mut locks = st.worker_locks.lock().await;
+        let mut locks = st.session_locks.lock().await;
         locks
             .entry(project_key.to_string())
             .or_insert_with(|| Arc::new(Mutex::new(())))
@@ -2913,56 +3035,51 @@ async fn ensure_worker(
     };
     let _spawn_guard = spawn_lock.lock().await;
 
-    // Check if an existing warm worker is alive and matches model + agent.
-    let existing = { st.workers.lock().await.get(project_key).cloned() };
-    if let Some(worker_arc) = existing {
-        let mut w = worker_arc.lock().await;
-        let alive = matches!(w.child.try_wait(), Ok(None));
-        if alive && w.model_id == model_id {
-            if w.agent == agent {
-                drop(w);
-                return Ok((worker_arc, true));
+    let (base_url, pid) = ensure_agent_server(st, cobalt_bin).await?;
+
+    let existing = { st.project_sessions.lock().await.get(project_key).cloned() };
+    if let Some(mut sess) = existing {
+        if sess.directory == root && sess.model_id == model_id {
+            if sess.agent != agent {
+                sess.agent = agent.to_string();
+                st.project_sessions
+                    .lock()
+                    .await
+                    .insert(project_key.to_string(), sess.clone());
             }
-            // Switch the agent in the warm worker without dropping the session/history.
-            let line = format!("{}\n", json!({ "type": "agent", "agent": agent }));
-            let switched = {
-                let mut stdin = w.stdin.lock().await;
-                if stdin.write_all(line.as_bytes()).await.is_ok() {
-                    stdin.flush().await.is_ok()
-                } else {
-                    false
-                }
-            };
-            if switched {
-                w.agent = agent.to_string();
-                drop(w);
-                return Ok((worker_arc, true));
-            }
+            return Ok((base_url, pid, sess, true));
         }
-        // Stale or mismatched model/agent: terminate cleanly
-        let _unused = w.child.start_kill();
-        drop(w);
-        st.workers.lock().await.remove(project_key);
-        st.worker_handles.lock().await.remove(project_key);
+        let _unused = AGENT_HTTP_CLIENT
+            .delete(format!("{base_url}/session/{}", sess.session_id))
+            .send()
+            .await;
+        let _unused = clear_cobalt_context(Some(&sess.session_id)).await;
     }
 
-    let language = read_project_language(root);
-    let worker = spawn_persistent_worker(cobalt_bin, root, model_id, agent, &language).await?;
-    let handle = WorkerHandle {
-        pid: worker.pid,
-        stdin: worker.stdin.clone(),
-        session_id: Arc::new(Mutex::new(worker.session_id.clone())),
+    let session_id = create_remote_session(&base_url, root, agent).await?;
+    let sess = ProjectSession {
+        session_id,
+        directory: root.to_path_buf(),
+        model_id: model_id.to_string(),
+        agent: agent.to_string(),
     };
-    let worker_arc = Arc::new(Mutex::new(worker));
-    st.worker_handles
+    st.project_sessions
         .lock()
         .await
-        .insert(project_key.to_string(), handle);
-    st.workers
-        .lock()
-        .await
-        .insert(project_key.to_string(), worker_arc.clone());
-    Ok((worker_arc, false))
+        .insert(project_key.to_string(), sess.clone());
+    Ok((base_url, pid, sess, false))
+}
+
+async fn active_agent_server_url(st: &CodewebState) -> Option<(String, u32)> {
+    let mut guard = st.agent_server.lock().await;
+    if let Some(proc_info) = guard.as_mut() {
+        if matches!(proc_info.child.try_wait(), Ok(None)) {
+            return Some((proc_info.base_url.clone(), proc_info.pid));
+        }
+        let _unused = proc_info.child.start_kill();
+        *guard = None;
+    }
+    None
 }
 
 async fn api_agent_connect(
@@ -2990,18 +3107,16 @@ async fn api_agent_connect(
         .filter(|s| !s.trim().is_empty())
         .unwrap_or_else(|| "build".to_string());
 
-    match ensure_worker(&st, &name, &root, &cobalt_bin, &model_id, &agent).await {
-        Ok((worker_arc, reused)) => {
-            let w = worker_arc.lock().await;
-            Ok(Json(json!({
-                "connected": true,
-                "reused": reused,
-                "model": w.model_id,
-                "agent": w.agent,
-                "session_id": w.session_id,
-                "pid": w.pid,
-            })))
-        }
+    match ensure_project_session(&st, &name, &root, &cobalt_bin, &model_id, &agent).await {
+        Ok((_base_url, pid, sess, reused)) => Ok(Json(json!({
+            "connected": true,
+            "reused": reused,
+            "model": sess.model_id,
+            "agent": sess.agent,
+            "session_id": sess.session_id,
+            "pid": pid,
+            "backend": "opencode-server",
+        }))),
         Err(e) => Err((
             StatusCode::INTERNAL_SERVER_ERROR,
             Json(json!({ "error": format!("{e:#}") })),
@@ -3013,99 +3128,50 @@ async fn api_agent_reset(
     State(st): State<CodewebState>,
     AxumPath(name): AxumPath<String>,
 ) -> Json<Value> {
-    let existing = { st.workers.lock().await.get(&name).cloned() };
-    if let Some(worker_arc) = existing {
-        let mut w = worker_arc.lock().await;
-        let old_session_id = w.session_id.clone();
-        if matches!(w.child.try_wait(), Ok(None)) {
-            let cmd_line = format!(
-                "{}\n",
-                json!({ "type": "reset", "save": false, "delete_cache": true })
-            );
-            let wrote = {
-                let mut stdin = w.stdin.lock().await;
-                if stdin.write_all(cmd_line.as_bytes()).await.is_ok() {
-                    stdin.flush().await.is_ok()
-                } else {
-                    false
-                }
-            };
-            if wrote {
-                let res = tokio::time::timeout(Duration::from_secs(5), async {
-                    while let Ok(Some(line)) = w.stdout_lines.next_line().await {
-                        let trimmed = line.trim();
-                        if trimmed.starts_with('{') && trimmed.ends_with('}') {
-                            if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-                                if v.get("type").and_then(Value::as_str) == Some("ready") {
-                                    if let Some(sid) = v.get("sessionID").and_then(Value::as_str) {
-                                        w.session_id = sid.to_string();
-                                    }
-                                    return true;
-                                }
-                            }
-                        }
-                    }
-                    false
-                })
+    let old = { st.project_sessions.lock().await.remove(&name) };
+    let server = active_agent_server_url(&st).await;
+    if let Some(old_sess) = old {
+        if let Some((ref base_url, _)) = server {
+            let _unused = AGENT_HTTP_CLIENT
+                .delete(format!("{base_url}/session/{}", old_sess.session_id))
+                .send()
                 .await;
-                if matches!(res, Ok(true)) {
-                    let new_session_id = w.session_id.clone();
-                    if let Some(h) = st.worker_handles.lock().await.get(&name) {
-                        *h.session_id.lock().await = new_session_id.clone();
-                    }
-                    // Double-ensure the old chat's live slots and cached KV snapshots are gone.
-                    let _unused = clear_cobalt_context(Some(&old_session_id)).await;
-                    return Json(json!({ "ok": true, "session_id": new_session_id }));
-                }
+        }
+        let _unused = clear_cobalt_context(Some(&old_sess.session_id)).await;
+
+        if let Some((ref base_url, _)) = server {
+            if let Ok(new_sid) =
+                create_remote_session(base_url, &old_sess.directory, &old_sess.agent).await
+            {
+                let sess = ProjectSession {
+                    session_id: new_sid.clone(),
+                    directory: old_sess.directory,
+                    model_id: old_sess.model_id,
+                    agent: old_sess.agent,
+                };
+                st.project_sessions.lock().await.insert(name, sess);
+                return Json(json!({ "ok": true, "session_id": new_sid }));
             }
         }
-        let pid = w.pid;
-        let _unused = w.child.start_kill();
-        drop(w);
-        if pid > 0 {
-            kill_pid_graceful(pid);
-        }
-        st.workers.lock().await.remove(&name);
-        st.worker_handles.lock().await.remove(&name);
-        let _unused = clear_cobalt_context(Some(&old_session_id)).await;
     }
     Json(json!({ "ok": true, "session_id": null }))
 }
 
-/// Stops a project's persistent worker and clears its live/cached Cobalt Server context.
-/// Safe even while a turn is streaming: the stored handle still carries the session ID.
+/// Aborts an active project turn in `opencode-server` and clears its live Cobalt Server context
+/// without killing the shared `cobalt-bin serve` process.
 async fn stop_worker_for_project(st: &CodewebState, name: &str) -> Option<u32> {
-    let handle = { st.worker_handles.lock().await.remove(name) };
-    let removed = { st.workers.lock().await.remove(name) };
-    let mut stopped_pid: Option<u32> = None;
-    let mut session_id: Option<String> = None;
-    if let Some(h) = handle {
-        stopped_pid = Some(h.pid);
-        let sid = h.session_id.lock().await.clone();
-        if !sid.trim().is_empty() {
-            session_id = Some(sid);
-        }
-        if h.pid > 0 {
-            kill_pid_graceful(h.pid);
-        }
+    let sess = { st.project_sessions.lock().await.get(name).cloned() };
+    let server = active_agent_server_url(st).await;
+    let mut pid: Option<u32> = None;
+    if let (Some((base_url, server_pid)), Some(s)) = (server, sess) {
+        pid = Some(server_pid);
+        let _unused = AGENT_HTTP_CLIENT
+            .post(format!("{base_url}/session/{}/abort", s.session_id))
+            .send()
+            .await;
+        let _unused = clear_cobalt_context(Some(&s.session_id)).await;
     }
-    if let Some(worker_arc) = removed {
-        if let Ok(mut w) = worker_arc.try_lock() {
-            if session_id.is_none() && !w.session_id.trim().is_empty() {
-                session_id = Some(w.session_id.clone());
-            }
-            let p = w.pid;
-            let _unused = w.child.start_kill();
-            if stopped_pid.is_none() && p > 0 {
-                kill_pid_graceful(p);
-                stopped_pid = Some(p);
-            }
-        }
-    }
-    if let Some(sid) = session_id.filter(|s| !s.trim().is_empty()) {
-        let _unused = clear_cobalt_context(Some(&sid)).await;
-    }
-    stopped_pid
+    pid
 }
 
 async fn api_agent_stop(
@@ -3125,116 +3191,123 @@ struct AgentAnswerReq {
     reject: bool,
 }
 
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "stdin guard kept for write + flush atomicity"
-)]
 async fn api_agent_answer(
     State(st): State<CodewebState>,
-    AxumPath(name): AxumPath<String>,
+    AxumPath(_name): AxumPath<String>,
     Json(req): Json<AgentAnswerReq>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    let stdin_arc = {
-        let handles = st.worker_handles.lock().await;
-        handles.get(&name).map(|h| h.stdin.clone())
-    };
-    let Some(stdin_arc) = stdin_arc else {
+    let Some((base_url, _pid)) = active_agent_server_url(&st).await else {
         return Err((
             StatusCode::NOT_FOUND,
-            Json(json!({ "error": "No active agent worker for this project" })),
+            Json(json!({ "error": "cobalt-bin serve is not running" })),
         ));
     };
-    let payload = if req.reject {
-        json!({ "type": "question_reject", "id": req.id })
+    let resp = if req.reject {
+        AGENT_HTTP_CLIENT
+            .post(format!("{base_url}/question/{}/reject", req.id))
+            .send()
+            .await
     } else {
-        json!({ "type": "question_answer", "id": req.id, "answers": req.answers })
+        AGENT_HTTP_CLIENT
+            .post(format!("{base_url}/question/{}/reply", req.id))
+            .json(&json!({ "answers": req.answers }))
+            .send()
+            .await
     };
-    let line = format!("{payload}\n");
-    let mut stdin = stdin_arc.lock().await;
-    if let Err(e) = stdin.write_all(line.as_bytes()).await {
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("Failed to write answer: {e}") })),
-        ));
-    }
-    if let Err(e) = stdin.flush().await {
-        return Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": format!("Failed to flush answer: {e}") })),
-        ));
-    }
-    Ok(Json(json!({ "ok": true })))
-}
-
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "worker and stdin guards serialize command write and reply read"
-)]
-async fn send_worker_command(
-    st: &CodewebState,
-    name: &str,
-    cmd: Value,
-    expect: &str,
-) -> Result<Value, String> {
-    let worker_arc = { st.workers.lock().await.get(name).cloned() }
-        .ok_or_else(|| "No active agent worker for this project".to_string())?;
-    let mut w = worker_arc.lock().await;
-    if !matches!(w.child.try_wait(), Ok(None)) {
-        return Err("Agent worker is not running".to_string());
-    }
-    let line = format!("{cmd}\n");
-    {
-        let mut stdin = w.stdin.lock().await;
-        stdin
-            .write_all(line.as_bytes())
-            .await
-            .map_err(|e| format!("Worker write failed: {e}"))?;
-        stdin
-            .flush()
-            .await
-            .map_err(|e| format!("Worker flush failed: {e}"))?;
-    }
-    let res = tokio::time::timeout(Duration::from_secs(8), async {
-        while let Ok(Some(line)) = w.stdout_lines.next_line().await {
-            let trimmed = line.trim();
-            if !(trimmed.starts_with('{') && trimmed.ends_with('}')) {
-                continue;
-            }
-            if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-                if v.get("type").and_then(Value::as_str) == Some(expect) {
-                    return Ok(v);
-                }
-            }
+    match resp {
+        Ok(r) if r.status().is_success() => Ok(Json(json!({ "ok": true }))),
+        Ok(r) => {
+            let status = r.status();
+            let text = r.text().await.unwrap_or_default();
+            Err((
+                StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+                Json(json!({ "error": text })),
+            ))
         }
-        Err("Agent worker closed its output".to_string())
-    })
-    .await;
-    res.unwrap_or_else(|_| Err("Timed out waiting for agent worker response".to_string()))
+        Err(e) => Err((
+            StatusCode::BAD_GATEWAY,
+            Json(json!({ "error": format!("Failed to forward question answer: {e}") })),
+        )),
+    }
 }
 
 async fn api_agent_compact(
     State(st): State<CodewebState>,
     AxumPath(name): AxumPath<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    match send_worker_command(&st, &name, json!({ "type": "compact" }), "compacted").await {
-        Ok(v) => Ok(Json(v)),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e })),
-        )),
+    let Some((base_url, _pid)) = active_agent_server_url(&st).await else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "No active agent server for this project" })),
+        ));
+    };
+    let Some(sess) = st.project_sessions.lock().await.get(&name).cloned() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "No active session for this project" })),
+        ));
+    };
+    let resp = AGENT_HTTP_CLIENT
+        .post(format!("{base_url}/session/{}/compaction", sess.session_id))
+        .send()
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": format!("Compaction request failed: {e}") })),
+            )
+        })?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err((
+            StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            Json(json!({ "error": text })),
+        ));
     }
+    let _unused = clear_cobalt_context(Some(&sess.session_id)).await;
+    Ok(Json(json!({
+        "type": "compacted",
+        "sessionID": sess.session_id,
+        "summary": "Session compacted",
+    })))
 }
 
 async fn api_agent_undo(
     State(st): State<CodewebState>,
     AxumPath(name): AxumPath<String>,
 ) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
-    match send_worker_command(&st, &name, json!({ "type": "undo" }), "undone").await {
-        Ok(v) => Ok(Json(v)),
-        Err(e) => Err((
-            StatusCode::INTERNAL_SERVER_ERROR,
-            Json(json!({ "error": e })),
-        )),
+    let Some((base_url, _pid)) = active_agent_server_url(&st).await else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "No active agent server for this project" })),
+        ));
+    };
+    let Some(sess) = st.project_sessions.lock().await.get(&name).cloned() else {
+        return Err((
+            StatusCode::NOT_FOUND,
+            Json(json!({ "error": "No active session for this project" })),
+        ));
+    };
+    let resp = AGENT_HTTP_CLIENT
+        .post(format!("{base_url}/session/{}/undo", sess.session_id))
+        .send()
+        .await
+        .map_err(|e| {
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "error": format!("Undo request failed: {e}") })),
+            )
+        })?;
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if status.is_success() {
+        Ok(Json(body))
+    } else {
+        Err((
+            StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            Json(body),
+        ))
     }
 }
 
@@ -3243,19 +3316,344 @@ async fn api_agent_status(
     AxumPath(name): AxumPath<String>,
 ) -> Json<Value> {
     let llm = detect_loaded_llm().await;
-    let worker = match send_worker_command(&st, &name, json!({ "type": "status" }), "status").await
-    {
-        Ok(v) => v,
-        Err(e) => json!({ "error": e }),
+    let server = active_agent_server_url(&st).await;
+    let sess = { st.project_sessions.lock().await.get(&name).cloned() };
+    let (pid, worker) = match (server, sess) {
+        (Some((base_url, server_pid)), Some(s)) => {
+            let mut message_count: usize = 0;
+            if let Ok(resp) = AGENT_HTTP_CLIENT
+                .get(format!("{base_url}/session/{}/message", s.session_id))
+                .send()
+                .await
+            {
+                if let Ok(v) = resp.json::<Value>().await {
+                    if let Some(arr) = v.as_array() {
+                        message_count = arr.len();
+                    }
+                }
+            }
+            (
+                Some(server_pid),
+                json!({
+                    "sessionID": s.session_id,
+                    "model": s.model_id,
+                    "agent": s.agent,
+                    "message_count": message_count,
+                    "backend": "opencode-server",
+                }),
+            )
+        }
+        (Some((_, server_pid)), None) => (
+            Some(server_pid),
+            json!({ "error": "No active session for this project", "backend": "opencode-server" }),
+        ),
+        (None, _) => (
+            None,
+            json!({ "error": "No active agent worker for this project" }),
+        ),
     };
-    let handle = { st.worker_handles.lock().await.get(&name).cloned() };
     Json(json!({
         "ok": true,
         "project": name,
-        "pid": handle.as_ref().map(|h| h.pid),
+        "pid": pid,
         "worker": worker,
         "llm": llm,
     }))
+}
+
+async fn ensure_server_for_proxy(
+    st: &CodewebState,
+) -> Result<String, (StatusCode, Json<Value>)> {
+    let Some(cobalt_bin) = st.cobalt_bin.clone() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "cobalt-bin not found in ~/.local/bin or PATH" })),
+        ));
+    };
+    let (base_url, _pid) = ensure_agent_server(st, &cobalt_bin)
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": format!("{e:#}") }))))?;
+    Ok(base_url)
+}
+
+async fn ensure_session_id_for_project(
+    st: &CodewebState,
+    name: &str,
+) -> Result<(String, String), (StatusCode, Json<Value>)> {
+    let root = resolve_project_root(st, name)?;
+    let Some(cobalt_bin) = st.cobalt_bin.clone() else {
+        return Err((
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "cobalt-bin not found in ~/.local/bin or PATH" })),
+        ));
+    };
+    let llm = detect_loaded_llm().await;
+    let model_id = llm.model_id.unwrap_or_default();
+    let (base_url, _pid, sess, _reused) =
+        ensure_project_session(st, name, &root, &cobalt_bin, &model_id, "build")
+            .await
+            .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": format!("{e:#}") }))))?;
+    Ok((base_url, sess.session_id))
+}
+
+async fn api_agent_sessions(
+    State(st): State<CodewebState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let root = resolve_project_root(&st, &name)?;
+    let base_url = ensure_server_for_proxy(&st).await?;
+    let active_sid = st
+        .project_sessions
+        .lock()
+        .await
+        .get(&name)
+        .map(|s| s.session_id.clone());
+    let resp = AGENT_HTTP_CLIENT
+        .get(format!("{base_url}/session"))
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))))?;
+    let v: Value = resp.json().await.unwrap_or_else(|_| json!([]));
+    let root_str = root.to_string_lossy().to_string();
+    let sessions: Vec<Value> = v
+        .as_array()
+        .cloned()
+        .unwrap_or_default()
+        .into_iter()
+        .filter(|s| {
+            s.get("directory")
+                .and_then(Value::as_str)
+                .is_none_or(|d| d == root_str)
+        })
+        .map(|mut s| {
+            let sid = s.get("id").and_then(Value::as_str).unwrap_or("");
+            let is_active = active_sid.as_deref() == Some(sid);
+            if let Some(obj) = s.as_object_mut() {
+                obj.insert("active".to_string(), json!(is_active));
+            }
+            s
+        })
+        .collect();
+    Ok(Json(json!({
+        "ok": true,
+        "sessions": sessions,
+        "active_session_id": active_sid,
+    })))
+}
+
+async fn api_agent_session_select(
+    State(st): State<CodewebState>,
+    AxumPath((name, sid)): AxumPath<(String, String)>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let root = resolve_project_root(&st, &name)?;
+    let base_url = ensure_server_for_proxy(&st).await?;
+    let llm = detect_loaded_llm().await;
+    let model_id = llm.model_id.unwrap_or_default();
+    let resp = AGENT_HTTP_CLIENT
+        .get(format!("{base_url}/session/{sid}/message"))
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))))?;
+    if !resp.status().is_success() {
+        let status = resp.status();
+        let text = resp.text().await.unwrap_or_default();
+        return Err((
+            StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            Json(json!({ "error": text })),
+        ));
+    }
+    let messages: Value = resp.json().await.unwrap_or_else(|_| json!([]));
+    st.project_sessions.lock().await.insert(
+        name,
+        ProjectSession {
+            session_id: sid.clone(),
+            directory: root,
+            model_id,
+            agent: "build".to_string(),
+        },
+    );
+    Ok(Json(json!({
+        "ok": true,
+        "session_id": sid,
+        "messages": messages,
+    })))
+}
+
+#[derive(Debug, Deserialize)]
+struct RenameSessionReq {
+    title: String,
+}
+
+async fn api_agent_rename(
+    State(st): State<CodewebState>,
+    AxumPath(name): AxumPath<String>,
+    Json(req): Json<RenameSessionReq>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (base_url, sid) = ensure_session_id_for_project(&st, &name).await?;
+    let resp = AGENT_HTTP_CLIENT
+        .patch(format!("{base_url}/session/{sid}/title"))
+        .json(&json!({ "title": req.title }))
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))))?;
+    let status = resp.status();
+    let body: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if status.is_success() {
+        Ok(Json(json!({ "ok": true, "session": body })))
+    } else {
+        Err((
+            StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            Json(body),
+        ))
+    }
+}
+
+#[derive(Debug, Deserialize, Default)]
+struct ForkSessionReq {
+    #[serde(default)]
+    message_id: Option<String>,
+}
+
+async fn api_agent_fork(
+    State(st): State<CodewebState>,
+    AxumPath(name): AxumPath<String>,
+    body: Option<Json<ForkSessionReq>>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (base_url, sid) = ensure_session_id_for_project(&st, &name).await?;
+    let req_body = json!({
+        "message_id": body.and_then(|Json(b)| b.message_id),
+    });
+    let resp = AGENT_HTTP_CLIENT
+        .post(format!("{base_url}/session/{sid}/fork"))
+        .json(&req_body)
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))))?;
+    let status = resp.status();
+    let val: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if !status.is_success() {
+        return Err((
+            StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            Json(val),
+        ));
+    }
+    let forked_id = val
+        .get("id")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    if !forked_id.is_empty() {
+        if let Some(sess) = st.project_sessions.lock().await.get_mut(&name) {
+            sess.session_id = forked_id.clone();
+        }
+    }
+    Ok(Json(json!({
+        "ok": true,
+        "session_id": forked_id,
+        "session": val,
+    })))
+}
+
+async fn api_agent_share(
+    State(st): State<CodewebState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (base_url, sid) = ensure_session_id_for_project(&st, &name).await?;
+    let resp = AGENT_HTTP_CLIENT
+        .post(format!("{base_url}/session/{sid}/share"))
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))))?;
+    let status = resp.status();
+    let val: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if status.is_success() {
+        Ok(Json(json!({ "ok": true, "share": val })))
+    } else {
+        Err((
+            StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            Json(val),
+        ))
+    }
+}
+
+async fn api_agent_unshare(
+    State(st): State<CodewebState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let (base_url, sid) = ensure_session_id_for_project(&st, &name).await?;
+    let resp = AGENT_HTTP_CLIENT
+        .delete(format!("{base_url}/session/{sid}/share"))
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))))?;
+    let status = resp.status();
+    let val: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    if status.is_success() {
+        Ok(Json(json!({ "ok": true, "result": val })))
+    } else {
+        Err((
+            StatusCode::from_u16(status.as_u16()).unwrap_or(StatusCode::BAD_GATEWAY),
+            Json(val),
+        ))
+    }
+}
+
+async fn api_agent_agents(
+    State(st): State<CodewebState>,
+    AxumPath(_name): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let base_url = ensure_server_for_proxy(&st).await?;
+    let resp = AGENT_HTTP_CLIENT
+        .get(format!("{base_url}/agent"))
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))))?;
+    let val: Value = resp.json().await.unwrap_or_else(|_| json!([]));
+    Ok(Json(json!({ "ok": true, "agents": val })))
+}
+
+async fn api_agent_mcps(
+    State(st): State<CodewebState>,
+    AxumPath(_name): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let base_url = ensure_server_for_proxy(&st).await?;
+    let resp = AGENT_HTTP_CLIENT
+        .get(format!("{base_url}/mcp"))
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))))?;
+    let val: Value = resp.json().await.unwrap_or_else(|_| json!({}));
+    Ok(Json(json!({ "ok": true, "mcps": val })))
+}
+
+async fn api_agent_skills(
+    State(st): State<CodewebState>,
+    AxumPath(_name): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let base_url = ensure_server_for_proxy(&st).await?;
+    let resp = AGENT_HTTP_CLIENT
+        .get(format!("{base_url}/skill"))
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))))?;
+    let val: Value = resp.json().await.unwrap_or_else(|_| json!([]));
+    Ok(Json(json!({ "ok": true, "skills": val })))
+}
+
+async fn api_agent_commands(
+    State(st): State<CodewebState>,
+    AxumPath(name): AxumPath<String>,
+) -> Result<Json<Value>, (StatusCode, Json<Value>)> {
+    let root = resolve_project_root(&st, &name)?;
+    let base_url = ensure_server_for_proxy(&st).await?;
+    let encoded_dir = percent_encode_query_value(&root.to_string_lossy());
+    let resp = AGENT_HTTP_CLIENT
+        .get(format!("{base_url}/command?directory={encoded_dir}"))
+        .send()
+        .await
+        .map_err(|e| (StatusCode::BAD_GATEWAY, Json(json!({ "error": e.to_string() }))))?;
+    let val: Value = resp.json().await.unwrap_or_else(|_| json!([]));
+    Ok(Json(json!({ "ok": true, "commands": val })))
 }
 
 async fn api_models() -> Result<Json<Value>, (StatusCode, Json<Value>)> {
@@ -3327,11 +3725,18 @@ async fn api_models_switch(
             Json(body),
         ));
     }
-    // Workers are tied to the previously loaded model; stop them and clear their server
-    // contexts so the next prompt starts a fresh worker/conversation against the new model.
-    let names: Vec<String> = st.workers.lock().await.keys().cloned().collect();
-    for name in names {
-        let _stopped_pid = stop_worker_for_project(&st, &name).await;
+    // Sessions are tied to the previously loaded model; delete them and clear their server
+    // contexts so the next prompt starts a fresh session against the new model.
+    let sessions: Vec<ProjectSession> = st.project_sessions.lock().await.drain().map(|(_, s)| s).collect();
+    let server = active_agent_server_url(&st).await;
+    for s in sessions {
+        if let Some((ref base_url, _)) = server {
+            let _unused = AGENT_HTTP_CLIENT
+                .delete(format!("{base_url}/session/{}", s.session_id))
+                .send()
+                .await;
+        }
+        let _unused = clear_cobalt_context(Some(&s.session_id)).await;
     }
     Ok(Json(body))
 }
@@ -3354,24 +3759,9 @@ fn strip_ansi_codes(input: &str) -> String {
     out
 }
 
-fn is_cli_banner_line(trimmed: &str) -> bool {
-    trimmed.starts_with('╔')
-        || trimmed.starts_with('║')
-        || trimmed.starts_with('╚')
-        || trimmed.starts_with("Model:")
-        || trimmed.starts_with("Agent:")
-        || trimmed.starts_with("Directory:")
-        || trimmed.starts_with("Commands:")
-        || trimmed.contains("failed to initialize plugin loader")
-}
-
 #[expect(
     clippy::too_many_lines,
-    reason = "cohesive SSE stream bridge between codeweb and cobalt-bin worker"
-)]
-#[expect(
-    clippy::significant_drop_tightening,
-    reason = "stdin guard kept for write + flush atomicity"
+    reason = "cohesive SSE stream bridge between codeweb and opencode-server"
 )]
 async fn api_agent_stream(
     State(st): State<CodewebState>,
@@ -3431,11 +3821,11 @@ async fn api_agent_stream(
 
         let _unused = tx
             .send(Ok(Event::default().data(
-                json!({ "status": format!("Starting Cobalt agent worker on {loaded_model}…") })
+                json!({ "status": format!("Connecting to cobalt-agent server on {loaded_model}…") })
                     .to_string(),
             )))
             .await;
-        let (worker_arc, reused) = match ensure_worker(
+        let (base_url, _pid, sess, reused) = match ensure_project_session(
             &st_clone,
             &project_key,
             &root,
@@ -3445,10 +3835,10 @@ async fn api_agent_stream(
         )
         .await
         {
-            Ok(pair) => pair,
+            Ok(tuple) => tuple,
             Err(e) => {
                 let payload =
-                    json!({ "error": format!("Failed to start Cobalt agent worker: {e:#}") });
+                    json!({ "error": format!("Failed to connect to cobalt-agent server: {e:#}") });
                 let _unused = tx
                     .send(Ok(Event::default().data(payload.to_string())))
                     .await;
@@ -3457,8 +3847,60 @@ async fn api_agent_stream(
             }
         };
 
-        let mut worker = worker_arc.lock().await;
-        worker.stderr_buf.lock().await.clear();
+        let session_id = sess.session_id.clone();
+
+        // Subscribe to opencode-server's SSE event stream BEFORE posting the prompt
+        // so zero early events are missed.
+        let event_resp = match AGENT_SSE_CLIENT
+            .get(format!("{base_url}/event"))
+            .send()
+            .await
+        {
+            Ok(r) if r.status().is_success() => r,
+            Ok(r) => {
+                let payload = json!({
+                    "error": format!("cobalt-agent event stream returned HTTP {}", r.status())
+                });
+                let _unused = tx
+                    .send(Ok(Event::default().data(payload.to_string())))
+                    .await;
+                let _unused = tx.send(Ok(Event::default().data("[DONE]"))).await;
+                return;
+            }
+            Err(e) => {
+                let payload = json!({
+                    "error": format!("Failed to subscribe to cobalt-agent event stream: {e}")
+                });
+                let _unused = tx
+                    .send(Ok(Event::default().data(payload.to_string())))
+                    .await;
+                let _unused = tx.send(Ok(Event::default().data("[DONE]"))).await;
+                return;
+            }
+        };
+
+        let mut byte_stream = event_resp.bytes_stream();
+        let mut sse_buf = String::new();
+
+        // Wait briefly for `server.connected` before firing POST /session/{id}/prompt
+        let _ = tokio::time::timeout(Duration::from_secs(3), async {
+            while let Some(chunk_res) = byte_stream.next().await {
+                let Ok(chunk) = chunk_res else { break };
+                sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+                if sse_buf.contains("server.connected") {
+                    break;
+                }
+            }
+        })
+        .await;
+        // Drain any initial connected frames cleanly
+        while let Some(idx) = sse_buf.find("\n\n") {
+            let block = sse_buf[..idx].to_string();
+            sse_buf.drain(..idx + 2);
+            if !block.contains("server.connected") {
+                drop(block);
+            }
+        }
 
         let _unused = tx
             .send(Ok(Event::default().data(
@@ -3467,8 +3909,9 @@ async fn api_agent_stream(
                         "model": loaded_model,
                         "provider": "local-ai",
                         "reused": reused,
+                        "backend": "opencode-server",
                     },
-                    "session_id": worker.session_id,
+                    "session_id": session_id,
                     "status": if reused {
                         format!("Sending to warm {loaded_model} session…")
                     } else {
@@ -3479,148 +3922,328 @@ async fn api_agent_stream(
             )))
             .await;
 
-        let req_line = format!(
-            "{}\n",
-            json!({
-                "type": "prompt",
-                "prompt": req.prompt,
-                "agent": agent,
-                "variant": req.effort,
-            })
-        );
-        let write_res = {
-            let mut stdin = worker.stdin.lock().await;
-            match stdin.write_all(req_line.as_bytes()).await {
-                Ok(()) => stdin.flush().await.map_err(|e| e.to_string()),
-                Err(e) => Err(e.to_string()),
-            }
+        let system_note = if st_clone.agent_ui_mode {
+            None
+        } else {
+            let language = read_project_language(&root);
+            Some(codeweb_project_system_note(&root, &language))
         };
-        if let Err(e) = write_res {
-            let _unused = worker.child.start_kill();
-            drop(worker);
-            st_clone.workers.lock().await.remove(&project_key);
-            st_clone.worker_handles.lock().await.remove(&project_key);
-            let payload = json!({ "error": format!("Worker write failed: {e}") });
-            let _unused = tx
-                .send(Ok(Event::default().data(payload.to_string())))
-                .await;
-            let _unused = tx.send(Ok(Event::default().data("[DONE]"))).await;
-            return;
+
+        let mut prompt_body = json!({
+            "model": format!("local-ai/{loaded_model}"),
+            "agent": agent,
+        });
+        if let Some(cmd) = req.command.as_deref().filter(|s| !s.trim().is_empty()) {
+            prompt_body["command"] = json!(cmd.trim());
+            if let Some(args) = req.arguments.as_deref().filter(|s| !s.trim().is_empty()) {
+                prompt_body["arguments"] = json!(args.trim());
+            }
+        } else {
+            prompt_body["message"] = json!(req.prompt);
+        }
+        if let Some(ref effort) = req.effort {
+            if !effort.trim().is_empty() {
+                prompt_body["variant"] = json!(effort);
+            }
+        }
+        if let Some(note) = system_note {
+            prompt_body["system"] = json!(note);
         }
 
-        let mut worker_broken = false;
-        let mut turn_finished = false;
-
-        loop {
-            let Ok(Some(line)) = worker.stdout_lines.next_line().await else {
-                worker_broken = true;
-                break;
-            };
-            let trimmed = line.trim();
-            if trimmed.is_empty() {
-                continue;
+        let prompt_resp = AGENT_HTTP_CLIENT
+            .post(format!("{base_url}/session/{session_id}/prompt"))
+            .json(&prompt_body)
+            .send()
+            .await;
+        match prompt_resp {
+            Ok(r) if r.status().is_success() => {}
+            Ok(r) => {
+                let status = r.status();
+                let text = r.text().await.unwrap_or_default();
+                let payload = json!({
+                    "error": format!("cobalt-agent prompt failed (HTTP {status}): {text}")
+                });
+                let _unused = tx
+                    .send(Ok(Event::default().data(payload.to_string())))
+                    .await;
+                let _unused = tx.send(Ok(Event::default().data("[DONE]"))).await;
+                return;
             }
-            if trimmed.starts_with('{') && trimmed.ends_with('}') {
-                if let Ok(v) = serde_json::from_str::<Value>(trimmed) {
-                    if let Some(ty) = v.get("type").and_then(Value::as_str) {
-                        match ty {
-                            "turn_done" => {
-                                let sid = v.get("sessionID").and_then(Value::as_str);
-                                let outcome = v
-                                    .get("outcome")
-                                    .and_then(Value::as_str)
-                                    .unwrap_or("completed");
-                                if let Some(err) = v.get("error").and_then(Value::as_str) {
-                                    let cleaned = strip_ansi_codes(err);
-                                    if !cleaned.trim().is_empty() {
-                                        let _unused = tx
-                                            .send(Ok(Event::default()
-                                                .data(json!({ "error": cleaned }).to_string())))
-                                            .await;
-                                    }
-                                }
-                                let _unused = tx
-                                    .send(Ok(Event::default().data(
-                                        json!({
-                                            "session_id": sid,
-                                            "outcome": outcome,
-                                        })
-                                        .to_string(),
-                                    )))
-                                    .await;
-                                turn_finished = true;
-                                break;
-                            }
-                            "ready" | "pong" | "session_start" => {
-                                if let Some(sid) = v.get("sessionID").and_then(Value::as_str) {
-                                    worker.session_id = sid.to_string();
+            Err(e) => {
+                let payload = json!({
+                    "error": format!("Failed to send prompt to cobalt-agent: {e}")
+                });
+                let _unused = tx
+                    .send(Ok(Event::default().data(payload.to_string())))
+                    .await;
+                let _unused = tx.send(Ok(Event::default().data("[DONE]"))).await;
+                return;
+            }
+        }
+
+        let mut part_types: HashMap<String, String> = HashMap::new();
+        let mut emitted_lens: HashMap<String, usize> = HashMap::new();
+        let mut tool_names: HashMap<String, String> = HashMap::new();
+        let mut emitted_tool_calls: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut emitted_tool_results: std::collections::HashSet<String> =
+            std::collections::HashSet::new();
+        let mut client_disconnected = false;
+
+        'outer: while let Some(chunk_res) = byte_stream.next().await {
+            let Ok(chunk) = chunk_res else { break };
+            sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+
+            while let Some(sep) = sse_buf.find("\n\n") {
+                let raw_block = sse_buf[..sep].to_string();
+                sse_buf.drain(..sep + 2);
+
+                let data_line = raw_block
+                    .lines()
+                    .find_map(|l| l.strip_prefix("data:").map(str::trim));
+                let Some(data_str) = data_line else { continue };
+                let Ok(env) = serde_json::from_str::<Value>(data_str) else {
+                    continue;
+                };
+                let ev_type = env.get("type").and_then(Value::as_str).unwrap_or("");
+                let props = env.get("properties").unwrap_or(&Value::Null);
+
+                let ev_sid = env
+                    .get("sessionID")
+                    .and_then(Value::as_str)
+                    .or_else(|| props.get("sessionID").and_then(Value::as_str))
+                    .unwrap_or("");
+                if ev_sid != session_id {
+                    continue;
+                }
+
+                match ev_type {
+                    "session.updated" => {
+                        let source = env.get("source").and_then(Value::as_str).unwrap_or("");
+                        if source == "prompt.final" {
+                            if let Some(err) = env.get("error").and_then(Value::as_str) {
+                                let cleaned = strip_ansi_codes(err);
+                                if !cleaned.trim().is_empty() {
                                     let _unused = tx
                                         .send(Ok(Event::default()
-                                            .data(json!({ "session_id": sid }).to_string())))
+                                            .data(json!({ "error": cleaned }).to_string())))
                                         .await;
                                 }
                             }
-                            _ => {
-                                if tx
-                                    .send(Ok(
-                                        Event::default().data(json!({ "event": v }).to_string())
-                                    ))
-                                    .await
-                                    .is_err()
-                                {
-                                    // Client disconnected / clicked Stop: kill worker so generation stops
-                                    worker_broken = true;
-                                    break;
+                            let _unused = tx
+                                .send(Ok(Event::default().data(
+                                    json!({
+                                        "session_id": session_id,
+                                        "outcome": "completed",
+                                    })
+                                    .to_string(),
+                                )))
+                                .await;
+                            break 'outer;
+                        }
+                    }
+                    "question.asked" => {
+                        let q_ev = json!({
+                            "type": "question",
+                            "id": props.get("id").and_then(Value::as_str).unwrap_or(""),
+                            "questions": props.get("questions").cloned().unwrap_or_else(|| json!([])),
+                        });
+                        if tx
+                            .send(Ok(
+                                Event::default().data(json!({ "event": q_ev }).to_string())
+                            ))
+                            .await
+                            .is_err()
+                        {
+                            client_disconnected = true;
+                            break 'outer;
+                        }
+                    }
+                    "message.part.delta" => {
+                        let part_id = props
+                            .get("partID")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let msg_id = props
+                            .get("messageID")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let delta = props.get("delta").and_then(Value::as_str).unwrap_or("");
+                        if delta.is_empty() {
+                            continue;
+                        }
+                        let pt = props
+                            .get("partType")
+                            .and_then(Value::as_str)
+                            .map(ToString::to_string)
+                            .or_else(|| part_types.get(&part_id).cloned())
+                            .unwrap_or_else(|| "text".to_string());
+                        part_types.entry(part_id.clone()).or_insert_with(|| pt.clone());
+                        *emitted_lens.entry(part_id.clone()).or_insert(0) += delta.len();
+                        let out_ty = if pt == "reasoning" {
+                            "reasoning_delta"
+                        } else {
+                            "text_delta"
+                        };
+                        let mapped = json!({
+                            "type": out_ty,
+                            "message_id": msg_id,
+                            "part_id": part_id,
+                            "delta": delta,
+                        });
+                        if tx
+                            .send(Ok(
+                                Event::default().data(json!({ "event": mapped }).to_string())
+                            ))
+                            .await
+                            .is_err()
+                        {
+                            client_disconnected = true;
+                            break 'outer;
+                        }
+                    }
+                    "message.part.updated" => {
+                        let role = props.get("role").and_then(Value::as_str).unwrap_or("");
+                        if role == "user" {
+                            continue;
+                        }
+                        let Some(part) = props.get("part") else {
+                            continue;
+                        };
+                        let part_id = part
+                            .get("id")
+                            .and_then(Value::as_str)
+                            .unwrap_or("")
+                            .to_string();
+                        let msg_id = part
+                            .get("messageID")
+                            .and_then(Value::as_str)
+                            .unwrap_or("");
+                        let part_ty = part.get("type").and_then(Value::as_str).unwrap_or("");
+
+                        let mapped_opt: Option<Value> = match part_ty {
+                            "reasoning" | "text" => {
+                                part_types.insert(part_id.clone(), part_ty.to_string());
+                                let full_text =
+                                    part.get("text").and_then(Value::as_str).unwrap_or("");
+                                let prev = emitted_lens.get(&part_id).copied().unwrap_or(0);
+                                if full_text.len() > prev && full_text.is_char_boundary(prev) {
+                                    let delta = &full_text[prev..];
+                                    emitted_lens.insert(part_id.clone(), full_text.len());
+                                    let out_ty = if part_ty == "reasoning" {
+                                        "reasoning_delta"
+                                    } else {
+                                        "text_delta"
+                                    };
+                                    Some(json!({
+                                        "type": out_ty,
+                                        "message_id": msg_id,
+                                        "part_id": part_id,
+                                        "delta": delta,
+                                    }))
+                                } else {
+                                    None
                                 }
                             }
+                            "tool" => {
+                                let call_id = part
+                                    .get("callID")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("")
+                                    .to_string();
+                                let status = part
+                                    .pointer("/state/status")
+                                    .and_then(Value::as_str)
+                                    .unwrap_or("");
+                                if status == "pending" || status == "running" {
+                                    let name = part
+                                        .get("tool")
+                                        .and_then(Value::as_str)
+                                        .unwrap_or("tool")
+                                        .to_string();
+                                    tool_names.insert(call_id.clone(), name.clone());
+                                    if emitted_tool_calls.insert(call_id.clone()) {
+                                        let input = part
+                                            .pointer("/state/input")
+                                            .cloned()
+                                            .unwrap_or_else(|| json!({}));
+                                        Some(json!({
+                                            "type": "tool_call",
+                                            "message_id": msg_id,
+                                            "part_id": part_id,
+                                            "id": call_id,
+                                            "name": name,
+                                            "input": input,
+                                        }))
+                                    } else {
+                                        None
+                                    }
+                                } else if status == "completed" || status == "error" {
+                                    if emitted_tool_results.insert(call_id.clone()) {
+                                        let name = tool_names
+                                            .get(&call_id)
+                                            .cloned()
+                                            .or_else(|| {
+                                                part.get("tool")
+                                                    .and_then(Value::as_str)
+                                                    .map(ToString::to_string)
+                                            })
+                                            .unwrap_or_default();
+                                        let content = part
+                                            .pointer("/state/output")
+                                            .and_then(Value::as_str)
+                                            .unwrap_or("");
+                                        Some(json!({
+                                            "type": "tool_result",
+                                            "message_id": msg_id,
+                                            "part_id": part_id,
+                                            "tool_call_id": call_id,
+                                            "name": name,
+                                            "content": content,
+                                            "is_error": status == "error",
+                                        }))
+                                    } else {
+                                        None
+                                    }
+                                } else {
+                                    None
+                                }
+                            }
+                            "patch" => Some(json!({
+                                "type": "patch",
+                                "message_id": msg_id,
+                                "part_id": part_id,
+                                "filepath": part.get("path").and_then(Value::as_str).unwrap_or(""),
+                                "old_string": part.get("oldString").and_then(Value::as_str).unwrap_or(""),
+                                "new_string": part.get("newString").and_then(Value::as_str).unwrap_or(""),
+                            })),
+                            "subtask" | "agent" | "retry" | "compaction" => Some(part.clone()),
+                            _ => None,
+                        };
+
+                        if let Some(mapped) = mapped_opt {
+                            if tx
+                                .send(Ok(Event::default()
+                                    .data(json!({ "event": mapped }).to_string())))
+                                .await
+                                .is_err()
+                            {
+                                client_disconnected = true;
+                                break 'outer;
+                            }
                         }
-                        continue;
                     }
+                    _ => {}
                 }
             }
-
-            let cleaned = strip_ansi_codes(trimmed);
-            if cleaned.trim().is_empty() || is_cli_banner_line(cleaned.trim()) {
-                continue;
-            }
-            if tx
-                .send(Ok(
-                    Event::default().data(json!({ "text": format!("{cleaned}\n") }).to_string())
-                ))
-                .await
-                .is_err()
-            {
-                worker_broken = true;
-                break;
-            }
         }
 
-        let err_lines: Vec<String> = {
-            let mut guard = worker.stderr_buf.lock().await;
-            std::mem::take(&mut *guard)
-        };
-        if !err_lines.is_empty() && !turn_finished {
-            let payload = json!({ "error": err_lines.join("\n") });
-            let _unused = tx
-                .send(Ok(Event::default().data(payload.to_string())))
+        if client_disconnected {
+            let _unused = AGENT_HTTP_CLIENT
+                .post(format!("{base_url}/session/{session_id}/abort"))
+                .send()
                 .await;
-        }
-
-        if worker_broken {
-            let pid = worker.pid;
-            let broken_session_id = worker.session_id.clone();
-            let _unused = worker.child.start_kill();
-            drop(worker);
-            if pid > 0 {
-                kill_pid_graceful(pid);
-            }
-            st_clone.workers.lock().await.remove(&project_key);
-            st_clone.worker_handles.lock().await.remove(&project_key);
-            if !broken_session_id.trim().is_empty() {
-                let _unused = clear_cobalt_context(Some(&broken_session_id)).await;
-            }
-        } else {
-            drop(worker);
         }
 
         let previews = list_project_previews(&project_key, &root);

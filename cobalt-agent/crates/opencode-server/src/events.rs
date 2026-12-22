@@ -85,11 +85,12 @@ pub fn diff_parts(prev: Option<&PartIndex>, next: &Session, now_ms: i64) -> Vec<
     let session_id = next.id.clone();
 
     for message in &next.messages {
+        let role = role_name(&message.role);
         for part in &message.parts {
             match prev.and_then(|index| index.part(&message.id, &part.id)) {
                 None => events.push((
                     EVENT_PART_UPDATED.to_string(),
-                    part_updated_props(&session_id, &message.id, part, now_ms),
+                    part_updated_props(&session_id, &message.id, role, part, now_ms),
                 )),
                 Some(old) => {
                     // Append-only growth on text or reasoning is the hot path: the engine
@@ -97,9 +98,16 @@ pub fn diff_parts(prev: Option<&PartIndex>, next: &Session, now_ms: i64) -> Vec<
                     // each tick would re-send the entire message 20 times a second.
                     if let Some(delta) = appended_suffix(old, &part.part_type) {
                         if !delta.is_empty() {
+                            let part_type = delta_part_type(&part.part_type);
                             events.push((
                                 EVENT_PART_DELTA.to_string(),
-                                part_delta_props(&session_id, &message.id, &part.id, &delta),
+                                part_delta_props(
+                                    &session_id,
+                                    &message.id,
+                                    &part.id,
+                                    part_type,
+                                    &delta,
+                                ),
                             ));
                             continue;
                         }
@@ -107,7 +115,7 @@ pub fn diff_parts(prev: Option<&PartIndex>, next: &Session, now_ms: i64) -> Vec<
                     if !same_part(old, &part.part_type) {
                         events.push((
                             EVENT_PART_UPDATED.to_string(),
-                            part_updated_props(&session_id, &message.id, part, now_ms),
+                            part_updated_props(&session_id, &message.id, role, part, now_ms),
                         ));
                     }
                 }
@@ -153,9 +161,17 @@ fn same_part(a: &PartType, b: &PartType) -> bool {
     }
 }
 
+fn delta_part_type(part_type: &PartType) -> &'static str {
+    match part_type {
+        PartType::Reasoning { .. } => "reasoning",
+        _ => "text",
+    }
+}
+
 fn part_updated_props(
     session_id: &str,
     message_id: &str,
+    role: &str,
     part: &MessagePart,
     now_ms: i64,
 ) -> Value {
@@ -170,16 +186,24 @@ fn part_updated_props(
     }
     serde_json::json!({
         "sessionID": session_id,
+        "role": role,
         "part": part_json,
         "time": { "start": now_ms },
     })
 }
 
-fn part_delta_props(session_id: &str, message_id: &str, part_id: &str, delta: &str) -> Value {
+fn part_delta_props(
+    session_id: &str,
+    message_id: &str,
+    part_id: &str,
+    part_type: &str,
+    delta: &str,
+) -> Value {
     serde_json::json!({
         "sessionID": session_id,
         "messageID": message_id,
         "partID": part_id,
+        "partType": part_type,
         "field": "text",
         "delta": delta,
     })
@@ -454,6 +478,7 @@ impl StreamTracker {
         };
 
         let session_id = session.id.as_str();
+        let role = role_name(&message.role);
         let mut events = Vec::new();
 
         if self.message_id.as_deref() == Some(message.id.as_str()) {
@@ -461,20 +486,27 @@ impl StreamTracker {
                 match self.parts.get(&part.id) {
                     None => events.push((
                         EVENT_PART_UPDATED.to_string(),
-                        part_updated_props(session_id, &message.id, part, now_ms),
+                        part_updated_props(session_id, &message.id, role, part, now_ms),
                     )),
                     Some(old) => {
                         if let Some(delta) = appended_suffix(old, &part.part_type) {
                             if !delta.is_empty() {
+                                let part_type = delta_part_type(&part.part_type);
                                 events.push((
                                     EVENT_PART_DELTA.to_string(),
-                                    part_delta_props(session_id, &message.id, &part.id, &delta),
+                                    part_delta_props(
+                                        session_id,
+                                        &message.id,
+                                        &part.id,
+                                        part_type,
+                                        &delta,
+                                    ),
                                 ));
                             }
                         } else if !same_part(old, &part.part_type) {
                             events.push((
                                 EVENT_PART_UPDATED.to_string(),
-                                part_updated_props(session_id, &message.id, part, now_ms),
+                                part_updated_props(session_id, &message.id, role, part, now_ms),
                             ));
                         }
                     }
@@ -484,7 +516,7 @@ impl StreamTracker {
             for part in &message.parts {
                 events.push((
                     EVENT_PART_UPDATED.to_string(),
-                    part_updated_props(session_id, &message.id, part, now_ms),
+                    part_updated_props(session_id, &message.id, role, part, now_ms),
                 ));
             }
         }

@@ -744,61 +744,89 @@ window.addEventListener('pagehide', clearContextOnUnload);
 window.addEventListener('beforeunload', clearContextOnUnload);
 window.addEventListener('pageshow', () => { unloadContextCleared = false; });
 
-// ── Server-Side Chats & Secure Wipe ───────────────────────────────────────────
-async function loadChats() {
+// ── Browser-Only Chats (never stored on server) ───────────────────────────────
+const BROWSER_CHATS_KEY = 'cobalt_webchat_chats_v1';
+let memoryChatsFallback = [];
+
+function readBrowserChats() {
   try {
-    const r = await fetch('/api/chats');
-    if (!r.ok) return;
-    const d = await r.json();
-    chats = d.chats || [];
-    renderChatList();
-    if (!activeChatId && chats.length > 0) {
-      await selectChat(chats[0].id);
-    } else if (chats.length === 0) {
-      await createNewChat();
-    }
+    const raw = localStorage.getItem(BROWSER_CHATS_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    return Array.isArray(parsed) ? parsed : [];
+  } catch (_) {
+    return memoryChatsFallback.slice();
+  }
+}
+
+function writeBrowserChats(list) {
+  memoryChatsFallback = list.slice();
+  try {
+    localStorage.setItem(BROWSER_CHATS_KEY, JSON.stringify(list));
   } catch (_) {}
+}
+
+function makeLocalChatId() {
+  return 'chat-' + Date.now().toString(36) + '-' + Math.random().toString(36).slice(2, 10);
+}
+
+async function loadChats() {
+  const stored = readBrowserChats();
+  stored.sort((a, b) => (b.updated_at || 0) - (a.updated_at || 0));
+  chats = stored.map(c => ({
+    id: c.id,
+    title: c.title || 'New Chat',
+    updated_at: c.updated_at || Math.floor(Date.now() / 1000),
+    message_count: Array.isArray(c.messages) ? c.messages.length : 0,
+  }));
+  renderChatList();
+  if (!activeChatId && stored.length > 0) {
+    await selectChat(stored[0].id);
+  } else if (stored.length === 0) {
+    await createNewChat();
+  }
 }
 
 async function createNewChat() {
   closeSidebar();
   if (isStreaming) stopGeneration();
   const prevId = activeChatId;
-  const prevHasMessages = messages.length > 0;
-  // Save previous chat's binary KV snapshot (if non-empty) and clear ALL tokens from live LLM context
-  await clearServerContext(prevId, { save: prevHasMessages });
-  try {
-    const r = await fetch('/api/chats', {
-      method: 'POST', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title: 'New Chat' }),
-    });
-    if (!r.ok) return;
-    const chat = await r.json();
-    activeChatId = chat.id;
-    messages = [];
-    chats.unshift({ id: chat.id, title: chat.title, updated_at: chat.updated_at, message_count: 0 });
-    renderChatList();
-    renderMessages();
-    document.getElementById('chat-input').focus();
-  } catch (_) {}
+  // Clear ALL tokens from live LLM context (no server-side chat or KV storage)
+  if (prevId) await clearServerContext(prevId, { save: false });
+  const now = Math.floor(Date.now() / 1000);
+  const chat = {
+    id: makeLocalChatId(),
+    title: 'New Chat',
+    created_at: now,
+    updated_at: now,
+    messages: [],
+  };
+  const stored = readBrowserChats();
+  stored.unshift(chat);
+  writeBrowserChats(stored);
+  activeChatId = chat.id;
+  messages = [];
+  chats.unshift({ id: chat.id, title: chat.title, updated_at: chat.updated_at, message_count: 0 });
+  renderChatList();
+  renderMessages();
+  document.getElementById('chat-input').focus();
 }
 
 async function selectChat(id) {
   closeSidebar();
   if (isStreaming) stopGeneration();
-  const isSwitch = activeChatId !== id;
-  try {
-    const r = await fetch('/api/chats/' + encodeURIComponent(id));
-    if (!r.ok) return;
-    const chat = await r.json();
-    activeChatId = chat.id;
-    messages = chat.messages || [];
-    renderChatList();
-    renderMessages();
-    if (isSwitch) {
-      await restoreServerContext(chat.id);
-    }
-  } catch (_) {}
+  const prevId = activeChatId;
+  const isSwitch = prevId && prevId !== id;
+  const stored = readBrowserChats();
+  const chat = stored.find(c => c.id === id);
+  if (!chat) return;
+  if (isSwitch) {
+    await clearServerContext(prevId, { save: false });
+  }
+  activeChatId = chat.id;
+  messages = Array.isArray(chat.messages) ? chat.messages : [];
+  renderChatList();
+  renderMessages();
 }
 
 async function persistActiveChat() {
@@ -809,57 +837,56 @@ async function persistActiveChat() {
     title = firstUser.content.trim().slice(0, 44);
     if (firstUser.content.trim().length > 44) title += '…';
   }
-  try {
-    const r = await fetch('/api/chats/' + encodeURIComponent(activeChatId), {
-      method: 'PUT', headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({ title, messages }),
-    });
-    if (r.ok) {
-      const idx = chats.findIndex(c => c.id === activeChatId);
-      const entry = { id: activeChatId, title, updated_at: Math.floor(Date.now()/1000), message_count: messages.length };
-      if (idx >= 0) { chats.splice(idx, 1); }
-      chats.unshift(entry);
-      renderChatList();
-    }
-  } catch (_) {}
+  const now = Math.floor(Date.now() / 1000);
+  const stored = readBrowserChats();
+  const existingIdx = stored.findIndex(c => c.id === activeChatId);
+  const created_at = existingIdx >= 0 ? (stored[existingIdx].created_at || now) : now;
+  const updated = { id: activeChatId, title, created_at, updated_at: now, messages };
+  if (existingIdx >= 0) stored.splice(existingIdx, 1);
+  stored.unshift(updated);
+  writeBrowserChats(stored);
+
+  const idx = chats.findIndex(c => c.id === activeChatId);
+  const entry = { id: activeChatId, title, updated_at: now, message_count: messages.length };
+  if (idx >= 0) chats.splice(idx, 1);
+  chats.unshift(entry);
+  renderChatList();
 }
 
 async function deleteChat(id, ev) {
   if (ev) ev.stopPropagation();
-  if (!confirm('Permanently wipe this chat from the drive?\n\nThe file will be overwritten and shredded — it can never be recovered.')) return;
+  if (!confirm('Delete this chat from your browser?\n\nChats are stored only in your browser (never on the server).')) return;
   if (activeChatId === id && isStreaming) stopGeneration();
-  try {
-    const r = await fetch('/api/chats/' + encodeURIComponent(id), { method: 'DELETE' });
-    if (r.ok) {
-      chats = chats.filter(c => c.id !== id);
-      if (activeChatId === id) {
-        activeChatId = null;
-        messages = [];
-        if (chats.length > 0) await selectChat(chats[0].id);
-        else await createNewChat();
-      } else {
-        renderChatList();
-      }
-    }
-  } catch (_) {}
+  const stored = readBrowserChats().filter(c => c.id !== id);
+  writeBrowserChats(stored);
+  chats = chats.filter(c => c.id !== id);
+  await clearServerContext(id, { save: false, delete_cache: true });
+  if (activeChatId === id) {
+    activeChatId = null;
+    messages = [];
+    if (chats.length > 0) await selectChat(chats[0].id);
+    else await createNewChat();
+  } else {
+    renderChatList();
+  }
 }
 
 async function wipeAllChats() {
-  if (!confirm('PERMANENTLY WIPE ALL CHATS from the drive?\n\nEvery conversation file will be securely overwritten and shredded. This cannot be undone.')) return;
+  if (!confirm('Clear all chats from your browser?\n\nChats are stored only in your browser (never on the server). This cannot be undone.')) return;
   if (isStreaming) stopGeneration();
-  try {
-    await fetch('/api/chats/wipe-all', { method: 'POST' });
-    chats = [];
-    activeChatId = null;
-    messages = [];
-    await createNewChat();
-  } catch (_) {}
+  memoryChatsFallback = [];
+  try { localStorage.removeItem(BROWSER_CHATS_KEY); } catch (_) {}
+  try { await fetch('/api/chats/wipe-all', { method: 'POST' }); } catch (_) {}
+  chats = [];
+  activeChatId = null;
+  messages = [];
+  await createNewChat();
 }
 
 function renderChatList() {
   const el = document.getElementById('chat-list');
   if (!chats.length) {
-    el.innerHTML = `<div style="padding:14px;text-align:center;color:var(--muted);font-size:12px;">No saved chats</div>`;
+    el.innerHTML = `<div style="padding:14px;text-align:center;color:var(--muted);font-size:12px;">No browser chats yet</div>`;
     return;
   }
   el.innerHTML = chats.map(c => `
@@ -868,7 +895,7 @@ function renderChatList() {
         <div class="chat-item-title">${esc(c.title || 'New Chat')}</div>
         <div class="chat-item-sub">${c.message_count || 0} msgs · ${formatTime(c.updated_at)}</div>
       </div>
-      <button class="chat-del-btn" onclick="deleteChat('${esc(c.id)}', event)" title="Permanently wipe chat from disk">🗑</button>
+      <button class="chat-del-btn" onclick="deleteChat('${esc(c.id)}', event)" title="Delete chat from browser">🗑</button>
     </div>
   `).join('');
 }
