@@ -393,7 +393,7 @@ pub(crate) fn install_engine_script(engine: EngineKind) -> String {
             "if [ ! -d ~/llama.cpp-rocm ]; then git clone --depth 1 https://github.com/ggml-org/llama.cpp.git ~/llama.cpp-rocm; fi && cd ~/llama.cpp-rocm && HIPCXX=\"$(hipconfig -l)/clang\" HIP_PATH=\"$(hipconfig -R)\" cmake -B build -DGGML_HIP=ON -DCMAKE_BUILD_TYPE=Release && cmake --build build -j$(nproc) --target llama-server && mkdir -p ~/.local/bin && ln -sf ~/llama.cpp-rocm/build/bin/llama-server ~/.local/bin/llama-server-rocm".into()
         }
         EngineKind::IkLlama => {
-            "if [ ! -d ~/ik_llama.cpp ]; then git clone --depth 1 https://github.com/ikawrakow/ik_llama.cpp.git ~/ik_llama.cpp; fi && cd ~/ik_llama.cpp && CURL_FLAG=$(pkg-config --exists libcurl 2>/dev/null && echo ON || echo OFF) && if command -v nvcc >/dev/null 2>&1 || [ -x /usr/local/cuda/bin/nvcc ]; then cmake -B build -DGGML_NATIVE=ON -DGGML_CUDA=ON -DLLAMA_CURL=$CURL_FLAG -DCMAKE_BUILD_TYPE=Release; else cmake -B build -DGGML_NATIVE=ON -DLLAMA_CURL=$CURL_FLAG -DCMAKE_BUILD_TYPE=Release; fi && cmake --build build --config Release -j$(nproc) --target llama-server && mkdir -p ~/.local/bin && ln -sf ~/ik_llama.cpp/build/bin/llama-server ~/.local/bin/ik-llama-server".into()
+            "if [ ! -d ~/ik_llama.cpp ]; then git clone --depth 1 https://github.com/ikawrakow/ik_llama.cpp.git ~/ik_llama.cpp; fi && cd ~/ik_llama.cpp && CURL_FLAG=$(pkg-config --exists libcurl 2>/dev/null && echo ON || echo OFF) && NVCC_BIN=$(command -v nvcc || ls /usr/local/cuda-12.8/bin/nvcc /usr/local/cuda/bin/nvcc 2>/dev/null | head -n1 || true) && if [ -n \"$NVCC_BIN\" ]; then export PATH=\"$(dirname \"$NVCC_BIN\"):$PATH\"; CC=$(command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi --query-gpu=compute_cap --format=csv,noheader | head -n1 | tr -d ' ' || true); if [ \"$CC\" = \"6.0\" ]; then EXTRA_COMPAT=\"\"; [ -d \"$HOME/scream-p100/.glibc241-compat\" ] && EXTRA_COMPAT=\"-DCMAKE_CUDA_FLAGS=-I$HOME/scream-p100/.glibc241-compat\"; cmake -B build -DGGML_NATIVE=ON -DGGML_CUDA=ON -DCMAKE_CUDA_ARCHITECTURES=60 -DGGML_CUDA_F16=ON -DGGML_CUDA_FA_ALL_QUANTS=ON -DGGML_CUDA_IQK_FORCE_BF16=OFF -DGGML_IQK_FA_ALL_QUANTS=ON $EXTRA_COMPAT -DLLAMA_CURL=$CURL_FLAG -DCMAKE_BUILD_TYPE=Release; else cmake -B build -DGGML_NATIVE=ON -DGGML_CUDA=ON -DGGML_IQK_FA_ALL_QUANTS=ON -DLLAMA_CURL=$CURL_FLAG -DCMAKE_BUILD_TYPE=Release; fi; else cmake -B build -DGGML_NATIVE=ON -DGGML_CUDA=OFF -DGGML_IQK_FA_ALL_QUANTS=ON -DLLAMA_CURL=$CURL_FLAG -DCMAKE_BUILD_TYPE=Release; fi && cmake --build build --config Release -j$(nproc) --target llama-server && mkdir -p ~/.local/bin && ln -sf ~/ik_llama.cpp/build/bin/llama-server ~/.local/bin/ik-llama-server".into()
         }
         EngineKind::Mlx => {
             "python3 -m venv ~/mlx/venv && ~/mlx/venv/bin/pip install -U mlx-lm && ln -sf ~/mlx/venv/bin/mlx_lm.server ~/.local/bin/mlx_lm.server".into()
@@ -810,17 +810,30 @@ pub(crate) fn build_audiocpp_command(
         c.arg("--threads").arg(tuning.threads.to_string());
     }
     if !has_flag("--backend") {
-        c.arg("--backend").arg(&tuning.backend);
-    }
-    for (k, v) in &tuning.session_options {
-        if !has_session_opt(k) {
-            c.arg("--session-option").arg(format!("{k}={v}"));
+        if model.audio_cpu_only {
+            c.arg("--backend").arg("cpu");
+            logs.push(
+                "[cobalt-server] audio.cpp running in CPU-only mode (System RAM; GPU VRAM untouched)."
+                    .to_string(),
+            );
+        } else {
+            c.arg("--backend").arg(&tuning.backend);
         }
     }
-    if let Some(note) = &tuning.note {
-        logs.push(format!("[cobalt-server] audio.cpp auto-tuning: {note}"));
+    if !model.audio_cpu_only {
+        for (k, v) in &tuning.session_options {
+            if !has_session_opt(k) {
+                c.arg("--session-option").arg(format!("{k}={v}"));
+            }
+        }
+        if let Some(note) = &tuning.note {
+            logs.push(format!("[cobalt-server] audio.cpp auto-tuning: {note}"));
+        }
     }
-    if hw.is_pascal_or_volta() && std::env::var_os("GGML_CUDA_GRAPHS_PRE_AMPERE").is_some() {
+    if !model.audio_cpu_only
+        && hw.is_pascal_or_volta()
+        && std::env::var_os("GGML_CUDA_GRAPHS_PRE_AMPERE").is_some()
+    {
         logs.push(
             "[cobalt-server] warning: GGML_CUDA_GRAPHS_PRE_AMPERE is set; Pascal/Volta benchmarks show CUDA graphs are 1-3% slower on sm_60 (unset it for best throughput).".to_string(),
         );
@@ -1636,6 +1649,10 @@ impl EngineSupervisor {
                 .arg(backend_port.to_string())
                 .arg("-t")
                 .arg(cfg.threads.to_string());
+            let has_ng = model.extra_args.iter().any(|a| a == "-ng" || a == "--no-gpu");
+            if model.audio_cpu_only && !has_ng {
+                c.arg("-ng");
+            }
             c.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
             for extra in &model.extra_args {
                 c.arg(extra);
@@ -1668,18 +1685,20 @@ impl EngineSupervisor {
                 .arg("--tokenizer")
                 .arg(&tokenizer_dir)
                 .arg("--voices-dir")
-                .arg(&voices_dir)
-                .arg("--device")
-                .arg("cuda")
-                .arg("--dtype")
-                .arg("float16");
+                .arg(&voices_dir);
+            if model.audio_cpu_only {
+                c.arg("--device").arg("cpu").arg("--dtype").arg("float32");
+            } else {
+                c.arg("--device").arg("cuda").arg("--dtype").arg("float16");
+                c.env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True");
+            }
             c.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
             for extra in &model.extra_args {
                 c.arg(extra);
             }
             c
         } else if engine == EngineKind::Xtts {
-            // Coqui XTTS API server: `xtts-api-server -o <output> -mf <model_dir> --host 127.0.0.1 --port <PORT> -d cuda`
+            // Coqui XTTS API server: `xtts-api-server -o <output> -mf <model_dir> --host 127.0.0.1 --port <PORT> -d cuda|cpu`
             let model_dir = if model.model_file.is_dir() {
                 model.model_file.clone()
             } else {
@@ -1696,7 +1715,10 @@ impl EngineSupervisor {
                 .arg("-mf")
                 .arg(&model_dir)
                 .arg("-d")
-                .arg("cuda");
+                .arg(if model.audio_cpu_only { "cpu" } else { "cuda" });
+            if !model.audio_cpu_only {
+                c.env("PYTORCH_CUDA_ALLOC_CONF", "expandable_segments:True");
+            }
             c.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");
             for extra in &model.extra_args {
                 c.arg(extra);
@@ -2078,19 +2100,58 @@ impl EngineSupervisor {
             .stdin(Stdio::null());
 
         let cat_badge = category.badge();
+        let is_audio_cat = matches!(category, EngineCategory::Stt | EngineCategory::Tts);
 
-        // On multi-GPU hosts, place single-GPU STT/TTS engines on the GPU with the most free VRAM
+        if is_audio_cat {
+            cmd.env(
+                "COBALT_AUDIO_CPU_ONLY",
+                if model.audio_cpu_only { "1" } else { "0" },
+            );
+            if !model.audio_cpu_only {
+                if let Some(vram) = model.audio_vram_limit_mib.filter(|&v| v > 0) {
+                    cmd.env("COBALT_VRAM_BUDGET_MIB", vram.to_string());
+                }
+            }
+            if let Some(ram) = model.audio_ram_limit_mib.filter(|&r| r > 0) {
+                cmd.env("COBALT_RAM_BUDGET_MIB", ram.to_string());
+            }
+            let ram_lbl = model
+                .audio_ram_limit_mib
+                .filter(|&r| r > 0)
+                .map_or_else(|| "Auto".to_string(), |r| format!("{r} MiB"));
+            if model.audio_cpu_only {
+                cmd.env("CUDA_VISIBLE_DEVICES", "");
+                self.push_log(format!(
+                    "[cobalt-server] {cat_badge} Compute mode: CPU Only (System RAM budget: {ram_lbl}, GPU VRAM untouched)"
+                ));
+            } else {
+                let vram_lbl = model
+                    .audio_vram_limit_mib
+                    .filter(|&v| v > 0)
+                    .map_or_else(|| "Auto".to_string(), |v| format!("{v} MiB"));
+                self.push_log(format!(
+                    "[cobalt-server] {cat_badge} Compute mode: GPU (VRAM budget: {vram_lbl}, RAM budget: {ram_lbl})"
+                ));
+            }
+        }
+
+        // On multi-GPU hosts, place single-GPU STT/TTS/Image engines on the GPU with the most free VRAM
         // (breaking ties toward the highest GPU index so GPU 0 stays open for LLMs).
+        // Skip entirely when CPU-only mode is requested for STT/TTS.
         if !engine.is_llm()
             && engine != EngineKind::Mlx
+            && !model.audio_cpu_only
             && std::env::var_os("CUDA_VISIBLE_DEVICES").is_none()
         {
             let metrics = crate::monitor::sample_metrics();
             if metrics.gpus.len() > 1 {
+                let req_vram = model.audio_vram_limit_mib.unwrap_or(0);
                 if let Some(best) = metrics.gpus.iter().max_by_key(|g| {
                     let free = g.vram_total_mib.saturating_sub(g.vram_used_mib);
-                    // Group free VRAM into 256 MiB buckets so tiny driver jitter breaks ties toward higher GPU index.
-                    (free / 256, g.index)
+                    let fits = req_vram == 0 || free >= req_vram;
+                    // Prefer GPUs that fit the requested VRAM budget, then bucketed free VRAM,
+                    // breaking ties toward higher GPU index so GPU 0 stays open for LLMs.
+                    (fits, free / 256, g.index)
                 }) {
                     let free = best.vram_total_mib.saturating_sub(best.vram_used_mib);
                     cmd.env("CUDA_DEVICE_ORDER", "PCI_BUS_ID");

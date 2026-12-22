@@ -19,12 +19,17 @@ use tower_http::cors::CorsLayer;
 
 use crate::config::{
     default_lora_adapters_dir, default_models_dir_for_engine, discover_lora_adapters, expand_tilde,
-    EngineCategory, EngineKind, KvCacheType, NgramStorageMode, SavedModelConfig,
+    EngineCategory, EngineKind, HomeCategory, KvCacheType, NgramStorageMode, SavedModelConfig,
 };
 use crate::engines::{detect_engines, install_engine_script, DetectedEngine};
-use crate::hwdb::{load_or_scan_hardware, scan_and_save_hardware, HardwareProfile, HardwareTier};
+use crate::hwdb::{
+    load_or_scan_hardware, recommended_engines_for_model, scan_and_save_hardware, HardwareProfile,
+    HardwareTier, ModelEngineOption,
+};
 use crate::memdb::{ctx_stop_index, estimate_context_memory_with_options, CTX_STOPS};
-use crate::models::{discover_models, format_bytes, DiscoveredModel};
+use crate::models::{
+    discover_models, discover_models_for_home_category, format_bytes, DiscoveredModel,
+};
 use crate::monitor::{sample_metrics, SystemMetrics};
 use crate::proxy::AppState;
 use crate::session::{
@@ -974,12 +979,18 @@ struct WebUiState {
     screen: SessionScreen,
     engines: Vec<DetectedEngine>,
     selected_engine: EngineKind,
+    active_home_category: HomeCategory,
     models_dir_input: String,
     setup_ctx_idx: usize,
     setup_kv_cache: KvCacheType,
     models: Vec<DiscoveredModel>,
     selected_model_id: Option<String>,
     engram_options: Vec<(String, Option<PathBuf>)>,
+    launch_engine_options: Vec<ModelEngineOption>,
+    launch_selected_engine: EngineKind,
+    audio_cpu_only: bool,
+    audio_vram_limit_mib: u64,
+    audio_ram_limit_mib: u64,
     lora_available: Vec<PathBuf>,
     lora_selected: Vec<PathBuf>,
     tts_voices: Vec<String>,
@@ -1052,7 +1063,8 @@ impl WebContext {
     ) -> Self {
         let cfg = app.config.read().clone();
         let engines = installed_engines_only(&cfg);
-        let models = discover_models(&cfg);
+        let default_home_cat = HomeCategory::from_engine(cfg.engine);
+        let models = discover_models_for_home_category(&cfg, default_home_cat);
         let hostname = detect_hostname();
 
         let hw = if cfg.setup_complete {
@@ -1083,16 +1095,26 @@ impl WebContext {
             };
             app.supervisor
                 .adopt_all_sessions(entries, snap.recent_logs.clone());
+            let active_home_category = snap
+                .active_home_category
+                .unwrap_or_else(|| HomeCategory::from_engine(snap.selected_engine));
+            let models = discover_models_for_home_category(&cfg, active_home_category);
             WebUiState {
                 screen: snap.screen,
                 engines,
                 selected_engine: snap.selected_engine,
+                active_home_category,
                 models_dir_input: snap.models_dir_input,
                 setup_ctx_idx: restored_ctx_idx.min(CTX_STOPS.len().saturating_sub(1)),
                 setup_kv_cache: restored_kv,
                 models,
                 selected_model_id: snap.selected_model_id,
                 engram_options: Vec::new(),
+                launch_engine_options: Vec::new(),
+                launch_selected_engine: snap.selected_engine,
+                audio_cpu_only: false,
+                audio_vram_limit_mib: 0,
+                audio_ram_limit_mib: 0,
                 lora_available: discover_lora_adapters(&cfg),
                 lora_selected: snap.lora_selected,
                 tts_voices: discover_tts_voices(),
@@ -1150,6 +1172,7 @@ impl WebContext {
                 screen,
                 engines,
                 selected_engine,
+                active_home_category: HomeCategory::from_engine(selected_engine),
                 models_dir_input,
                 setup_ctx_idx: ctx_stop_index(cfg.ctx_size),
                 setup_kv_cache: cfg
@@ -1161,6 +1184,11 @@ impl WebContext {
                 models,
                 selected_model_id,
                 engram_options: Vec::new(),
+                launch_engine_options: Vec::new(),
+                launch_selected_engine: selected_engine,
+                audio_cpu_only: false,
+                audio_vram_limit_mib: 0,
+                audio_ram_limit_mib: 0,
                 lora_available: discover_lora_adapters(&cfg),
                 lora_selected: Vec::new(),
                 tts_voices: discover_tts_voices(),
@@ -1227,6 +1255,7 @@ impl WebContext {
         SessionSnapshot {
             screen: ui.screen.clone(),
             selected_engine: ui.selected_engine,
+            active_home_category: Some(ui.active_home_category),
             selected_model_id: ui.selected_model_id.clone(),
             models_dir_input: ui.models_dir_input.clone(),
             setup_ctx_idx: ui.setup_ctx_idx,
@@ -1328,6 +1357,7 @@ fn build_webapp_router(
         .route("/api/web/action", post(handle_action))
         .route("/api/web/memory-estimate", get(handle_memory_estimate))
         .route("/api/web/tts/last.wav", get(handle_tts_wav))
+        .route("/api/web/tts/synth-chunk", post(handle_tts_synth_chunk))
         .route(
             "/api/web/tts/import-voice",
             post(handle_import_voice).layer(DefaultBodyLimit::max(150 * 1024 * 1024)),
@@ -1441,8 +1471,8 @@ pub async fn run_webapp_http_server(
     Ok(())
 }
 
-async fn handle_index() -> Html<&'static str> {
-    Html(WEBAPP_HTML)
+async fn handle_index() -> impl IntoResponse {
+    ([(header::CACHE_CONTROL, "no-store")], Html(WEBAPP_HTML))
 }
 
 const fn hw_rules_note(hw: &HardwareProfile) -> &'static str {
@@ -1630,7 +1660,8 @@ fn build_state_json(ctx: &WebContext) -> Value {
         })
         .collect();
 
-    let is_tts_mode = cfg.engine.category() == EngineCategory::Tts;
+    let is_tts_mode =
+        ui.active_home_category == HomeCategory::Tts || cfg.engine.category() == EngineCategory::Tts;
 
     let active_port = if backend.running {
         if backend.engine.is_llm() {
@@ -1837,7 +1868,7 @@ fn build_state_json(ctx: &WebContext) -> Value {
         "demo_effective_model_id": demo_mid,
         "demo_is_isolated": demo_is_isolated,
         "demo_models": demo_models,
-        "port_model_id": if tts_supervisor_running { tts_slot.model_id } else { None },
+        "port_model_id": if tts_supervisor_running { tts_slot.model_id.clone() } else { None },
         "languages": tts_langs.iter().map(|(code, label)| json!({ "code": code, "label": label })).collect::<Vec<_>>(),
         "language_idx": clamped_lang_idx,
         "input": ui.tts_input,
@@ -1861,6 +1892,20 @@ fn build_state_json(ctx: &WebContext) -> Value {
     let screen = ui.screen.clone();
     let status_banner = ui.status_banner.clone();
     let selected_engine = ui.selected_engine;
+    let active_home_category = ui.active_home_category;
+    let launch_engine_options = ui.launch_engine_options.clone();
+    let launch_selected_engine = ui.launch_selected_engine;
+    let audio_cpu_only = ui.audio_cpu_only;
+    let audio_vram_limit_mib = ui.audio_vram_limit_mib;
+    let audio_ram_limit_mib = ui.audio_ram_limit_mib;
+    let audio_model_size_bytes = match &screen {
+        SessionScreen::SelectAudioMemory { model_id } => ui
+            .models
+            .iter()
+            .find(|m| &m.id == model_id)
+            .map_or(0, |m| m.size_bytes),
+        _ => 0,
+    };
     let models_dir_input = ui.models_dir_input.clone();
     let selected_model_id = ui.selected_model_id.clone();
     let setup_ctx_idx = ui.setup_ctx_idx;
@@ -1872,6 +1917,52 @@ fn build_state_json(ctx: &WebContext) -> Value {
     let installing = ui.installing;
     let metrics = ui.metrics.clone();
     drop(ui);
+
+    let home_categories_json: Vec<Value> = HomeCategory::all()
+        .into_iter()
+        .map(|hc| {
+            let slot_cat = hc.engine_category();
+            let slot = match slot_cat {
+                EngineCategory::Llm => &llm_slot,
+                EngineCategory::Stt => &stt_slot,
+                EngineCategory::Tts => &tts_slot,
+                EngineCategory::Image => &img_slot,
+            };
+            let cat_models = discover_models_for_home_category(&cfg, hc);
+            let installed_engine_count = all_detected
+                .iter()
+                .filter(|d| {
+                    d.installed
+                        && match hc {
+                            HomeCategory::ComfyUi => d.kind == EngineKind::ComfyUi,
+                            HomeCategory::Image => {
+                                d.kind.category() == EngineCategory::Image
+                                    && d.kind != EngineKind::ComfyUi
+                            }
+                            _ => d.kind.category() == slot_cat,
+                        }
+                })
+                .count();
+            let running_here = slot.running
+                && match hc {
+                    HomeCategory::ComfyUi => slot.engine == EngineKind::ComfyUi,
+                    HomeCategory::Image => slot.engine != EngineKind::ComfyUi,
+                    _ => true,
+                };
+            json!({
+                "key": hc.as_lower(),
+                "title": hc.display_name(),
+                "subtitle": hc.subtitle(),
+                "port": hc.port(),
+                "slot_key": slot_cat.as_lower(),
+                "model_count": cat_models.len(),
+                "installed_engine_count": installed_engine_count,
+                "running": running_here,
+                "running_engine": if running_here { Some(slot.engine) } else { None },
+                "running_model_id": if running_here { slot.model_id.clone() } else { None },
+            })
+        })
+        .collect();
 
     let mut running_addons: Vec<Value> = Vec::new();
     if whisper_addon.running {
@@ -1932,7 +2023,19 @@ fn build_state_json(ctx: &WebContext) -> Value {
         "status_banner": status_banner,
         "active_port": active_port,
         "is_tts_mode": is_tts_mode,
-        "is_image_mode": cfg.engine.category() == EngineCategory::Image,
+        "is_image_mode": matches!(active_home_category, HomeCategory::ComfyUi | HomeCategory::Image)
+            || cfg.engine.category() == EngineCategory::Image,
+        "active_home_category": active_home_category.as_lower(),
+        "home_categories": home_categories_json,
+        "launch_engine_options": launch_engine_options,
+        "launch_selected_engine": launch_selected_engine,
+        "audio_mem": {
+            "cpu_only": audio_cpu_only,
+            "vram_limit_mib": audio_vram_limit_mib,
+            "ram_limit_mib": audio_ram_limit_mib,
+            "model_size_bytes": audio_model_size_bytes,
+            "model_size_human": format_bytes(audio_model_size_bytes),
+        },
         "config": config_json,
         "backend": backend_json,
         "backends": all_backends_json,
@@ -2015,6 +2118,486 @@ async fn handle_tts_wav() -> Response {
         |_| (StatusCode::NOT_FOUND, "No TTS audio generated yet").into_response(),
         |bytes| (StatusCode::OK, [(header::CONTENT_TYPE, "audio/wav")], bytes).into_response(),
     )
+}
+
+static TTS_CHUNK_SEQ: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(1);
+
+#[derive(Deserialize)]
+struct TtsSynthChunkRequest {
+    text: String,
+    voice_override: Option<String>,
+}
+
+fn build_tts_wav_response(
+    bytes: Vec<u8>,
+    voice: &str,
+    dur_s: Option<f64>,
+    elapsed_ms: u64,
+) -> Response {
+    let mut headers = axum::http::HeaderMap::new();
+    headers.insert(
+        header::CONTENT_TYPE,
+        axum::http::HeaderValue::from_static("audio/wav"),
+    );
+    if let Ok(v) = axum::http::HeaderValue::from_str(voice) {
+        headers.insert(
+            axum::http::HeaderName::from_static("x-cobalt-voice"),
+            v,
+        );
+    }
+    if let Some(d) = dur_s {
+        if let Ok(v) = axum::http::HeaderValue::from_str(&format!("{d:.3}")) {
+            headers.insert(
+                axum::http::HeaderName::from_static("x-cobalt-duration-sec"),
+                v,
+            );
+        }
+    }
+    if let Ok(v) = axum::http::HeaderValue::from_str(&elapsed_ms.to_string()) {
+        headers.insert(
+            axum::http::HeaderName::from_static("x-cobalt-elapsed-ms"),
+            v,
+        );
+    }
+    (StatusCode::OK, headers, bytes).into_response()
+}
+
+#[expect(
+    clippy::too_many_lines,
+    reason = "cohesive HTTP handler synthesizing one streaming document-reader TTS chunk via isolated audiocpp_cli or active :8082 backend"
+)]
+async fn handle_tts_synth_chunk(
+    State(ctx): State<Arc<WebContext>>,
+    Json(req): Json<TtsSynthChunkRequest>,
+) -> Response {
+    let text = req.text.trim();
+    if text.is_empty() {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Empty text chunk." })),
+        )
+            .into_response();
+    }
+    if text.chars().count() > 4000 {
+        return (
+            StatusCode::BAD_REQUEST,
+            Json(json!({ "error": "Chunk is too long (max 4000 characters)." })),
+        )
+            .into_response();
+    }
+
+    ctx.app.supervisor.refresh_running_status();
+    let (backend_running, backend_engine, backend_mid, backend_mfile) = {
+        let st = ctx.app.supervisor.state_for(EngineCategory::Tts);
+        (st.running, st.engine, st.model_id, st.model_file)
+    };
+    let cfg_engine = ctx.app.config.read().engine;
+    let (demo_engine, demo_mid, demo_mfile, demo_is_isolated, can_run) = {
+        let ui = ctx.ui.read();
+        let (de, dm, df, iso) = resolve_demo_model(
+            ui.tts_demo_model_id.as_deref(),
+            &ui.models,
+            backend_running,
+            backend_engine,
+            backend_mid.as_deref(),
+            backend_mfile.as_deref(),
+            cfg_engine,
+        );
+        drop(ui);
+        let ok = (iso && de == EngineKind::AudioCpp && dm.is_some() && df.is_some())
+            || (backend_running && backend_engine.category() == EngineCategory::Tts);
+        (de, dm, df, iso, ok)
+    };
+
+    if !can_run {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "No TTS model is running or available for isolated demo." })),
+        )
+            .into_response();
+    }
+    if !demo_is_isolated && !is_tts_backend_ready(&ctx).await {
+        return (
+            StatusCode::SERVICE_UNAVAILABLE,
+            Json(json!({ "error": "TTS model is still loading. Please wait a moment and try again." })),
+        )
+            .into_response();
+    }
+
+    let langs = tts_languages_for_engine(demo_engine);
+    let cat = discover_tts_voice_catalog(demo_engine, demo_mid.as_deref(), demo_mfile.as_deref());
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.subsec_nanos() as usize);
+    let voice_override = req
+        .voice_override
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+
+    let (voice, voice_mode, language, temp, top_p, top_k, ras_win_len, scene_desc, stream_flag) = {
+        let ui = ctx.ui.read();
+        let eff_mode = effective_voice_mode(&cat, &ui.tts_voice_mode);
+        let resolved_voice = if let Some(v) = voice_override {
+            v
+        } else {
+            let raw_voice = if eff_mode == "builtin" && !cat.builtin.is_empty() {
+                cat.builtin
+                    .get(ui.tts_builtin_voice_idx.min(cat.builtin.len() - 1))
+                    .cloned()
+                    .unwrap_or_else(|| "random".to_string())
+            } else if !cat.clone.is_empty() {
+                cat.clone
+                    .get(ui.tts_clone_voice_idx.min(cat.clone.len() - 1))
+                    .cloned()
+                    .unwrap_or_else(|| "random".to_string())
+            } else {
+                "random".to_string()
+            };
+            if raw_voice == "random" {
+                let pool: Vec<&String> = if eff_mode == "builtin" {
+                    cat.builtin
+                        .iter()
+                        .filter(|v| *v != "random" && *v != "none")
+                        .collect()
+                } else {
+                    cat.clone
+                        .iter()
+                        .filter(|v| *v != "random" && *v != "none")
+                        .collect()
+                };
+                if pool.is_empty() {
+                    raw_voice
+                } else {
+                    pool[nanos % pool.len()].clone()
+                }
+            } else {
+                raw_voice
+            }
+        };
+        let (lang_code, _) = langs
+            .get(ui.tts_language_idx)
+            .copied()
+            .unwrap_or(("en", "English"));
+        let temp = f64::from(ui.tts_temp_tenths) / 10.0;
+        let top_p = f64::from(ui.tts_top_p_pct) / 100.0;
+        let top_k = TTS_TOPK_STOPS.get(ui.tts_top_k_idx).copied().unwrap_or(50);
+        let ras = TTS_RAS_STOPS.get(ui.tts_ras_idx).copied().unwrap_or(7);
+        let scene = TTS_SCENES
+            .get(ui.tts_scene_idx)
+            .map_or("Audio is recorded from a quiet room.", |(_, d)| *d)
+            .to_string();
+        (
+            resolved_voice,
+            eff_mode,
+            lang_code.to_string(),
+            temp,
+            top_p,
+            top_k,
+            ras,
+            scene,
+            ui.tts_stream,
+        )
+    };
+
+    let t0 = std::time::Instant::now();
+    if demo_is_isolated {
+        let demo_id = demo_mid.unwrap_or_default();
+        let demo_path = demo_mfile.unwrap_or_default();
+        let hw = ctx.ui.read().hw.clone();
+        let default_threads = ctx.app.config.read().threads;
+        let Some(cli_bin) = crate::engines::resolve_audiocpp_cli_bin() else {
+            let msg = "Isolated demo requires audiocpp_cli (not found on PATH or ~/audio.cpp)."
+                .to_string();
+            crate::logger::record_error(
+                "webapp/tts_chunk",
+                "ERROR",
+                Some("audiocpp"),
+                Some(&demo_id),
+                None,
+                &msg,
+                None,
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": msg })),
+            )
+                .into_response();
+        };
+        let Some(fam) = crate::engines::detect_audiocpp_meta(&demo_path).map(|m| m.family) else {
+            let msg = format!("Could not detect audio.cpp family for demo model '{demo_id}'.");
+            crate::logger::record_error(
+                "webapp/tts_chunk",
+                "ERROR",
+                Some("audiocpp"),
+                Some(&demo_id),
+                None,
+                &msg,
+                None,
+            );
+            return (
+                StatusCode::INTERNAL_SERVER_ERROR,
+                Json(json!({ "error": msg })),
+            )
+                .into_response();
+        };
+        let hint = format!("{fam} {demo_id}");
+        let tuning = crate::hwdb::recommended_audiocpp_tuning(&hw, &hint, default_threads);
+        let seq = TTS_CHUNK_SEQ.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let out_path = PathBuf::from(format!(
+            "/tmp/cobalt-tts-chunk-{}-{seq}.wav",
+            std::process::id()
+        ));
+        let _unused = std::fs::remove_file(&out_path);
+
+        let mut cmd = tokio::process::Command::new(&cli_bin);
+        cmd.arg("--task")
+            .arg("tts")
+            .arg("--family")
+            .arg(&fam)
+            .arg("--model")
+            .arg(&demo_path)
+            .arg("--backend")
+            .arg(&tuning.backend)
+            .arg("--threads")
+            .arg(tuning.threads.to_string())
+            .arg("--text")
+            .arg(text)
+            .arg("--out")
+            .arg(&out_path);
+        if tuning.backend == "cuda" {
+            cmd.arg("--device").arg("0");
+        }
+        for (k, v) in &tuning.session_options {
+            cmd.arg("--session-option").arg(format!("{k}={v}"));
+        }
+        let mid_lower = demo_id.to_ascii_lowercase();
+        let is_qwen3 = fam == "qwen3_tts" || mid_lower.contains("qwen3");
+        let is_qwen3_custom = is_qwen3
+            && (mid_lower.contains("customvoice")
+                || mid_lower.contains("custom_voice")
+                || mid_lower.contains("custom-voice"));
+        if is_qwen3 {
+            cmd.arg("--language").arg(map_qwen3_language(&language));
+        }
+        let vdir = voices_dir();
+        let vtrim = voice.trim();
+        if is_qwen3_custom {
+            cmd.arg("--speaker").arg(vtrim);
+        } else if voice_mode == "builtin" {
+            if !vtrim.is_empty() && vtrim != "none" {
+                cmd.arg("--voice-id").arg(vtrim);
+            }
+        } else if !vtrim.is_empty() && vtrim != "none" {
+            let wav_ref = vdir.join(format!("{vtrim}.wav"));
+            if wav_ref.is_file() {
+                cmd.arg("--voice-ref").arg(&wav_ref);
+                let txt_ref = vdir.join(format!("{vtrim}.txt"));
+                let mut has_ref_text = false;
+                if let Ok(txt) = std::fs::read_to_string(&txt_ref) {
+                    let trimmed = txt.trim();
+                    if !trimmed.is_empty() {
+                        cmd.arg("--reference-text").arg(trimmed);
+                        has_ref_text = true;
+                    }
+                }
+                if !has_ref_text && is_qwen3 && !is_qwen3_custom {
+                    cmd.arg("--request-option").arg("x_vector_only_mode=true");
+                }
+            } else {
+                cmd.arg("--voice-id").arg(vtrim);
+            }
+        }
+
+        let res = cmd.output().await;
+        let elapsed_ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
+        return match res {
+            Ok(out) if out.status.success() => {
+                let bytes = std::fs::read(&out_path).unwrap_or_default();
+                let _unused = std::fs::remove_file(&out_path);
+                if bytes.len() < 44 || &bytes[..4] != b"RIFF" {
+                    let msg = "Isolated demo produced no valid WAV file.".to_string();
+                    crate::logger::record_error(
+                        "webapp/tts_chunk",
+                        "ERROR",
+                        Some("audiocpp"),
+                        Some(&demo_id),
+                        None,
+                        &msg,
+                        None,
+                    );
+                    return (
+                        StatusCode::INTERNAL_SERVER_ERROR,
+                        Json(json!({ "error": msg })),
+                    )
+                        .into_response();
+                }
+                let dur_s = wav_duration_secs(&bytes);
+                build_tts_wav_response(bytes, vtrim, dur_s, elapsed_ms)
+            }
+            Ok(out) => {
+                let _unused = std::fs::remove_file(&out_path);
+                let stderr = String::from_utf8_lossy(&out.stderr).to_string();
+                let stdout = String::from_utf8_lossy(&out.stdout).to_string();
+                let combined = format!("{}\n{}", stdout.trim(), stderr.trim());
+                let last_line = combined
+                    .lines()
+                    .rev()
+                    .find(|l| !l.trim().is_empty())
+                    .unwrap_or("demo chunk failed");
+                let msg = format!(
+                    "Demo error: {}",
+                    last_line.chars().take(240).collect::<String>()
+                );
+                crate::logger::record_error(
+                    "webapp/tts_chunk",
+                    "ERROR",
+                    Some("audiocpp"),
+                    Some(&demo_id),
+                    None,
+                    &msg,
+                    Some("audiocpp_cli non-zero exit"),
+                );
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": msg })),
+                )
+                    .into_response()
+            }
+            Err(e) => {
+                let _unused = std::fs::remove_file(&out_path);
+                let msg = format!("Failed to run audiocpp_cli: {e}");
+                crate::logger::record_error(
+                    "webapp/tts_chunk",
+                    "ERROR",
+                    Some("audiocpp"),
+                    Some(&demo_id),
+                    None,
+                    &msg,
+                    None,
+                );
+                (
+                    StatusCode::INTERNAL_SERVER_ERROR,
+                    Json(json!({ "error": msg })),
+                )
+                    .into_response()
+            }
+        };
+    }
+
+    let request_stream = if backend_engine == EngineKind::AudioCpp {
+        false
+    } else {
+        stream_flag
+    };
+    let payload = json!({
+        "input": text,
+        "voice": voice,
+        "language": language,
+        "temperature": temp,
+        "top_p": top_p,
+        "top_k": top_k,
+        "ras_win_len": ras_win_len,
+        "scene_description": scene_desc,
+        "stream": request_stream,
+    });
+    let client = reqwest::Client::builder()
+        .timeout(Duration::from_secs(300))
+        .build()
+        .unwrap_or_else(|_| reqwest::Client::new());
+
+    match client
+        .post("http://127.0.0.1:8082/v1/audio/speech")
+        .json(&payload)
+        .send()
+        .await
+    {
+        Ok(resp) if resp.status().is_success() => {
+            let actual_voice = resp
+                .headers()
+                .get("x-cobalt-voice")
+                .or_else(|| resp.headers().get("x-higgs-voice"))
+                .and_then(|v| v.to_str().ok())
+                .unwrap_or(&voice)
+                .to_string();
+            let dur_hdr = resp
+                .headers()
+                .get("x-higgs-duration-sec")
+                .and_then(|v| v.to_str().ok())
+                .and_then(|s| s.parse::<f64>().ok());
+            match resp.bytes().await {
+                Ok(b) => {
+                    let bytes = b.to_vec();
+                    if bytes.len() < 44 || &bytes[..4] != b"RIFF" {
+                        let msg = format!(
+                            "TTS error: backend returned non-WAV response ({} bytes)",
+                            bytes.len()
+                        );
+                        crate::logger::record_error(
+                            "webapp/tts_chunk",
+                            "ERROR",
+                            Some(backend_engine.as_str()),
+                            backend_mid.as_deref(),
+                            Some(200),
+                            &msg,
+                            None,
+                        );
+                        return (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg })))
+                            .into_response();
+                    }
+                    let elapsed_ms = u64::try_from(t0.elapsed().as_millis()).unwrap_or(u64::MAX);
+                    let dur_s = dur_hdr.or_else(|| wav_duration_secs(&bytes));
+                    build_tts_wav_response(bytes, &actual_voice, dur_s, elapsed_ms)
+                }
+                Err(e) => {
+                    let msg = format!("Audio read error: {e}");
+                    crate::logger::record_error(
+                        "webapp/tts_chunk",
+                        "ERROR",
+                        Some(backend_engine.as_str()),
+                        backend_mid.as_deref(),
+                        None,
+                        &msg,
+                        None,
+                    );
+                    (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response()
+                }
+            }
+        }
+        Ok(resp) => {
+            let code = resp.status();
+            let err_txt = resp.text().await.unwrap_or_default();
+            let msg = format!(
+                "TTS error {}: {}",
+                code,
+                err_txt.chars().take(240).collect::<String>()
+            );
+            crate::logger::record_error(
+                "webapp/tts_chunk",
+                "ERROR",
+                Some(backend_engine.as_str()),
+                backend_mid.as_deref(),
+                Some(code.as_u16()),
+                &format!("TTS chunk error {code}"),
+                None,
+            );
+            (code, Json(json!({ "error": msg }))).into_response()
+        }
+        Err(e) => {
+            let msg = format!("TTS request failed: {e}");
+            crate::logger::record_error(
+                "webapp/tts_chunk",
+                "ERROR",
+                Some(backend_engine.as_str()),
+                backend_mid.as_deref(),
+                None,
+                &msg,
+                None,
+            );
+            (StatusCode::BAD_GATEWAY, Json(json!({ "error": msg }))).into_response()
+        }
+    }
 }
 
 #[derive(Deserialize)]
@@ -2367,11 +2950,16 @@ async fn execute_tts_request(ctx: Arc<WebContext>, req: PendingTtsRequest) {
             if wav_ref.is_file() {
                 cmd.arg("--voice-ref").arg(&wav_ref);
                 let txt_ref = voices_dir.join(format!("{voice}.txt"));
+                let mut has_ref_text = false;
                 if let Ok(txt) = std::fs::read_to_string(&txt_ref) {
                     let trimmed = txt.trim();
                     if !trimmed.is_empty() {
                         cmd.arg("--reference-text").arg(trimmed);
+                        has_ref_text = true;
                     }
+                }
+                if !has_ref_text && is_qwen3 && !is_qwen3_custom {
+                    cmd.arg("--request-option").arg("x_vector_only_mode=true");
                 }
             } else {
                 cmd.arg("--voice-id").arg(voice);
@@ -2812,10 +3400,88 @@ async fn handle_action(State(ctx): State<Arc<WebContext>>, Json(body): Json<Valu
                 .to_string();
             ui.screen = SessionScreen::SetupModelsDir;
         }
+        "select_home_category" => {
+            if let Some(cat_str) = body.get("category").and_then(|v| v.as_str()) {
+                if let Some(hc) = HomeCategory::from_str_loose(cat_str) {
+                    let cfg_snap = ctx.app.config.read().clone();
+                    let all_det = detect_engines(&cfg_snap);
+                    let default_engine = match hc {
+                        HomeCategory::Llm => {
+                            if all_det
+                                .iter()
+                                .any(|d| d.kind == EngineKind::Pxa && d.installed)
+                            {
+                                EngineKind::Pxa
+                            } else {
+                                all_det
+                                    .iter()
+                                    .find(|d| d.installed && d.kind.is_llm())
+                                    .map_or(EngineKind::Pxa, |d| d.kind)
+                            }
+                        }
+                        HomeCategory::Tts => {
+                            if all_det
+                                .iter()
+                                .any(|d| d.kind == EngineKind::AudioCpp && d.installed)
+                            {
+                                EngineKind::AudioCpp
+                            } else {
+                                all_det
+                                    .iter()
+                                    .find(|d| {
+                                        d.installed && d.kind.category() == EngineCategory::Tts
+                                    })
+                                    .map_or(EngineKind::AudioCpp, |d| d.kind)
+                            }
+                        }
+                        HomeCategory::Stt => EngineKind::Whisper,
+                        HomeCategory::ComfyUi => EngineKind::ComfyUi,
+                        HomeCategory::Image => {
+                            if all_det
+                                .iter()
+                                .any(|d| d.kind == EngineKind::Forge && d.installed)
+                            {
+                                EngineKind::Forge
+                            } else if all_det
+                                .iter()
+                                .any(|d| d.kind == EngineKind::SdCpp && d.installed)
+                            {
+                                EngineKind::SdCpp
+                            } else {
+                                EngineKind::Forge
+                            }
+                        }
+                    };
+                    let cfg_after = {
+                        let mut cfg = ctx.app.config.write();
+                        cfg.engine = default_engine;
+                        cfg.models_dir = default_models_dir_for_engine(default_engine);
+                        cfg.setup_complete = true;
+                        let _unused = cfg.ensure_models_dir();
+                        let _unused = cfg.save();
+                        cfg.clone()
+                    };
+                    ctx.app.supervisor.set_engine_for(default_engine);
+                    let discovered = discover_models_for_home_category(&cfg_after, hc);
+                    let mut ui = ctx.ui.write();
+                    ui.active_home_category = hc;
+                    ui.selected_engine = default_engine;
+                    ui.models = discovered;
+                    ui.selected_model_id = ui.models.first().map(|m| m.id.clone());
+                    ui.tts_language_idx = 0;
+                    ui.screen = SessionScreen::Dashboard;
+                    ui.status_banner = format!(
+                        "{} — {} model(s) found",
+                        hc.display_name(),
+                        ui.models.len()
+                    );
+                }
+            }
+        }
         "go_dashboard" => {
             let cfg = ctx.app.config.read().clone();
             let mut ui = ctx.ui.write();
-            ui.models = discover_models(&cfg);
+            ui.models = discover_models_for_home_category(&cfg, ui.active_home_category);
             ui.screen = SessionScreen::Dashboard;
         }
         "select_setup_category" => {
@@ -3122,7 +3788,7 @@ async fn handle_action(State(ctx): State<Arc<WebContext>>, Json(body): Json<Valu
         "refresh_models" => {
             let cfg = ctx.app.config.read().clone();
             let mut ui = ctx.ui.write();
-            ui.models = discover_models(&cfg);
+            ui.models = discover_models_for_home_category(&cfg, ui.active_home_category);
             ui.tts_voices = discover_tts_voices();
             ui.status_banner = format!("Refreshed models ({} found)", ui.models.len());
         }
@@ -3140,16 +3806,140 @@ async fn handle_action(State(ctx): State<Arc<WebContext>>, Json(body): Json<Valu
             if let Some(mid) = model_id {
                 let found = ctx.ui.read().models.iter().find(|m| m.id == mid).cloned();
                 if let Some(m) = found {
-                    let mut ui = ctx.ui.write();
-                    ui.selected_model_id = Some(m.id.clone());
-                    if m.is_ngram_folder && !m.config.confirmed {
-                        open_engram_in_ui(&mut ui, &m, true);
+                    let cfg_snap = ctx.app.config.read().clone();
+                    let active_hc = ctx.ui.read().active_home_category;
+                    let model_eng = m.config.engine.unwrap_or(cfg_snap.engine);
+                    let is_llm_flow = active_hc == HomeCategory::Llm || model_eng.is_llm();
+                    let is_audio_flow = matches!(active_hc, HomeCategory::Tts | HomeCategory::Stt)
+                        || matches!(model_eng.category(), EngineCategory::Tts | EngineCategory::Stt);
+
+                    if is_audio_flow {
+                        let mut ui = ctx.ui.write();
+                        ui.selected_model_id = Some(m.id.clone());
+                        ui.metrics = sample_metrics();
+                        ui.audio_cpu_only = m.config.audio_cpu_only;
+                        ui.audio_vram_limit_mib = m.config.audio_vram_limit_mib.unwrap_or(0);
+                        ui.audio_ram_limit_mib = m.config.audio_ram_limit_mib.unwrap_or(0);
+                        ui.screen = SessionScreen::SelectAudioMemory { model_id: m.id };
+                    } else if is_llm_flow {
+                        let all_det = detect_engines(&cfg_snap);
+                        let (eng_opt, needs_engram) = {
+                            let mut ui = ctx.ui.write();
+                            ui.selected_model_id = Some(m.id.clone());
+                            let options = recommended_engines_for_model(
+                                &ui.hw,
+                                &m.id,
+                                &m.path,
+                                m.size_bytes,
+                                &all_det,
+                            );
+                            let default_sel = options
+                                .first()
+                                .map_or(model_eng, |o| o.engine);
+                            ui.launch_engine_options = options;
+                            ui.launch_selected_engine = default_sel;
+                            if m.is_ngram_folder && !m.config.confirmed {
+                                open_engram_in_ui(&mut ui, &m, true);
+                                (default_sel, true)
+                            } else {
+                                ui.lora_available = discover_lora_adapters(&cfg_snap);
+                                ui.lora_selected.clone_from(&m.config.lora_adapters);
+                                ui.screen = SessionScreen::LaunchPopup { model_id: m.id };
+                                (default_sel, false)
+                            }
+                        };
+                        let _ = (eng_opt, needs_engram);
                     } else {
-                        let cfg_snap = ctx.app.config.read().clone();
-                        ui.lora_available = discover_lora_adapters(&cfg_snap);
-                        ui.lora_selected.clone_from(&m.config.lora_adapters);
-                        ui.screen = SessionScreen::LaunchPopup { model_id: m.id };
+                        {
+                            let mut ui = ctx.ui.write();
+                            ui.selected_model_id = Some(m.id.clone());
+                            ui.screen = SessionScreen::Dashboard;
+                        }
+                        launch_model_web(&ctx, m.config).await;
                     }
+                }
+            }
+        }
+        "set_launch_engine" => {
+            if let Some(eng_str) = body.get("engine").and_then(|v| v.as_str()) {
+                if let Some(eng) = EngineKind::from_str_loose(eng_str) {
+                    ctx.ui.write().launch_selected_engine = eng;
+                }
+            }
+        }
+        "set_audio_mem" => {
+            let mut ui = ctx.ui.write();
+            if let Some(cpu_only) = body.get("cpu_only").and_then(Value::as_bool) {
+                ui.audio_cpu_only = cpu_only;
+            }
+            if let Some(vram) = body.get("vram_limit_mib").and_then(Value::as_u64) {
+                ui.audio_vram_limit_mib = vram;
+            }
+            if let Some(ram) = body.get("ram_limit_mib").and_then(Value::as_u64) {
+                ui.audio_ram_limit_mib = ram;
+            }
+        }
+        "launch_with_audio_mem" => {
+            let mid = body
+                .get("model_id")
+                .and_then(|v| v.as_str())
+                .map(str::to_string)
+                .or_else(|| match &ctx.ui.read().screen {
+                    SessionScreen::SelectAudioMemory { model_id } => Some(model_id.clone()),
+                    _ => None,
+                });
+            if let Some(model_id) = mid {
+                let (m_opt, cpu_only, vram_lim, ram_lim) = {
+                    let ui = ctx.ui.read();
+                    let cpu_only = body
+                        .get("cpu_only")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(ui.audio_cpu_only);
+                    let vram_lim = body
+                        .get("vram_limit_mib")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(ui.audio_vram_limit_mib);
+                    let ram_lim = body
+                        .get("ram_limit_mib")
+                        .and_then(Value::as_u64)
+                        .unwrap_or(ui.audio_ram_limit_mib);
+                    (
+                        ui.models.iter().find(|m| m.id == model_id).cloned(),
+                        cpu_only,
+                        vram_lim,
+                        ram_lim,
+                    )
+                };
+                if let Some(m) = m_opt {
+                    let mut mc = m.config.clone();
+                    mc.audio_cpu_only = cpu_only;
+                    mc.audio_vram_limit_mib = if cpu_only || vram_lim == 0 {
+                        None
+                    } else {
+                        Some(vram_lim)
+                    };
+                    mc.audio_ram_limit_mib = if ram_lim == 0 { None } else { Some(ram_lim) };
+                    {
+                        let mut cfg = ctx.app.config.write();
+                        if let Some(eng) = mc.engine {
+                            cfg.engine = eng;
+                        }
+                        cfg.models.insert(model_id.clone(), mc.clone());
+                        let _unused = cfg.save();
+                    }
+                    let cfg_clone = ctx.app.config.read().clone();
+                    {
+                        let mut ui = ctx.ui.write();
+                        ui.audio_cpu_only = cpu_only;
+                        ui.audio_vram_limit_mib = vram_lim;
+                        ui.audio_ram_limit_mib = ram_lim;
+                        ui.models = discover_models_for_home_category(
+                            &cfg_clone,
+                            ui.active_home_category,
+                        );
+                        ui.screen = SessionScreen::Dashboard;
+                    }
+                    launch_model_web(&ctx, mc).await;
                 }
             }
         }
@@ -3219,24 +4009,37 @@ async fn handle_action(State(ctx): State<Arc<WebContext>>, Json(body): Json<Valu
                     _ => None,
                 });
             if let Some(model_id) = mid {
-                let (m_opt, lora_sel) = {
+                let (m_opt, lora_sel, chosen_eng) = {
                     let ui = ctx.ui.read();
                     (
                         ui.models.iter().find(|m| m.id == model_id).cloned(),
                         ui.lora_selected.clone(),
+                        ui.launch_selected_engine,
                     )
                 };
                 if let Some(m) = m_opt {
                     let mut mc = m.config.clone();
+                    let prev_eng = mc.engine;
+                    if chosen_eng.is_llm() {
+                        mc.engine = Some(chosen_eng);
+                        if prev_eng.is_some() && prev_eng != Some(chosen_eng) {
+                            mc.extra_args.clear();
+                        }
+                    }
                     mc.lora_adapters = lora_sel;
                     {
                         let mut cfg = ctx.app.config.write();
+                        if chosen_eng.is_llm() {
+                            cfg.engine = chosen_eng;
+                        }
                         cfg.models.insert(model_id.clone(), mc.clone());
                         let _unused = cfg.save();
                     }
                     let cfg_engine = mc.engine.unwrap_or_else(|| ctx.app.config.read().engine);
                     if cfg_engine.is_llm() {
+                        ctx.app.supervisor.set_engine_for(cfg_engine);
                         let mut ui = ctx.ui.write();
+                        ui.selected_engine = cfg_engine;
                         ui.setup_ctx_idx = ctx_stop_index(mc.ctx_size);
                         ui.setup_kv_cache = mc
                             .kv_cache_type

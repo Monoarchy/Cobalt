@@ -86,6 +86,105 @@ impl EngineCategory {
     }
 }
 
+/// Top-level category cards shown on the Cobalt Server home screen.
+///
+/// Maps onto the 4 underlying `EngineCategory` slots while promoting ComfyUI
+/// to its own first-class category.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub(crate) enum HomeCategory {
+    Llm,
+    Tts,
+    Stt,
+    ComfyUi,
+    Image,
+}
+
+impl HomeCategory {
+    pub(crate) const fn all() -> [Self; 5] {
+        [
+            Self::Llm,
+            Self::Tts,
+            Self::Stt,
+            Self::ComfyUi,
+            Self::Image,
+        ]
+    }
+
+    pub(crate) const fn as_str(self) -> &'static str {
+        match self {
+            Self::Llm => "LLMs",
+            Self::Tts => "Text-to-Speech",
+            Self::Stt => "Speech-to-Text",
+            Self::ComfyUi => "ComfyUI",
+            Self::Image => "Image Generation",
+        }
+    }
+
+    pub(crate) const fn as_lower(self) -> &'static str {
+        match self {
+            Self::Llm => "llm",
+            Self::Tts => "tts",
+            Self::Stt => "stt",
+            Self::ComfyUi => "comfy_ui",
+            Self::Image => "image",
+        }
+    }
+
+    pub(crate) const fn display_name(self) -> &'static str {
+        self.as_str()
+    }
+
+    pub(crate) const fn subtitle(self) -> &'static str {
+        match self {
+            Self::Llm => "Large language models (model-first with recommended engine)",
+            Self::Tts => "PocketTTS, Qwen3-TTS, Higgs Audio v2, XTTS",
+            Self::Stt => "Whisper.cpp transcription & voice input",
+            Self::ComfyUi => "Node-based diffusion server & workflows",
+            Self::Image => "Forge & stable-diffusion.cpp checkpoints",
+        }
+    }
+
+    pub(crate) const fn port(self) -> u16 {
+        self.engine_category().default_port()
+    }
+
+    pub(crate) const fn engine_category(self) -> EngineCategory {
+        match self {
+            Self::Llm => EngineCategory::Llm,
+            Self::Tts => EngineCategory::Tts,
+            Self::Stt => EngineCategory::Stt,
+            Self::ComfyUi | Self::Image => EngineCategory::Image,
+        }
+    }
+
+    pub(crate) fn from_str_loose(s: &str) -> Option<Self> {
+        match s.trim().to_ascii_lowercase().as_str() {
+            "llm" | "llms" | "chat" | "text" => Some(Self::Llm),
+            "tts" | "speech" | "voice" | "text-to-speech" | "text_to_speech" => Some(Self::Tts),
+            "stt" | "sst" | "asr" | "whisper" | "speech-to-text" | "speech_to_text" => {
+                Some(Self::Stt)
+            }
+            "comfy_ui" | "comfyui" | "comfy" | "comfy-ui" => Some(Self::ComfyUi),
+            "image" | "img" | "images" | "image-gen" | "image_gen" | "diffusion" | "forge"
+            | "sdcpp" => Some(Self::Image),
+            _ => None,
+        }
+    }
+
+    pub(crate) const fn from_engine(engine: EngineKind) -> Self {
+        match engine {
+            EngineKind::ComfyUi => Self::ComfyUi,
+            _ => match engine.category() {
+                EngineCategory::Llm => Self::Llm,
+                EngineCategory::Tts => Self::Tts,
+                EngineCategory::Stt => Self::Stt,
+                EngineCategory::Image => Self::Image,
+            },
+        }
+    }
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub(crate) enum EngineKind {
@@ -368,6 +467,15 @@ pub(crate) struct SavedModelConfig {
     /// Selected `LoRA` adapter GGUF paths to pass via `--lora`.
     #[serde(default)]
     pub lora_adapters: Vec<PathBuf>,
+    /// Run STT/TTS model on CPU / System RAM only (keeps 100% of GPU VRAM free for LLMs).
+    #[serde(default)]
+    pub audio_cpu_only: bool,
+    /// Optional GPU VRAM allocation budget in MiB for STT/TTS (`None` = auto).
+    #[serde(default)]
+    pub audio_vram_limit_mib: Option<u64>,
+    /// Optional System RAM allocation budget in MiB for STT/TTS (`None` = auto).
+    #[serde(default)]
+    pub audio_ram_limit_mib: Option<u64>,
     /// Whether the user has explicitly confirmed/saved this model's engram config.
     #[serde(default)]
     pub confirmed: bool,
@@ -460,6 +568,26 @@ pub(crate) fn is_muse_glimmer_model(model_id: &str) -> bool {
     norm.contains("museglimmer") || norm.contains("glimmer15")
 }
 
+pub(crate) fn is_nemotron_cascade3_model(model_id: &str) -> bool {
+    let norm: String = model_id
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | ' ' | '.'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    norm.contains("nemotronlabscascade3")
+        || norm.contains("nemotroncascade3")
+        || norm.contains("cascade330b")
+}
+
+pub(crate) fn is_nemochonk_model(model_id: &str) -> bool {
+    let norm: String = model_id
+        .chars()
+        .filter(|c| !matches!(c, '-' | '_' | ' ' | '.'))
+        .flat_map(char::to_lowercase)
+        .collect();
+    norm.contains("nemochonk") || norm.contains("mistral5nano")
+}
+
 pub(crate) fn supports_looping(model_id: &str) -> bool {
     let lower = model_id.to_ascii_lowercase();
     is_inkling2_model(model_id)
@@ -494,6 +622,8 @@ pub(crate) fn supported_efforts_for_model(model_id: &str) -> Vec<&'static str> {
         vec!["off", "minimal", "low", "medium", "high", "xhigh"]
     } else if is_muse_glimmer_model(model_id) {
         vec!["low", "medium", "high", "xhigh"]
+    } else if is_nemochonk_model(model_id) {
+        vec!["low", "high", "max"]
     } else {
         vec!["off", "low", "medium", "high", "xhigh"]
     }
@@ -526,6 +656,13 @@ pub(crate) fn normalize_effort_for_model(model_id: &str, effort: &str) -> String
             "high" => "high".to_string(),
             // "xhigh" | "max" and unrecognized values map to Muse Glimmer 1.5's default "xhigh"
             _ => "xhigh".to_string(),
+        }
+    } else if is_nemochonk_model(model_id) {
+        match lower.as_str() {
+            "off" | "none" | "0" | "minimal" | "low" => "low".to_string(),
+            "xhigh" | "max" => "max".to_string(),
+            // default High for Mistral 5 Nano Preview
+            _ => "high".to_string(),
         }
     } else {
         match lower.as_str() {
@@ -832,6 +969,9 @@ impl CobaltServerConfig {
             reasoning_effort: None,
             loop_count: None,
             lora_adapters: Vec::new(),
+            audio_cpu_only: false,
+            audio_vram_limit_mib: None,
+            audio_ram_limit_mib: None,
             confirmed: !is_ngram_folder,
         }
     }

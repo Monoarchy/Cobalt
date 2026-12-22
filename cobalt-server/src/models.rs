@@ -3,7 +3,8 @@ use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
 
 use crate::config::{
-    CobaltServerConfig, EngineCategory, EngineKind, NgramStorageMode, SavedModelConfig,
+    home_dir, CobaltServerConfig, EngineCategory, EngineKind, HomeCategory, NgramStorageMode,
+    SavedModelConfig,
 };
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -45,6 +46,312 @@ pub(crate) fn discover_models(cfg: &CobaltServerConfig) -> Vec<DiscoveredModel> 
 
     results.sort_by_key(|a| a.id.to_lowercase());
     results
+}
+
+/// Discover all models belonging to a top-level `HomeCategory` across all relevant
+/// directories so users can browse models first and then pick the best engine.
+pub(crate) fn discover_models_for_home_category(
+    cfg: &CobaltServerConfig,
+    home_cat: HomeCategory,
+) -> Vec<DiscoveredModel> {
+    let mut results = Vec::new();
+    let mut seen_ids = BTreeSet::new();
+    let home = home_dir();
+    let legacy = home.join("Models");
+    let base_cobalt = home.join("cobalt-server/models");
+
+    let push_unique = |list: &mut Vec<PathBuf>, p: PathBuf| {
+        if p.is_dir() && !list.contains(&p) {
+            list.push(p);
+        }
+    };
+
+    match home_cat {
+        HomeCategory::Llm => {
+            let mut roots = Vec::new();
+            if cfg.engine.is_llm() {
+                push_unique(&mut roots, cfg.models_dir.clone());
+            }
+            for d in &cfg.extra_model_dirs {
+                push_unique(&mut roots, d.clone());
+            }
+            for sub in [
+                "pxa",
+                "scream",
+                "llama",
+                "llama-vulkan",
+                "llama-rocm",
+                "ik_llama",
+                "mlx",
+                "BOTH",
+            ] {
+                push_unique(&mut roots, base_cobalt.join(sub));
+            }
+            for sub in [
+                "PXA",
+                "SCREAM",
+                "BOTH",
+                "LLAMA",
+                "IK_LLAMA",
+                "IKLLAMA",
+                "MLX",
+            ] {
+                push_unique(&mut roots, legacy.join(sub));
+            }
+            push_unique(&mut roots, legacy);
+
+            for root in roots {
+                let is_scream_root = root
+                    .file_name()
+                    .and_then(|n| n.to_str())
+                    .is_some_and(|n| n.eq_ignore_ascii_case("scream"));
+                scan_llm_unified_dir(&root, cfg, &mut results, &mut seen_ids, 0, is_scream_root);
+            }
+        }
+        HomeCategory::Tts => {
+            let mut sub_configs: Vec<(PathBuf, EngineKind)> = Vec::new();
+            if cfg.engine.category() == EngineCategory::Tts {
+                sub_configs.push((cfg.models_dir.clone(), cfg.engine));
+            }
+            for (sub, eng) in [
+                ("audiocpp", EngineKind::AudioCpp),
+                ("higgs", EngineKind::Higgs),
+                ("xtts", EngineKind::Xtts),
+            ] {
+                sub_configs.push((base_cobalt.join(sub), eng));
+            }
+            for (sub, eng) in [
+                ("AUDIOCPP", EngineKind::AudioCpp),
+                ("audiocpp", EngineKind::AudioCpp),
+                ("AUDIO.CPP", EngineKind::AudioCpp),
+                ("audio.cpp", EngineKind::AudioCpp),
+                ("AUDIO", EngineKind::AudioCpp),
+                ("audio", EngineKind::AudioCpp),
+                ("HIGGS", EngineKind::Higgs),
+                ("higgs", EngineKind::Higgs),
+                ("XTTS", EngineKind::Xtts),
+                ("xtts", EngineKind::Xtts),
+            ] {
+                sub_configs.push((legacy.join(sub), eng));
+            }
+            for d in &cfg.extra_model_dirs {
+                sub_configs.push((d.clone(), EngineKind::AudioCpp));
+            }
+            let mut visited = BTreeSet::new();
+            for (root, eng) in sub_configs {
+                if !root.is_dir() || !visited.insert(root.clone()) {
+                    continue;
+                }
+                let mut temp_cfg = cfg.clone();
+                temp_cfg.engine = eng;
+                scan_dir(&root, &temp_cfg, &mut results, &mut seen_ids, 0);
+            }
+        }
+        HomeCategory::Stt => {
+            let mut roots = Vec::new();
+            if cfg.engine.category() == EngineCategory::Stt {
+                push_unique(&mut roots, cfg.models_dir.clone());
+            }
+            push_unique(&mut roots, base_cobalt.join("whisper"));
+            push_unique(&mut roots, legacy.join("WHISPER"));
+            push_unique(&mut roots, legacy.join("whisper"));
+            for d in &cfg.extra_model_dirs {
+                push_unique(&mut roots, d.clone());
+            }
+            let mut temp_cfg = cfg.clone();
+            temp_cfg.engine = EngineKind::Whisper;
+            for root in roots {
+                scan_dir(&root, &temp_cfg, &mut results, &mut seen_ids, 0);
+            }
+        }
+        HomeCategory::ComfyUi => {
+            let mut roots = Vec::new();
+            push_unique(&mut roots, base_cobalt.join("image"));
+            push_unique(&mut roots, home.join("ComfyUI/models/checkpoints"));
+            push_unique(&mut roots, legacy.join("IMAGE"));
+            push_unique(&mut roots, legacy.join("image"));
+            for d in &cfg.extra_model_dirs {
+                push_unique(&mut roots, d.clone());
+            }
+            let mut temp_cfg = cfg.clone();
+            temp_cfg.engine = EngineKind::ComfyUi;
+            for root in roots {
+                scan_dir(&root, &temp_cfg, &mut results, &mut seen_ids, 0);
+            }
+        }
+        HomeCategory::Image => {
+            let img_eng = if matches!(cfg.engine, EngineKind::Forge | EngineKind::SdCpp) {
+                cfg.engine
+            } else {
+                let detected = crate::engines::detect_engines(cfg);
+                if detected
+                    .iter()
+                    .any(|d| d.kind == EngineKind::Forge && d.installed)
+                {
+                    EngineKind::Forge
+                } else if detected
+                    .iter()
+                    .any(|d| d.kind == EngineKind::SdCpp && d.installed)
+                {
+                    EngineKind::SdCpp
+                } else {
+                    EngineKind::Forge
+                }
+            };
+            let mut roots = Vec::new();
+            push_unique(&mut roots, base_cobalt.join("image"));
+            push_unique(
+                &mut roots,
+                home.join("stable-diffusion-webui-forge/models/Stable-diffusion"),
+            );
+            push_unique(&mut roots, legacy.join("IMAGE"));
+            push_unique(&mut roots, legacy.join("image"));
+            for d in &cfg.extra_model_dirs {
+                push_unique(&mut roots, d.clone());
+            }
+            let mut temp_cfg = cfg.clone();
+            temp_cfg.engine = img_eng;
+            for root in roots {
+                scan_dir(&root, &temp_cfg, &mut results, &mut seen_ids, 0);
+            }
+        }
+    }
+
+    results.sort_by_key(|a| a.id.to_lowercase());
+    results
+}
+
+fn scan_llm_unified_dir(
+    dir: &Path,
+    cfg: &CobaltServerConfig,
+    out: &mut Vec<DiscoveredModel>,
+    seen_ids: &mut BTreeSet<String>,
+    depth: usize,
+    in_scream_dir: bool,
+) {
+    let Ok(entries) = std::fs::read_dir(dir) else {
+        return;
+    };
+    let mut paths: Vec<PathBuf> = entries.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    paths.sort();
+
+    for path in paths {
+        let Some(name) = path.file_name().and_then(|n| n.to_str()) else {
+            continue;
+        };
+        if name.starts_with('.') {
+            continue;
+        }
+        let upper = name.to_ascii_uppercase();
+        if path.is_dir() {
+            // Skip non-LLM category directories at top level of shared roots
+            if depth == 0
+                && matches!(
+                    upper.as_str(),
+                    "WHISPER"
+                        | "HIGGS"
+                        | "XTTS"
+                        | "AUDIOCPP"
+                        | "AUDIO.CPP"
+                        | "AUDIO_CPP"
+                        | "AUDIO"
+                        | "IMAGE"
+                        | "IMAGES"
+                        | "CHECKPOINTS"
+                        | "STABLE-DIFFUSION"
+                        | "DIFFUSION"
+                )
+            {
+                continue;
+            }
+            if depth == 0
+                && matches!(
+                    upper.as_str(),
+                    "PXA" | "SCREAM" | "BOTH" | "LLAMA" | "IK_LLAMA" | "IKLLAMA" | "MLX"
+                )
+            {
+                let sub_is_scream = in_scream_dir || upper == "SCREAM";
+                scan_llm_unified_dir(&path, cfg, out, seen_ids, depth + 1, sub_is_scream);
+                continue;
+            }
+
+            // Skip standalone Higgs/XTTS/audio.cpp folders if placed inside extra dirs
+            let lower = name.to_ascii_lowercase();
+            if lower.contains("higgs")
+                || (path.join("config.json").is_file()
+                    && (path.join("model.pth").is_file() || path.join("speakers_xtts.pth").is_file()))
+            {
+                continue;
+            }
+
+            // Scream-P100 folder (either has profile.json or lives under SCREAM/)
+            if path.join("profile.json").is_file() || in_scream_dir {
+                let folder_files = collect_model_files_in_folder(&path);
+                if folder_files.is_empty() {
+                    continue;
+                }
+                let raw_id = if in_scream_dir && crate::config::is_inkling2_model(name) {
+                    "Inkling-2-Mini-Scream".to_string()
+                } else {
+                    name.to_string()
+                };
+                if seen_ids.insert(raw_id.clone()) {
+                    let total_size: u64 = folder_files.iter().map(|f| f.size_bytes).sum();
+                    let mut saved = cfg.get_or_create_model_config(&raw_id, &path, true);
+                    saved.engine = Some(EngineKind::Scream);
+                    saved.confirmed = true;
+                    out.push(DiscoveredModel {
+                        id: raw_id,
+                        path,
+                        is_ngram_folder: true,
+                        folder_files,
+                        size_bytes: total_size,
+                        config: saved,
+                        needs_engram_question: false,
+                    });
+                }
+                continue;
+            }
+
+            // Standard LLM / ngram folder
+            let mut temp_cfg = cfg.clone();
+            if !temp_cfg.engine.is_llm() {
+                temp_cfg.engine = EngineKind::Pxa;
+            }
+            let name = name.to_string();
+            scan_llm_model_folder(path, &name, &temp_cfg, out, seen_ids);
+        } else if path.is_file() && is_gguf(&path) {
+            let id = clean_model_id(&path);
+            let lower = id.to_ascii_lowercase();
+            if lower.starts_with("dflash")
+                || lower.starts_with("dspark")
+                || lower.starts_with("mmproj")
+                || lower.contains("lora")
+            {
+                continue;
+            }
+            if !in_scream_dir && is_scream_only_artifact(&id) {
+                continue;
+            }
+            if !seen_ids.insert(id.clone()) {
+                continue;
+            }
+            let size_bytes = path.metadata().map_or(0, |m| m.len());
+            let mut saved = cfg.get_or_create_model_config(&id, &path, false);
+            if in_scream_dir {
+                saved.engine = Some(EngineKind::Scream);
+            }
+            out.push(DiscoveredModel {
+                id,
+                path,
+                is_ngram_folder: false,
+                folder_files: Vec::new(),
+                size_bytes,
+                config: saved,
+                needs_engram_question: false,
+            });
+        }
+    }
 }
 
 fn is_scream_supported_model(id: &str) -> bool {

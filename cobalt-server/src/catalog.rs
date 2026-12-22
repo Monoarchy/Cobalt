@@ -1517,6 +1517,226 @@ pub(crate) fn default_catalog() -> Vec<CatalogFamily> {
         },
     };
 
+    // 5. Nemotron-Labs-Cascade-3-30B-A3B (NetProjects GGUF)
+    let mut cascade3_quants = vec![
+        make_single_quant(
+            "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q2_0",
+            "LayerFit-Q2_0",
+            "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q2_0.gguf",
+            9_715_461_248,
+            None,
+        ),
+        make_single_quant(
+            "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q2_0_M",
+            "LayerFit-Q2_0_M",
+            "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q2_0_M.gguf",
+            13_846_293_632,
+            None,
+        ),
+        make_single_quant(
+            "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q2_0_L",
+            "LayerFit-Q2_0_L",
+            "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q2_0_L.gguf",
+            16_001_510_528,
+            None,
+        ),
+        make_single_quant(
+            "Nemotron-Labs-Cascade-3-30B-A3B-IQ4_NL",
+            "IQ4_NL",
+            "Nemotron-Labs-Cascade-3-30B-A3B-IQ4_NL.gguf",
+            17_977_126_016,
+            None,
+        ),
+        make_single_quant(
+            "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-IQ4_NL",
+            "LayerFit-IQ4_NL",
+            "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-IQ4_NL.gguf",
+            17_977_126_016,
+            None,
+        ),
+        make_single_quant(
+            "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q4_K_XL",
+            "LayerFit-Q4_K_XL",
+            "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q4_K_XL.gguf",
+            22_833_954_944,
+            Some(false),
+        ),
+        make_single_quant(
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_XL",
+            "Q4_K_XL",
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_XL.gguf",
+            22_833_954_944,
+            None,
+        ),
+        make_single_quant(
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M",
+            "Q4_K_M",
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M.gguf",
+            24_515_137_664,
+            Some(true),
+        ),
+        make_single_quant(
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q5_K_M",
+            "Q5_K_M",
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q5_K_M.gguf",
+            26_040_169_088,
+            None,
+        ),
+        make_single_quant(
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q8_0",
+            "Q8_0",
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q8_0.gguf",
+            33_585_503_360,
+            None,
+        ),
+    ];
+    cascade3_quants.sort_by_key(|q| q.vram_bytes);
+
+    let cascade3_var = CatalogVariant {
+        repo: "netprojects/Nemotron-Labs-Cascade-3-30B-A3B-GGUF".into(),
+        publisher: "netprojects".into(),
+        variant_label: "NetProjects GGUF (Standard & LayerFit)".into(),
+        variant_note: "NetProjects imatrix & LayerFit GGUFs. Q4_K_M (24.5 GB) and LayerFit-Q4_K_XL (22.8 GB, lower KL) both fit fully in 2× Tesla P100 16 GB VRAM on PXA v5.1.0.".into(),
+        is_uncensored: false,
+        is_base_model: false,
+        companion_loras: Vec::new(),
+        quants: cascade3_quants,
+    };
+
+    let cascade3 = CatalogFamily {
+        id: "nemotron-labs-cascade-3-30b-a3b".into(),
+        name: "Nemotron-Labs-Cascade-3-30B-A3B".into(),
+        category: EngineCategory::Llm,
+        category_key: "llm".into(),
+        target_engine: None,
+        has_uncensored_variant: false,
+        architecture: "nemotron_h_moe".into(),
+        arch_summary: "Hybrid Mamba-2 + MoE Transformer (52 layers: 23 Mamba-2, 23 MoE, 6 attn)".into(),
+        params_summary: "30B total / ~3B active (128 experts, 6 active)".into(),
+        native_context: 1_048_576,
+        native_context_label: "1M tokens (1,048,576)".into(),
+        default_ctx_size: 65_536,
+        default_kv_cache: KvCacheType::Fp16,
+        kv_mib_per_1k_fp16: 6.0,
+        compute_mib_per_1k: 4.0,
+        has_ngram_streaming: false,
+        ngram_note: "Single-file Mamba-2 + MoE hybrid with tiny KV cache (~6 MiB/1K @ FP16 across 6 attention layers).".into(),
+        thinking_summary: "Yes (reasoning toggle via <think>)".into(),
+        looping_summary: "No".into(),
+        tool_calling: true,
+        license: "NVIDIA Open Model License (openmdw-1.1)".into(),
+        recommended_engines: "PXA (recommended), llama.cpp".into(),
+        summary: "NVIDIA's 30B/3B-active hybrid Mamba-2 + MoE model built for agentic coding, tool use, and reasoning with 1M context.".into(),
+        standard: cascade3_var.clone(),
+        uncensored: cascade3_var,
+    };
+
+    // 6. NemoChonk-Nano-95B-A7B-Preview (Mistral 5 Nano Preview, Unsloth Dynamic v3.1)
+    let mut nemochonk_quants = vec![
+        make_single_quant(
+            "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS",
+            "UD-IQ2_XXS",
+            "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS.gguf",
+            26_760_020_512,
+            None,
+        ),
+        make_single_quant(
+            "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL",
+            "UD-Q2_K_XL",
+            "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL.gguf",
+            38_325_811_744,
+            Some(true),
+        ),
+        make_single_quant(
+            "NemoChonk-Nano-95B-A7B-Preview-UD-IQ3_XXS",
+            "UD-IQ3_XXS",
+            "NemoChonk-Nano-95B-A7B-Preview-UD-IQ3_XXS.gguf",
+            41_400_149_536,
+            None,
+        ),
+        make_single_quant(
+            "NemoChonk-Nano-95B-A7B-Preview-UD-Q3_K_XL",
+            "UD-Q3_K_XL",
+            "NemoChonk-Nano-95B-A7B-Preview-UD-Q3_K_XL.gguf",
+            49_906_151_968,
+            None,
+        ),
+        make_split_quant(
+            "NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL",
+            "UD-Q4_K_XL",
+            vec![
+                (
+                    "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00001-of-00002.gguf",
+                    49_524_185_280,
+                    false,
+                ),
+                (
+                    "UD-Q4_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q4_K_XL-00002-of-00002.gguf",
+                    3_858_659_584,
+                    false,
+                ),
+            ],
+            None,
+        ),
+        make_split_quant(
+            "NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL",
+            "UD-Q8_K_XL",
+            vec![
+                (
+                    "UD-Q8_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00001-of-00002.gguf",
+                    49_963_182_176,
+                    false,
+                ),
+                (
+                    "UD-Q8_K_XL/NemoChonk-Nano-95B-A7B-Preview-UD-Q8_K_XL-00002-of-00002.gguf",
+                    8_061_577_568,
+                    false,
+                ),
+            ],
+            None,
+        ),
+    ];
+    nemochonk_quants.sort_by_key(|q| q.vram_bytes);
+
+    let nemochonk_var = CatalogVariant {
+        repo: "unsloth/NemoChonk-Nano-95B-A7B-Preview-GGUF".into(),
+        publisher: "unsloth".into(),
+        variant_label: "Unsloth Dynamic v3.1".into(),
+        variant_note: "Unsloth Dynamic v3.1 GGUFs. UD-IQ2_XXS (26.8 GB) fits fully in 2× P100 32 GiB VRAM; UD-Q2_K_XL (38.3 GB) partially offloads to host RAM. Needs llama.cpp b8cf501a3+ (PXA v5.1.0 does not yet support nemochonk).".into(),
+        is_uncensored: false,
+        is_base_model: false,
+        companion_loras: Vec::new(),
+        quants: nemochonk_quants,
+    };
+
+    let nemochonk = CatalogFamily {
+        id: "nemochonk-nano-95b-a7b".into(),
+        name: "NemoChonk-Nano-95B-A7B-Preview".into(),
+        category: EngineCategory::Llm,
+        category_key: "llm".into(),
+        target_engine: None,
+        has_uncensored_variant: false,
+        architecture: "nemochonk".into(),
+        arch_summary: "Hybrid GDP + MQA MoE Transformer (512 experts, 3 hyper-connection streams, multimodal)".into(),
+        params_summary: "95.2B total / 6.7B active (512 experts · text + vision)".into(),
+        native_context: 1_048_576,
+        native_context_label: "1M tokens (1,048,576)".into(),
+        default_ctx_size: 65_536,
+        default_kv_cache: KvCacheType::Fp16,
+        kv_mib_per_1k_fp16: 13.0,
+        compute_mib_per_1k: 6.0,
+        has_ngram_streaming: false,
+        ngram_note: "Unsloth Dynamic v3.1 GGUF (~13 MiB/1K KV+indexer @ FP16). Requires llama.cpp b8cf501a3+ (PXA v5.1.0 lacks nemochonk; Scream-P100 engine-m5n requires ggml-org MXFP4 + ~52 GB RAM).".into(),
+        thinking_summary: "Yes (low / high / max · default high)".into(),
+        looping_summary: "No".into(),
+        tool_calling: true,
+        license: "Mistral 5 Ecosystem Open-Weight License".into(),
+        recommended_engines: "ik_llama.cpp (recommended for P100 & CPU), llama.cpp".into(),
+        summary: "Mistral 5 Nano Preview (NemoChonk 95B/6.7B active MoE) jointly pretrained with NVIDIA — frontier coding, agentic tool use, vision, and 1M context.".into(),
+        standard: nemochonk_var.clone(),
+        uncensored: nemochonk_var,
+    };
+
     // ── STT: Whisper.cpp (official ggerganov/whisper.cpp) ──────────────────
     let make_audio_quant = |model_id: &str,
                             quant_id: &str,
@@ -2029,6 +2249,8 @@ pub(crate) fn default_catalog() -> Vec<CatalogFamily> {
         lfm3,
         inkling,
         muse_glimmer,
+        cascade3,
+        nemochonk,
         whisper_en,
         whisper_multi,
         pocket_tts,
@@ -2491,6 +2713,9 @@ impl DownloadManager {
             loop_count: None,
             extra_args: Vec::new(),
             lora_adapters: task.lora_paths.into_iter().filter(|p| p.exists()).collect(),
+            audio_cpu_only: false,
+            audio_vram_limit_mib: None,
+            audio_ram_limit_mib: None,
             confirmed: true,
         };
         on_complete(saved);
@@ -2905,6 +3130,8 @@ fn extract_quant_suffix(model_id: &str) -> String {
         "Inkling-2-Mini-",
         "Muse-Glimmer-1.5-30B-Uncensored-",
         "Muse-Glimmer-1.5-30B-",
+        "Nemotron-Labs-Cascade-3-30B-A3B-",
+        "NemoChonk-Nano-95B-A7B-Preview-",
     ] {
         if let Some(rest) = model_id.strip_prefix(prefix) {
             return rest.to_string();
@@ -2980,12 +3207,12 @@ mod tests {
     #[test]
     fn catalog_has_three_categories_and_qwen4_repair_lora() {
         let cat = default_catalog();
-        assert_eq!(cat.len(), 9);
+        assert_eq!(cat.len(), 11);
         assert_eq!(
             cat.iter()
                 .filter(|f| f.category == EngineCategory::Llm)
                 .count(),
-            4
+            6
         );
         assert_eq!(
             cat.iter()
@@ -3003,6 +3230,8 @@ mod tests {
         assert_eq!(cat[1].id, "lfm3-1.7b");
         assert_eq!(cat[2].id, "inkling-2-mini");
         assert_eq!(cat[3].id, "muse-glimmer-1.5-30b");
+        assert_eq!(cat[4].id, "nemotron-labs-cascade-3-30b-a3b");
+        assert_eq!(cat[5].id, "nemochonk-nano-95b-a7b");
         assert!(cat[0].has_ngram_streaming);
         assert!(!cat[1].has_ngram_streaming);
         assert!(!cat[2].has_ngram_streaming);
@@ -3056,6 +3285,28 @@ mod tests {
         ] {
             assert!(
                 crate::config::is_muse_glimmer_model(name),
+                "failed on {name}"
+            );
+        }
+        for name in [
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M",
+            "Nemotron-Labs-Cascade-3-30B-A3B-LayerFit-Q4_K_XL",
+            "nemotron_cascade_3_30b",
+            "cascade-3-30b-a3b",
+        ] {
+            assert!(
+                crate::config::is_nemotron_cascade3_model(name),
+                "failed on {name}"
+            );
+        }
+        for name in [
+            "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL",
+            "NemoChonk-Nano-95B-A7B-Preview-UD-IQ2_XXS",
+            "mistral-5-nano-preview",
+            "nemochonk_95b",
+        ] {
+            assert!(
+                crate::config::is_nemochonk_model(name),
                 "failed on {name}"
             );
         }

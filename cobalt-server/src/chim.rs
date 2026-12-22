@@ -211,6 +211,9 @@ pub(crate) fn resolve_chim_model(
         reasoning_effort: None,
         loop_count: None,
         lora_adapters: Vec::new(),
+        audio_cpu_only: false,
+        audio_vram_limit_mib: None,
+        audio_ram_limit_mib: None,
         confirmed: true,
     })
 }

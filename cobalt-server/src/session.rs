@@ -2,7 +2,7 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 
-use crate::config::{home_dir, EngineKind, KvCacheType};
+use crate::config::{home_dir, EngineKind, HomeCategory, KvCacheType};
 use crate::engines::BackendState;
 
 pub(crate) const WEBAPP_PORT: u16 = 9090;
@@ -28,6 +28,9 @@ pub(crate) enum SessionScreen {
     SelectContext {
         model_id: String,
     },
+    SelectAudioMemory {
+        model_id: String,
+    },
     EngramQuestion {
         model_id: String,
         start_after_save: bool,
@@ -51,6 +54,8 @@ pub(crate) struct BackendSlotSnapshot {
 pub(crate) struct SessionSnapshot {
     pub screen: SessionScreen,
     pub selected_engine: EngineKind,
+    #[serde(default)]
+    pub active_home_category: Option<HomeCategory>,
     pub selected_model_id: Option<String>,
     pub models_dir_input: String,
     pub setup_ctx_idx: usize,

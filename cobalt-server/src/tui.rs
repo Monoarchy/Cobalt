@@ -19,13 +19,16 @@ use std::time::{Duration, Instant};
 
 use crate::config::{
     default_lora_adapters_dir, default_models_dir_for_engine, discover_lora_adapters, expand_tilde,
-    EngineCategory, EngineKind, KvCacheType, NgramStorageMode, SavedModelConfig,
+    EngineCategory, EngineKind, HomeCategory, KvCacheType, NgramStorageMode, SavedModelConfig,
 };
 use crate::engines::{detect_engines, DetectedEngine};
+use crate::hwdb::{recommended_engines_for_model, ModelEngineOption};
 use crate::memdb::{
     ctx_stop_index, estimate_context_memory, estimate_context_memory_with_kv, CTX_STOPS,
 };
-use crate::models::{discover_models, format_bytes, DiscoveredModel};
+use crate::models::{
+    discover_models_for_home_category, format_bytes, DiscoveredModel,
+};
 use crate::monitor::{sample_metrics, SystemMetrics};
 use crate::proxy::AppState;
 use crate::session::{SessionScreen, SessionSnapshot};
@@ -263,6 +266,9 @@ enum Screen {
     SelectContext {
         model_id: String,
     },
+    SelectAudioMemory {
+        model_id: String,
+    },
     EngramQuestion {
         model_id: String,
         start_after_save: bool,
@@ -342,6 +348,8 @@ struct TuiApp {
     engines: Vec<DetectedEngine>,
     engine_list_state: ListState,
     selected_engine: EngineKind,
+    active_home_category: HomeCategory,
+    home_cat_state: ListState,
     models_dir_input: String,
     setup_ctx_idx: usize,
     setup_kv_cache: KvCacheType,
@@ -351,7 +359,13 @@ struct TuiApp {
     engram_list_state: ListState,
     engram_options: Vec<(String, Option<PathBuf>)>,
     config_cursor: usize,
-    launch_focus: usize, // 0 = LoRA Adapters, 1 = Back (red), 2 = Run (green)
+    launch_focus: usize, // 0 = Engine, 1 = LoRA Adapters, 2 = Back (red), 3 = Run (green)
+    launch_engine_options: Vec<ModelEngineOption>,
+    launch_engine_idx: usize,
+    audio_cpu_only: bool,
+    audio_vram_limit_mib: u64,
+    audio_ram_limit_mib: u64,
+    audio_modal_focus: usize, // 0 = Compute Mode, 1 = VRAM slider, 2 = RAM slider
     lora_available: Vec<PathBuf>,
     lora_selected: Vec<PathBuf>,
     lora_cursor: usize,
@@ -410,6 +424,9 @@ impl TuiApp {
             SessionScreen::LaunchPopup { model_id } => Screen::LaunchPopup { model_id },
             SessionScreen::LoraPicker { model_id } => Screen::LoraPicker { model_id },
             SessionScreen::SelectContext { model_id } => Screen::SelectContext { model_id },
+            SessionScreen::SelectAudioMemory { model_id } => {
+                Screen::SelectAudioMemory { model_id }
+            }
             SessionScreen::EngramQuestion {
                 model_id,
                 start_after_save,
@@ -426,6 +443,15 @@ impl TuiApp {
     fn apply_session(&mut self, snap: SessionSnapshot) {
         self.screen = Self::from_session_screen(snap.screen);
         self.selected_engine = snap.selected_engine;
+        let hc = snap
+            .active_home_category
+            .unwrap_or_else(|| HomeCategory::from_engine(snap.selected_engine));
+        self.active_home_category = hc;
+        let hc_pos = HomeCategory::all()
+            .iter()
+            .position(|c| *c == hc)
+            .unwrap_or(0);
+        self.home_cat_state.select(Some(hc_pos));
         if let Some(pos) = self
             .engines
             .iter()
@@ -485,7 +511,14 @@ impl TuiApp {
             .unwrap_or(0);
         engine_list_state.select(Some(default_eng_idx));
 
-        let models = discover_models(&cfg);
+        let active_home_category = HomeCategory::from_engine(cfg.engine);
+        let mut home_cat_state = ListState::default();
+        let hc_idx = HomeCategory::all()
+            .iter()
+            .position(|c| *c == active_home_category)
+            .unwrap_or(0);
+        home_cat_state.select(Some(hc_idx));
+        let models = discover_models_for_home_category(&cfg, active_home_category);
         let mut model_list_state = ListState::default();
         if !models.is_empty() {
             model_list_state.select(Some(0));
@@ -524,6 +557,8 @@ impl TuiApp {
             engines,
             engine_list_state,
             selected_engine,
+            active_home_category,
+            home_cat_state,
             models_dir_input,
             setup_ctx_idx: ctx_stop_index(cfg.ctx_size),
             setup_kv_cache: KvCacheType::Fp16,
@@ -533,7 +568,13 @@ impl TuiApp {
             engram_list_state: ListState::default(),
             engram_options: Vec::new(),
             config_cursor: 0,
-            launch_focus: 2,
+            launch_focus: 3,
+            launch_engine_options: Vec::new(),
+            launch_engine_idx: 0,
+            audio_cpu_only: false,
+            audio_vram_limit_mib: 0,
+            audio_ram_limit_mib: 0,
+            audio_modal_focus: 0,
             lora_available: Vec::new(),
             lora_selected: Vec::new(),
             lora_cursor: 0,
@@ -606,7 +647,7 @@ impl TuiApp {
 
     fn refresh_models(&mut self) {
         let cfg = self.state.config.read().clone();
-        self.models = discover_models(&cfg);
+        self.models = discover_models_for_home_category(&cfg, self.active_home_category);
         if self.models.is_empty() {
             self.model_list_state.select(None);
         } else if self.model_list_state.selected().is_none() {
@@ -1098,33 +1139,85 @@ async fn run_event_loop(
                             }
                         }
                         KeyCode::Up => {
-                            let i = app.engine_list_state.selected().unwrap_or(0);
-                            app.engine_list_state.select(Some(i.saturating_sub(1)));
+                            let i = app.home_cat_state.selected().unwrap_or(0);
+                            app.home_cat_state.select(Some(i.saturating_sub(1)));
                         }
                         KeyCode::Down => {
-                            let i = app.engine_list_state.selected().unwrap_or(0);
-                            let next = (i + 1).min(app.engines.len().saturating_sub(1));
-                            app.engine_list_state.select(Some(next));
+                            let i = app.home_cat_state.selected().unwrap_or(0);
+                            let next = (i + 1).min(HomeCategory::all().len().saturating_sub(1));
+                            app.home_cat_state.select(Some(next));
                         }
                         KeyCode::Enter => {
-                            if let Some(sel) = app
-                                .engine_list_state
-                                .selected()
-                                .and_then(|i| app.engines.get(i))
-                            {
-                                app.selected_engine = sel.kind;
-                                let cfg = app.state.config.read();
-                                app.models_dir_input =
-                                    if cfg.setup_complete && cfg.engine == sel.kind {
-                                        cfg.models_dir.display().to_string()
+                            let idx = app.home_cat_state.selected().unwrap_or(0);
+                            let hc = HomeCategory::all()[idx.min(HomeCategory::all().len() - 1)];
+                            let cfg_snap = app.state.config.read().clone();
+                            let all_det = detect_engines(&cfg_snap);
+                            let default_engine = match hc {
+                                HomeCategory::Llm => {
+                                    if all_det
+                                        .iter()
+                                        .any(|d| d.kind == EngineKind::Pxa && d.installed)
+                                    {
+                                        EngineKind::Pxa
                                     } else {
-                                        default_models_dir_for_engine(sel.kind)
-                                            .display()
-                                            .to_string()
-                                    };
-                                drop(cfg);
-                                app.screen = Screen::SetupModelsDir;
+                                        all_det
+                                            .iter()
+                                            .find(|d| d.installed && d.kind.is_llm())
+                                            .map_or(EngineKind::Pxa, |d| d.kind)
+                                    }
+                                }
+                                HomeCategory::Tts => {
+                                    if all_det
+                                        .iter()
+                                        .any(|d| d.kind == EngineKind::AudioCpp && d.installed)
+                                    {
+                                        EngineKind::AudioCpp
+                                    } else {
+                                        all_det
+                                            .iter()
+                                            .find(|d| {
+                                                d.installed
+                                                    && d.kind.category() == EngineCategory::Tts
+                                            })
+                                            .map_or(EngineKind::AudioCpp, |d| d.kind)
+                                    }
+                                }
+                                HomeCategory::Stt => EngineKind::Whisper,
+                                HomeCategory::ComfyUi => EngineKind::ComfyUi,
+                                HomeCategory::Image => {
+                                    if all_det
+                                        .iter()
+                                        .any(|d| d.kind == EngineKind::Forge && d.installed)
+                                    {
+                                        EngineKind::Forge
+                                    } else if all_det
+                                        .iter()
+                                        .any(|d| d.kind == EngineKind::SdCpp && d.installed)
+                                    {
+                                        EngineKind::SdCpp
+                                    } else {
+                                        EngineKind::Forge
+                                    }
+                                }
+                            };
+                            {
+                                let mut cfg = app.state.config.write();
+                                cfg.engine = default_engine;
+                                cfg.models_dir = default_models_dir_for_engine(default_engine);
+                                cfg.setup_complete = true;
+                                let _unused = cfg.ensure_models_dir();
+                                let _unused = cfg.save();
                             }
+                            app.state.supervisor.set_engine_for(default_engine);
+                            app.active_home_category = hc;
+                            app.selected_engine = default_engine;
+                            app.refresh_models();
+                            app.status_banner = format!(
+                                "{} — {} model(s) found",
+                                hc.display_name(),
+                                app.models.len()
+                            );
+                            app.screen = Screen::Dashboard;
                         }
                         _ => {}
                     },
@@ -1399,43 +1492,142 @@ async fn run_event_loop(
                         _ => {}
                     },
 
+                    Screen::SelectAudioMemory { model_id } => match key.code {
+                        KeyCode::Esc => {
+                            app.screen = Screen::Dashboard;
+                        }
+                        KeyCode::Up => {
+                            app.audio_modal_focus = app.audio_modal_focus.saturating_sub(1);
+                        }
+                        KeyCode::Down => {
+                            app.audio_modal_focus = (app.audio_modal_focus + 1).min(2);
+                        }
+                        KeyCode::Char(' ') => {
+                            if app.audio_modal_focus == 0 {
+                                app.audio_cpu_only = !app.audio_cpu_only;
+                            }
+                        }
+                        KeyCode::Left => match app.audio_modal_focus {
+                            0 => app.audio_cpu_only = !app.audio_cpu_only,
+                            1 if !app.audio_cpu_only => {
+                                app.audio_vram_limit_mib =
+                                    app.audio_vram_limit_mib.saturating_sub(512);
+                            }
+                            2 => {
+                                app.audio_ram_limit_mib =
+                                    app.audio_ram_limit_mib.saturating_sub(512);
+                            }
+                            _ => {}
+                        },
+                        KeyCode::Right => match app.audio_modal_focus {
+                            0 => app.audio_cpu_only = !app.audio_cpu_only,
+                            1 if !app.audio_cpu_only => {
+                                let max_vram: u64 = app
+                                    .metrics
+                                    .gpus
+                                    .iter()
+                                    .map(|g| g.vram_total_mib)
+                                    .sum::<u64>()
+                                    .max(16_384);
+                                app.audio_vram_limit_mib =
+                                    (app.audio_vram_limit_mib + 512).min(max_vram);
+                            }
+                            2 => {
+                                let max_ram = app.metrics.ram_total_mib.max(16_384);
+                                app.audio_ram_limit_mib =
+                                    (app.audio_ram_limit_mib + 512).min(max_ram);
+                            }
+                            _ => {}
+                        },
+                        KeyCode::Enter => {
+                            if let Some(m) = app.models.iter().find(|m| m.id == model_id).cloned() {
+                                let mut model_cfg = m.config.clone();
+                                model_cfg.audio_cpu_only = app.audio_cpu_only;
+                                model_cfg.audio_vram_limit_mib =
+                                    if app.audio_cpu_only || app.audio_vram_limit_mib == 0 {
+                                        None
+                                    } else {
+                                        Some(app.audio_vram_limit_mib)
+                                    };
+                                model_cfg.audio_ram_limit_mib = if app.audio_ram_limit_mib == 0 {
+                                    None
+                                } else {
+                                    Some(app.audio_ram_limit_mib)
+                                };
+                                {
+                                    let mut cfg = app.state.config.write();
+                                    if let Some(eng) = model_cfg.engine {
+                                        cfg.engine = eng;
+                                    }
+                                    cfg.models.insert(model_id.clone(), model_cfg.clone());
+                                    let _unused = cfg.save();
+                                }
+                                app.refresh_models();
+                                app.screen = Screen::Dashboard;
+                                app.launch_model(model_cfg).await;
+                            } else {
+                                app.screen = Screen::Dashboard;
+                            }
+                        }
+                        _ => {}
+                    },
+
                     Screen::LaunchPopup { model_id } => match key.code {
                         KeyCode::Esc => {
                             app.screen = Screen::Dashboard;
                         }
                         KeyCode::Up => {
-                            app.launch_focus = 0;
+                            app.launch_focus = app.launch_focus.saturating_sub(1);
                         }
                         KeyCode::Down => {
-                            if app.launch_focus == 0 {
-                                app.launch_focus = 2;
-                            }
+                            app.launch_focus = (app.launch_focus + 1).min(3);
                         }
                         KeyCode::Left => {
-                            if matches!(app.launch_focus, 0 | 2) {
-                                app.launch_focus = 1;
+                            if app.launch_focus == 0 && !app.launch_engine_options.is_empty() {
+                                app.launch_engine_idx = app.launch_engine_idx.saturating_sub(1);
+                            } else if matches!(app.launch_focus, 1 | 3) {
+                                app.launch_focus = 2;
                             }
                         }
                         KeyCode::Right => {
-                            if matches!(app.launch_focus, 0 | 1) {
-                                app.launch_focus = 2;
+                            if app.launch_focus == 0 && !app.launch_engine_options.is_empty() {
+                                app.launch_engine_idx = (app.launch_engine_idx + 1)
+                                    .min(app.launch_engine_options.len().saturating_sub(1));
+                            } else if matches!(app.launch_focus, 1 | 2) {
+                                app.launch_focus = 3;
+                            }
+                        }
+                        KeyCode::Char('e' | 'E') => {
+                            if !app.launch_engine_options.is_empty() {
+                                app.launch_engine_idx =
+                                    (app.launch_engine_idx + 1) % app.launch_engine_options.len();
                             }
                         }
                         KeyCode::Tab => {
-                            app.launch_focus = (app.launch_focus + 1) % 3;
+                            app.launch_focus = (app.launch_focus + 1) % 4;
                         }
                         KeyCode::Enter => match app.launch_focus {
                             0 => {
+                                if !app.launch_engine_options.is_empty() {
+                                    app.launch_engine_idx = (app.launch_engine_idx + 1)
+                                        % app.launch_engine_options.len();
+                                }
+                            }
+                            1 => {
                                 let cfg = app.state.config.read().clone();
                                 app.lora_available = discover_lora_adapters(&cfg);
                                 app.lora_cursor = 0;
                                 app.screen = Screen::LoraPicker { model_id };
                             }
-                            1 => {
+                            2 => {
                                 app.screen = Screen::Dashboard;
                             }
                             _ => {
-                                // Persist selected LoRA adapters on model config before launching
+                                let chosen_engine = app
+                                    .launch_engine_options
+                                    .get(app.launch_engine_idx)
+                                    .map(|o| o.engine);
+                                // Persist selected engine & LoRA adapters on model config before launching
                                 {
                                     let mut cfg = app.state.config.write();
                                     if let Some(m) = app.models.iter().find(|m| m.id == model_id) {
@@ -1444,10 +1636,21 @@ async fn run_event_loop(
                                             .get(&model_id)
                                             .cloned()
                                             .unwrap_or_else(|| m.config.clone());
+                                        if let Some(eng) = chosen_engine {
+                                            if entry.engine.is_some() && entry.engine != Some(eng) {
+                                                entry.extra_args.clear();
+                                            }
+                                            entry.engine = Some(eng);
+                                            cfg.engine = eng;
+                                        }
                                         entry.lora_adapters.clone_from(&app.lora_selected);
                                         cfg.models.insert(model_id.clone(), entry);
                                         let _unused = cfg.save();
                                     }
+                                }
+                                if let Some(eng) = chosen_engine {
+                                    app.selected_engine = eng;
+                                    app.state.supervisor.set_engine_for(eng);
                                 }
                                 app.refresh_models();
                                 if let Some(m) =
@@ -1698,10 +1901,39 @@ async fn run_event_loop(
                                     {
                                         let cfg = app.state.config.read().clone();
                                         let model_engine = m.config.engine.unwrap_or(cfg.engine);
-                                        if model_engine.is_llm() {
+                                        let is_audio = matches!(
+                                            app.active_home_category,
+                                            HomeCategory::Tts | HomeCategory::Stt
+                                        ) || matches!(
+                                            model_engine.category(),
+                                            EngineCategory::Tts | EngineCategory::Stt
+                                        );
+                                        let is_llm = app.active_home_category == HomeCategory::Llm
+                                            || model_engine.is_llm();
+                                        if is_audio {
+                                            app.metrics = sample_metrics();
+                                            app.audio_cpu_only = m.config.audio_cpu_only;
+                                            app.audio_vram_limit_mib =
+                                                m.config.audio_vram_limit_mib.unwrap_or(0);
+                                            app.audio_ram_limit_mib =
+                                                m.config.audio_ram_limit_mib.unwrap_or(0);
+                                            app.audio_modal_focus = 0;
+                                            app.screen =
+                                                Screen::SelectAudioMemory { model_id: m.id };
+                                        } else if is_llm {
+                                            let all_det = detect_engines(&cfg);
+                                            app.launch_engine_options =
+                                                recommended_engines_for_model(
+                                                    &app.hw,
+                                                    &m.id,
+                                                    &m.path,
+                                                    m.size_bytes,
+                                                    &all_det,
+                                                );
+                                            app.launch_engine_idx = 0;
                                             app.lora_available = discover_lora_adapters(&cfg);
                                             app.lora_selected.clone_from(&m.config.lora_adapters);
-                                            app.launch_focus = 2; // Highlight green Run button by default
+                                            app.launch_focus = 3; // Highlight green Run button by default
                                             app.screen = Screen::LaunchPopup { model_id: m.id };
                                         } else {
                                             app.launch_model(m.config).await;
@@ -1965,6 +2197,10 @@ fn render(frame: &mut Frame<'_>, app: &mut TuiApp) {
             render_dashboard(frame, chunks[1], app);
             render_select_context_modal(frame, area, app, &model_id);
         }
+        Screen::SelectAudioMemory { model_id } => {
+            render_dashboard(frame, chunks[1], app);
+            render_select_audio_memory_modal(frame, area, app, &model_id);
+        }
         Screen::EngramQuestion { model_id, .. } => {
             render_dashboard(frame, chunks[1], app);
             render_engram_modal(frame, area, app, &model_id);
@@ -2152,7 +2388,7 @@ fn render_header(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
 fn render_setup_engine(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     let block = Block::default()
         .title(Span::styled(
-            " Step 1 / 2 — Select Inference Engine ",
+            " Home — Choose a Category ",
             Style::default()
                 .fg(COLOR_PRIMARY)
                 .add_modifier(Modifier::BOLD),
@@ -2174,86 +2410,68 @@ fn render_setup_engine(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
 
     let intro = Paragraph::new(vec![
         Line::from(Span::styled(
-            "Choose which inference engine Cobalt Server should drive:",
+            "Choose a category — LLMs pick model first, then recommended engine:",
             Style::default().fg(COLOR_TEXT),
         )),
         Line::from(Span::styled(
-            "(Showing installed engines — category and serving port shown on the right.)",
+            "(ComfyUI is its own category for quick access alongside LLMs, TTS, STT, and Image Gen.)",
             Style::default().fg(COLOR_TEXT_MUTED),
         )),
     ]);
     frame.render_widget(intro, chunks[0]);
 
-    let max_name_len = app
-        .engines
+    let cfg = app.state.config.read().clone();
+    let cats = HomeCategory::all();
+    let items: Vec<ListItem<'_>> = cats
         .iter()
-        .map(|e| e.kind.display_name().len())
-        .max()
-        .unwrap_or(42);
-
-    let selected_engine_idx = app.engine_list_state.selected();
-    let mut items: Vec<ListItem<'_>> = Vec::new();
-    let mut display_selected: Option<usize> = None;
-    let mut last_cat: Option<EngineCategory> = None;
-
-    for (idx, e) in app.engines.iter().enumerate() {
-        let cat = e.kind.category();
-        let cat_color = match cat {
-            EngineCategory::Llm => COLOR_PRIMARY,
-            EngineCategory::Stt => COLOR_WARNING,
-            EngineCategory::Tts => Color::Magenta,
-            EngineCategory::Image => Color::Yellow,
-        };
-        if last_cat != Some(cat) {
-            if last_cat.is_some() {
-                items.push(ListItem::new(Line::from("")));
-            }
-            let title = match cat {
-                EngineCategory::Llm => "── LLM — Large Language Models (:8080) ──",
-                EngineCategory::Tts => "── TTS — Text-to-Speech & Audio (:8082) ──",
-                EngineCategory::Stt => "── STT — Speech-to-Text (:8081) ──",
-                EngineCategory::Image => "── IMG — Image Generation (:8083) ──",
+        .map(|&hc| {
+            let slot_cat = hc.engine_category();
+            let slot = app.state.supervisor.state_for(slot_cat);
+            let running = slot.running
+                && match hc {
+                    HomeCategory::ComfyUi => slot.engine == EngineKind::ComfyUi,
+                    HomeCategory::Image => slot.engine != EngineKind::ComfyUi,
+                    _ => true,
+                };
+            let count = discover_models_for_home_category(&cfg, hc).len();
+            let cat_color = match hc {
+                HomeCategory::Llm => COLOR_PRIMARY,
+                HomeCategory::Tts => Color::Magenta,
+                HomeCategory::Stt => COLOR_WARNING,
+                HomeCategory::ComfyUi | HomeCategory::Image => Color::Yellow,
             };
-            items.push(ListItem::new(Line::from(Span::styled(
-                title,
-                Style::default().fg(cat_color).add_modifier(Modifier::BOLD),
-            ))));
-            last_cat = Some(cat);
-        }
-        if selected_engine_idx == Some(idx) {
-            display_selected = Some(items.len());
-        }
-        let badge = if e.installed {
-            Span::styled(
-                "[INSTALLED] ",
-                Style::default()
-                    .fg(COLOR_SUCCESS)
-                    .add_modifier(Modifier::BOLD),
-            )
-        } else {
-            Span::styled("[not found] ", Style::default().fg(COLOR_TEXT_MUTED))
-        };
-        let padded_name = format!(
-            "{:<width$}",
-            e.kind.display_name(),
-            width = max_name_len + 2
-        );
-        items.push(ListItem::new(Line::from(vec![
-            Span::raw("  "),
-            badge,
-            Span::styled(
-                padded_name,
-                Style::default().fg(COLOR_TEXT).add_modifier(Modifier::BOLD),
-            ),
-            Span::styled(
-                format!("— {}", e.detail),
-                Style::default().fg(COLOR_TEXT_MUTED),
-            ),
-        ])));
-    }
+            let status_span = if running {
+                Span::styled(
+                    format!(
+                        "● RUNNING ({})  ",
+                        slot.model_id.as_deref().unwrap_or("active")
+                    ),
+                    Style::default()
+                        .fg(COLOR_SUCCESS)
+                        .add_modifier(Modifier::BOLD),
+                )
+            } else {
+                Span::styled(
+                    format!("{count} model{}  ", if count == 1 { "" } else { "s" }),
+                    Style::default().fg(COLOR_TEXT_MUTED),
+                )
+            };
+            ListItem::new(Line::from(vec![
+                Span::styled(
+                    format!("{:<18}", format!("{} :{}", hc.display_name(), hc.port())),
+                    Style::default().fg(cat_color).add_modifier(Modifier::BOLD),
+                ),
+                Span::raw("  "),
+                status_span,
+                Span::styled(
+                    format!("— {}", hc.subtitle()),
+                    Style::default().fg(COLOR_TEXT_MUTED),
+                ),
+            ]))
+        })
+        .collect();
 
-    let mut render_state = ListState::default();
-    render_state.select(display_selected);
+    let mut render_state = app.home_cat_state.clone();
     let list = List::new(items).highlight_symbol("▶ ").highlight_style(
         Style::default()
             .fg(COLOR_PRIMARY)
@@ -2262,7 +2480,7 @@ fn render_setup_engine(frame: &mut Frame<'_>, area: Rect, app: &TuiApp) {
     frame.render_stateful_widget(list, chunks[1], &mut render_state);
 
     let hints = Paragraph::new(
-        "[↑/↓] Choose Engine   [Enter] Continue   [i] Hardware & Install Engines   [Esc/q] Cancel",
+        "[↑/↓] Choose Category   [Enter] Open   [i] Hardware & Install Engines   [Esc/q] Cancel",
     )
     .style(Style::default().fg(COLOR_TEXT_MUTED));
     frame.render_widget(hints, chunks[2]);
@@ -3761,12 +3979,12 @@ fn render_exit_confirm_modal(frame: &mut Frame<'_>, area: Rect) {
     reason = "Cohesive ratatui launch-popup modal renderer"
 )]
 fn render_launch_popup_modal(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, model_id: &str) {
-    let popup = centered_rect(68, 12, area);
+    let popup = centered_rect(76, 16, area);
     frame.render_widget(Clear, popup);
 
     let block = Block::default()
         .title(Span::styled(
-            " Launch Model ",
+            " Launch Model — Select Engine ",
             Style::default()
                 .fg(COBALT_WORD_COLOR)
                 .add_modifier(Modifier::BOLD),
@@ -3792,9 +4010,50 @@ fn render_launch_popup_modal(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, mo
         }
     };
 
-    let lora_focused = app.launch_focus == 0;
-    let back_focused = app.launch_focus == 1;
-    let run_focused = app.launch_focus == 2;
+    let eng_focused = app.launch_focus == 0;
+    let lora_focused = app.launch_focus == 1;
+    let back_focused = app.launch_focus == 2;
+    let run_focused = app.launch_focus == 3;
+
+    let sel_opt = app.launch_engine_options.get(app.launch_engine_idx);
+    let eng_label = sel_opt.map_or_else(
+        || app.selected_engine.display_name().to_string(),
+        |o| {
+            if o.recommended {
+                format!("★ {} [RECOMMENDED]", o.display_name)
+            } else {
+                o.display_name.clone()
+            }
+        },
+    );
+
+    let eng_line = if eng_focused {
+        Line::from(vec![
+            Span::styled(
+                " ▸ Engine:        ",
+                Style::default()
+                    .fg(COBALT_WORD_COLOR)
+                    .add_modifier(Modifier::BOLD),
+            ),
+            Span::styled(
+                format!(" {eng_label} "),
+                Style::default()
+                    .fg(COLOR_BG)
+                    .bg(COBALT_WORD_COLOR)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])
+    } else {
+        Line::from(vec![
+            Span::styled("   Engine:        ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled(
+                eng_label,
+                Style::default()
+                    .fg(COLOR_SUCCESS)
+                    .add_modifier(Modifier::BOLD),
+            ),
+        ])
+    };
 
     let lora_line = if lora_focused {
         Line::from(vec![
@@ -3860,10 +4119,17 @@ fn render_launch_popup_modal(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, mo
         )
     };
 
+    let flags_text = sel_opt
+        .map(|o| format!("   Flags: {}", o.flags_summary))
+        .unwrap_or_default();
+    let reason_text = sel_opt
+        .map(|o| format!("   Note:  {}", o.reason))
+        .unwrap_or_default();
+
     let lines = vec![
         Line::from(""),
         Line::from(vec![
-            Span::styled("   Model: ", Style::default().fg(COLOR_TEXT_MUTED)),
+            Span::styled("   Model:         ", Style::default().fg(COLOR_TEXT_MUTED)),
             Span::styled(
                 model_id.to_string(),
                 Style::default()
@@ -3872,11 +4138,14 @@ fn render_launch_popup_modal(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, mo
             ),
         ]),
         Line::from(""),
-        lora_line,
+        eng_line,
         Line::from(Span::styled(
-            "   (Navigate to LoRA Adapters and press Enter to pick adapters)",
+            reason_text,
             Style::default().fg(COLOR_TEXT_MUTED),
         )),
+        Line::from(Span::styled(flags_text, Style::default().fg(COLOR_INFO))),
+        Line::from(""),
+        lora_line,
         Line::from(""),
         Line::from(vec![
             Span::raw("              "),
@@ -3886,13 +4155,138 @@ fn render_launch_popup_modal(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, mo
         ]),
         Line::from(""),
         Line::from(Span::styled(
-            "↑/↓/←/→ or Tab: navigate   Enter: select   Esc: cancel",
+            "↑/↓: focus   ←/→/e: switch engine   Enter: select/run   Esc: cancel",
             Style::default().fg(COLOR_TEXT_MUTED),
         )),
     ];
 
     let p = Paragraph::new(lines).wrap(Wrap { trim: false });
     frame.render_widget(p, inner);
+}
+
+fn render_select_audio_memory_modal(
+    frame: &mut Frame<'_>,
+    area: Rect,
+    app: &TuiApp,
+    model_id: &str,
+) {
+    let popup = centered_rect(76, 17, area);
+    frame.render_widget(Clear, popup);
+    let block = Block::default()
+        .title(Span::styled(
+            format!(" Audio Compute & Memory — {model_id} "),
+            Style::default()
+                .fg(COLOR_ACCENT)
+                .add_modifier(Modifier::BOLD),
+        ))
+        .borders(Borders::ALL)
+        .border_style(Style::default().fg(COLOR_ACCENT))
+        .style(Style::default().bg(COLOR_BG_PANEL).fg(COLOR_TEXT));
+    let inner = block.inner(popup);
+    frame.render_widget(block, popup);
+
+    let mode_lbl = if app.audio_cpu_only {
+        "CPU Only (System RAM — 0 MiB GPU VRAM)"
+    } else {
+        "GPU (VRAM)"
+    };
+    let fmt_budget = |v: u64| {
+        if v == 0 {
+            "Auto (no explicit cap)".to_string()
+        } else {
+            format_mib_gib(v)
+        }
+    };
+    let focus_line = |idx: usize, label: &str, val: String, color: Color| {
+        let active = app.audio_modal_focus == idx;
+        Line::from(vec![
+            Span::styled(
+                if active {
+                    format!(" ▸ {label:<16} ")
+                } else {
+                    format!("   {label:<16} ")
+                },
+                Style::default()
+                    .fg(if active { color } else { COLOR_TEXT_MUTED })
+                    .add_modifier(if active {
+                        Modifier::BOLD
+                    } else {
+                        Modifier::empty()
+                    }),
+            ),
+            Span::styled(
+                val,
+                Style::default().fg(color).add_modifier(Modifier::BOLD),
+            ),
+        ])
+    };
+
+    let vram_text = if app.audio_cpu_only {
+        "0 MiB (GPU VRAM untouched)".to_string()
+    } else {
+        fmt_budget(app.audio_vram_limit_mib)
+    };
+    let vram_used: u64 = app.metrics.gpus.iter().map(|g| g.vram_used_mib).sum();
+    let vram_total: u64 = app.metrics.gpus.iter().map(|g| g.vram_total_mib).sum();
+
+    let lines = vec![
+        Line::from(""),
+        focus_line(
+            0,
+            "Compute Mode:",
+            mode_lbl.to_string(),
+            if app.audio_cpu_only {
+                COLOR_SUCCESS
+            } else {
+                COLOR_PRIMARY
+            },
+        ),
+        Line::from(""),
+        focus_line(
+            1,
+            "GPU VRAM Limit:",
+            vram_text,
+            if app.audio_cpu_only {
+                COLOR_TEXT_MUTED
+            } else {
+                COLOR_PRIMARY
+            },
+        ),
+        Line::from(Span::styled(
+            format!(
+                "                    Live VRAM: {} / {}",
+                format_mib_gib(vram_used),
+                format_mib_gib(vram_total)
+            ),
+            Style::default().fg(COLOR_TEXT_MUTED),
+        )),
+        Line::from(""),
+        focus_line(
+            2,
+            "System RAM Limit:",
+            fmt_budget(app.audio_ram_limit_mib),
+            COLOR_WARNING,
+        ),
+        Line::from(Span::styled(
+            format!(
+                "                    Live RAM:  {} / {}",
+                format_mib_gib(app.metrics.ram_used_mib),
+                format_mib_gib(app.metrics.ram_total_mib)
+            ),
+            Style::default().fg(COLOR_TEXT_MUTED),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "Saved per model — run audio on CPU/RAM to keep 100% VRAM free for LLMs.",
+            Style::default().fg(COLOR_TEXT_MUTED),
+        )),
+        Line::from(""),
+        Line::from(Span::styled(
+            "[↑/↓] Focus  [←/→/Space] Toggle/Adjust (512 MiB)  [Enter] Launch  [Esc] Cancel",
+            Style::default().fg(COLOR_TEXT_MUTED),
+        )),
+    ];
+    frame.render_widget(Paragraph::new(lines).wrap(Wrap { trim: false }), inner);
 }
 
 fn render_lora_picker(frame: &mut Frame<'_>, area: Rect, app: &TuiApp, model_id: &str) {

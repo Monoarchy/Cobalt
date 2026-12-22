@@ -1,0 +1,381 @@
+name: Build Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      tag:
+        description: "Release tag to build and attach assets to"
+        required: true
+        default: "v0.1"
+  push:
+    tags:
+      - "v*"
+
+permissions:
+  contents: write
+
+jobs:
+  ensure-release:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Ensure GitHub Release exists
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          if ! gh release view "${TAG}" --repo "${GITHUB_REPOSITORY}" >/dev/null 2>&1; then
+            cat > /tmp/release-notes.md <<'EOF'
+          ## Cobalt ${{ env.TAG }}
+
+          - **Category-First Home**: LLMs (`:8080`), Text-to-Speech (`:8082`), Speech-to-Text (`:8081`), **ComfyUI** (`:8083`), and Image Generation (`:8083`).
+          - **Model-First Engine Selection**: Pick a model first, then select the recommended engine at the top (Scream-P100 for Inkling-2-Mini, PXA for most NVIDIA/CUDA LLMs, **MLX** for Apple Silicon M-series Macs, and **ik_llama.cpp** for Intel Macs).
+          - **TTS/STT Compute & Memory Allocation**: Choose GPU (VRAM) or CPU-only (System RAM) with explicit VRAM/RAM allocation sliders so you can keep GPU VRAM free for LLMs.
+          - **Unified Monorepo Release**: Bundles both `cobalt-server` and `cobalt` (`cobalt-bin` agent).
+          - **PEMS v1 Addon**: Pinecone Embodied Mind bridge addon (`:8087`).
+
+          ### Assets
+          - **macOS Apple Silicon (M-series, MLX)**: `Cobalt-${TAG}-macos-arm64.dmg`
+          - **macOS Intel (x86_64, `ik_llama.cpp`)**: `Cobalt-${TAG}-macos-x86_64.dmg`
+          - **Debian / Ubuntu (x86_64)**: `cobalt_*.deb`, `cobalt-${TAG}-debian-x86_64.tar.gz`, `cobalt-${TAG}-debian-x86_64-headless.tar.gz`
+          - **Arch Linux (x86_64)**: `cobalt-${TAG}-arch-x86_64.tar.gz`, `cobalt-${TAG}-arch-x86_64-headless.tar.gz`
+          EOF
+            sed -i "s/\${TAG}/${TAG}/g" /tmp/release-notes.md
+            gh release create "${TAG}" \
+              --repo "${GITHUB_REPOSITORY}" \
+              --title "Cobalt ${TAG}" \
+              --notes-file /tmp/release-notes.md
+          fi
+
+  build-debian:
+    needs: ensure-release
+    runs-on: ubuntu-24.04
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Install GTK3 and WebKit2GTK dev dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config \
+            libgtk-3-dev \
+            libwebkit2gtk-4.1-dev \
+            file
+
+      - name: Disable vendored-sources config for CI
+        run: rm -f cobalt-server/.cargo/config.toml cobalt-agent/.cargo/config.toml
+
+      - name: Build cobalt-server (headless & GUI)
+        working-directory: cobalt-server
+        run: |
+          mkdir -p ../dist
+          cargo build --release
+          install -m 755 target/release/cobalt-server ../dist/cobalt-server-headless
+          cargo build --release --features gui
+          install -m 755 target/release/cobalt-server ../dist/cobalt-server-gui
+
+      - name: Build cobalt-agent (opencode-cli)
+        working-directory: cobalt-agent
+        run: |
+          cargo build --release -p opencode-cli
+          install -m 755 target/release/opencode ../dist/cobalt-bin
+
+      - name: Package Debian tar.gz and .deb
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          RAW_VER="${TAG#v}"
+          if echo "${RAW_VER}" | grep -qE '^[0-9]+\.[0-9]+$'; then
+            DEB_VER="${RAW_VER}.0"
+          else
+            DEB_VER="${RAW_VER}"
+          fi
+
+          cat > dist/cobalt <<'EOF'
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          BIN_SRC="$DIR/cobalt-bin"
+          case "${1:-}" in
+            serve|run|tui|mini|web|acp|session|stats|db|config|auth|agent|debug|mcp|export|import|upgrade|uninstall|github|models|generate|version|attach)
+              exec "$BIN_SRC" "$@"
+              ;;
+            -v|--version)
+              exec "$BIN_SRC" version
+              ;;
+            *)
+              exec "$BIN_SRC" tui "$@"
+              ;;
+          esac
+          EOF
+          chmod +x dist/cobalt
+
+          # 1. GUI tarball
+          PKG="cobalt-${TAG}-debian-x86_64"
+          mkdir -p "dist/${PKG}"
+          install -m 755 dist/cobalt-server-gui "dist/${PKG}/cobalt-server"
+          install -m 755 dist/cobalt-bin "dist/${PKG}/cobalt-bin"
+          install -m 755 dist/cobalt "dist/${PKG}/cobalt"
+          cp cobalt-server/packaging/linux/cobalt-server.desktop "dist/${PKG}/"
+          cp cobalt-server/assets/cobalt-icon.svg cobalt-server/assets/cobalt-icon-256.png README.md LICENSE "dist/${PKG}/"
+          tar -czf "dist/${PKG}.tar.gz" -C dist "${PKG}"
+
+          # 2. Headless tarball
+          HPKG="cobalt-${TAG}-debian-x86_64-headless"
+          mkdir -p "dist/${HPKG}"
+          install -m 755 dist/cobalt-server-headless "dist/${HPKG}/cobalt-server"
+          install -m 755 dist/cobalt-bin "dist/${HPKG}/cobalt-bin"
+          install -m 755 dist/cobalt "dist/${HPKG}/cobalt"
+          cp README.md LICENSE "dist/${HPKG}/"
+          tar -czf "dist/${HPKG}.tar.gz" -C dist "${HPKG}"
+
+          # 3. Debian/Ubuntu .deb
+          DEB_DIR="dist/deb-root"
+          mkdir -p \
+            "${DEB_DIR}/DEBIAN" \
+            "${DEB_DIR}/usr/bin" \
+            "${DEB_DIR}/usr/share/applications" \
+            "${DEB_DIR}/usr/share/icons/hicolor/scalable/apps" \
+            "${DEB_DIR}/usr/share/icons/hicolor/256x256/apps"
+          install -m 755 dist/cobalt-server-gui "${DEB_DIR}/usr/bin/cobalt-server"
+          install -m 755 dist/cobalt-bin "${DEB_DIR}/usr/bin/cobalt-bin"
+          install -m 755 dist/cobalt "${DEB_DIR}/usr/bin/cobalt"
+          install -m 644 cobalt-server/packaging/linux/cobalt-server.desktop "${DEB_DIR}/usr/share/applications/cobalt-server.desktop"
+          install -m 644 cobalt-server/assets/cobalt-icon.svg "${DEB_DIR}/usr/share/icons/hicolor/scalable/apps/cobalt-server.svg"
+          install -m 644 cobalt-server/assets/cobalt-icon-256.png "${DEB_DIR}/usr/share/icons/hicolor/256x256/apps/cobalt-server.png"
+          cat > "${DEB_DIR}/DEBIAN/control" <<EOF
+          Package: cobalt
+          Version: ${DEB_VER}
+          Section: utils
+          Priority: optional
+          Architecture: amd64
+          Depends: libc6 (>= 2.34), libgtk-3-0t64 | libgtk-3-0, libwebkit2gtk-4.1-0
+          Maintainer: Monoarchy <noreply@github.com>
+          Description: Cobalt — Local AI inference server, OpenAI proxy, TUI, WebApp, GUI, and coding agent
+          EOF
+          dpkg-deb --build --root-owner-group "${DEB_DIR}" "dist/cobalt_${DEB_VER}_amd64.deb"
+
+          (
+            cd dist
+            sha256sum \
+              "${PKG}.tar.gz" \
+              "${HPKG}.tar.gz" \
+              "cobalt_${DEB_VER}_amd64.deb" \
+              > SHA256SUMS-debian.txt
+          )
+
+      - name: Upload Debian assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          RAW_VER="${TAG#v}"
+          if echo "${RAW_VER}" | grep -qE '^[0-9]+\.[0-9]+$'; then
+            DEB_VER="${RAW_VER}.0"
+          else
+            DEB_VER="${RAW_VER}"
+          fi
+          gh release upload "${TAG}" \
+            "dist/cobalt-${TAG}-debian-x86_64.tar.gz" \
+            "dist/cobalt-${TAG}-debian-x86_64-headless.tar.gz" \
+            "dist/cobalt_${DEB_VER}_amd64.deb" \
+            "dist/SHA256SUMS-debian.txt" \
+            --clobber
+
+  build-arch:
+    needs: ensure-release
+    runs-on: ubuntu-24.04
+    container:
+      image: archlinux:latest
+    steps:
+      - name: Install Arch build dependencies
+        run: |
+          pacman -Syu --noconfirm \
+            base-devel \
+            rust \
+            pkgconf \
+            gtk3 \
+            webkit2gtk-4.1 \
+            openssl \
+            git \
+            python \
+            nodejs \
+            github-cli
+
+      - uses: actions/checkout@v4
+
+      - name: Disable vendored-sources config for CI
+        run: rm -f cobalt-server/.cargo/config.toml cobalt-agent/.cargo/config.toml
+
+      - name: Build cobalt-server (headless & GUI)
+        working-directory: cobalt-server
+        run: |
+          mkdir -p ../dist
+          cargo build --release
+          install -m 755 target/release/cobalt-server ../dist/cobalt-server-headless
+          cargo build --release --features gui
+          install -m 755 target/release/cobalt-server ../dist/cobalt-server-gui
+
+      - name: Build cobalt-agent (opencode-cli)
+        working-directory: cobalt-agent
+        run: |
+          cargo build --release -p opencode-cli
+          install -m 755 target/release/opencode ../dist/cobalt-bin
+
+      - name: Package Arch Linux tar.gz
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          cat > dist/cobalt <<'EOF'
+          #!/usr/bin/env bash
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          BIN_SRC="$DIR/cobalt-bin"
+          case "${1:-}" in
+            serve|run|tui|mini|web|acp|session|stats|db|config|auth|agent|debug|mcp|export|import|upgrade|uninstall|github|models|generate|version|attach)
+              exec "$BIN_SRC" "$@"
+              ;;
+            -v|--version)
+              exec "$BIN_SRC" version
+              ;;
+            *)
+              exec "$BIN_SRC" tui "$@"
+              ;;
+          esac
+          EOF
+          chmod +x dist/cobalt
+
+          PKG="cobalt-${TAG}-arch-x86_64"
+          mkdir -p "dist/${PKG}"
+          install -m 755 dist/cobalt-server-gui "dist/${PKG}/cobalt-server"
+          install -m 755 dist/cobalt-bin "dist/${PKG}/cobalt-bin"
+          install -m 755 dist/cobalt "dist/${PKG}/cobalt"
+          cp cobalt-server/packaging/linux/cobalt-server.desktop "dist/${PKG}/"
+          cp cobalt-server/assets/cobalt-icon.svg cobalt-server/assets/cobalt-icon-256.png README.md LICENSE "dist/${PKG}/"
+          tar -czf "dist/${PKG}.tar.gz" -C dist "${PKG}"
+
+          HPKG="cobalt-${TAG}-arch-x86_64-headless"
+          mkdir -p "dist/${HPKG}"
+          install -m 755 dist/cobalt-server-headless "dist/${HPKG}/cobalt-server"
+          install -m 755 dist/cobalt-bin "dist/${HPKG}/cobalt-bin"
+          install -m 755 dist/cobalt "dist/${HPKG}/cobalt"
+          cp README.md LICENSE "dist/${HPKG}/"
+          tar -czf "dist/${HPKG}.tar.gz" -C dist "${HPKG}"
+
+          (
+            cd dist
+            sha256sum "${PKG}.tar.gz" "${HPKG}.tar.gz" > SHA256SUMS-arch.txt
+          )
+
+      - name: Upload Arch assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          gh release upload "${TAG}" \
+            "dist/cobalt-${TAG}-arch-x86_64.tar.gz" \
+            "dist/cobalt-${TAG}-arch-x86_64-headless.tar.gz" \
+            "dist/SHA256SUMS-arch.txt" \
+            --clobber
+
+  build-macos:
+    needs: ensure-release
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-15
+            arch: arm64
+            target: aarch64-apple-darwin
+          - os: macos-15-intel
+            arch: x86_64
+            target: x86_64-apple-darwin
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+
+      - name: Disable vendored-sources config for CI
+        run: rm -f cobalt-server/.cargo/config.toml cobalt-agent/.cargo/config.toml
+
+      - name: Build cobalt-server (release + GUI)
+        working-directory: cobalt-server
+        run: cargo build --release --features gui --target ${{ matrix.target }}
+
+      - name: Build cobalt-agent (opencode-cli)
+        working-directory: cobalt-agent
+        run: cargo build --release -p opencode-cli --target ${{ matrix.target }}
+
+      - name: Package macOS .dmg app bundle
+        env:
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          set -euo pipefail
+          VER="${TAG#v}"
+          SERVER_BIN="cobalt-server/target/${{ matrix.target }}/release/cobalt-server"
+          AGENT_BIN="cobalt-agent/target/${{ matrix.target }}/release/opencode"
+
+          DMG_ROOT="dist/dmg-root"
+          APP="${DMG_ROOT}/Cobalt Server.app"
+          mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
+          install -m 755 "${SERVER_BIN}" "${APP}/Contents/MacOS/cobalt-server"
+          install -m 755 "${AGENT_BIN}" "${APP}/Contents/MacOS/cobalt-bin"
+
+          cat > "${APP}/Contents/MacOS/cobalt-server-gui" <<'EOF'
+          #!/bin/sh
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          exec "$DIR/cobalt-server" --gui "$@"
+          EOF
+          chmod +x "${APP}/Contents/MacOS/cobalt-server-gui"
+
+          cat > "${APP}/Contents/MacOS/cobalt" <<'EOF'
+          #!/bin/sh
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          BIN_SRC="$DIR/cobalt-bin"
+          case "${1:-}" in
+            serve|run|tui|mini|web|acp|session|stats|db|config|auth|agent|debug|mcp|export|import|upgrade|uninstall|github|models|generate|version|attach)
+              exec "$BIN_SRC" "$@"
+              ;;
+            -v|--version)
+              exec "$BIN_SRC" version
+              ;;
+            *)
+              exec "$BIN_SRC" tui "$@"
+              ;;
+          esac
+          EOF
+          chmod +x "${APP}/Contents/MacOS/cobalt"
+
+          sed "s/@VERSION@/${VER}/g" cobalt-server/packaging/macos/Info.plist.in > "${APP}/Contents/Info.plist"
+          python3 cobalt-server/packaging/gen_icons.py iconset dist/AppIcon.iconset
+          iconutil -c icns dist/AppIcon.iconset -o "${APP}/Contents/Resources/AppIcon.icns"
+
+          codesign --force --deep --sign - "${APP}"
+          ln -s /Applications "${DMG_ROOT}/Applications"
+
+          DMG="Cobalt-${TAG}-macos-${{ matrix.arch }}.dmg"
+          hdiutil create -volname "Cobalt" -srcfolder "${DMG_ROOT}" -ov -format UDZO "dist/${DMG}"
+
+          (
+            cd dist
+            shasum -a 256 "${DMG}" > "${DMG}.sha256"
+          )
+
+      - name: Upload macOS assets to GitHub Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          TAG: ${{ inputs.tag || github.ref_name }}
+        run: |
+          DMG="Cobalt-${TAG}-macos-${{ matrix.arch }}.dmg"
+          gh release upload "${TAG}" \
+            "dist/${DMG}" \
+            "dist/${DMG}.sha256" \
+            --clobber

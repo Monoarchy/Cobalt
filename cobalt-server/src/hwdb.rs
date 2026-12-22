@@ -1,7 +1,7 @@
 use anyhow::Result;
 use rusqlite::{params, Connection};
 use serde::{Deserialize, Serialize};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -859,6 +859,86 @@ fn seed_hw_rules(conn: &Connection) -> Result<()> {
             "Benchmarked PXA 2×P100 (Muse Glimmer 1.5 30B Q4_K_M): 141.05 pp / 19.31 tg, 18,940 MiB; PXQ4 requant 213.65 pp (+51.5%) / 22.93 tg (+18.7%), 17,326 MiB. PXA v5.1.0 refuses -sm tensor for muse-glimmer (no split builder), so layer split + FA + b2048/ub1024 wins; -fa off -8% tg, larger b/ub no gain",
         ),
         (
+            "nemotron-labs-cascade-3",
+            "pascal_p100",
+            "pxa",
+            0,
+            0,
+            "999",
+            "-b 2048 -ub 1024 -fa on",
+            "2× P100 PXA (nemotron_h_moe): Q4_K_M (24.5 GB) / LayerFit-Q4_K_XL (22.8 GB) fit fully in 32 GiB VRAM with tiny 6-attn-layer KV cache",
+        ),
+        (
+            "nemotron-labs-cascade-3",
+            "pascal_p100",
+            "*",
+            0,
+            0,
+            "999",
+            "-b 2048 -ub 1024 -fa on",
+            "2× P100: hybrid Mamba-2 + MoE with FA on",
+        ),
+        (
+            "nemotron-labs-cascade-3",
+            "cpu_ram_bound",
+            "ik_llama",
+            0,
+            1,
+            "0",
+            "-b 2048 -ub 512 -fa on -rtr",
+            "CPU/RAM optimal for Nemotron-Labs-Cascade-3-30B-A3B on ik_llama.cpp (-rtr AVX2 repack + FA on)",
+        ),
+        (
+            "nemotron-labs-cascade-3",
+            "cpu_ram_bound",
+            "*",
+            0,
+            1,
+            "0",
+            "-b 2048 -ub 512 -fa on",
+            "CPU/RAM optimal batching for Nemotron-Labs-Cascade-3-30B-A3B",
+        ),
+        (
+            "nemochonk",
+            "pascal_p100",
+            "ik_llama",
+            0,
+            0,
+            "999",
+            "-t 24 -fa on -b 2048 -ub 1024 -ts 0.45,0.55 -rtr -mqkv -ot blk\\.(17|18|19|20|34|36|37)\\.ffn_.*_exps\\.=CPU --chat-template chatml",
+            "Benchmarked ik_llama.cpp (ce8b921, CUDA 12.8 sm_60) 2×P100 UD-Q2_K_XL: 179.80 tok/s pp617 / 22.41 tok/s tg64, 15,333/14,595 MiB VRAM, 11.1 GiB RAM (21/28 MoE layers in VRAM, 7 on CPU via -ot; -rtr +9.1% tg, -t 24 +2% pp/tg vs -t 14, -mqkv enabled)",
+        ),
+        (
+            "nemochonk",
+            "pascal_p100",
+            "*",
+            0,
+            0,
+            "999",
+            "-b 2048 -ub 1024 -fa on",
+            "2× P100 (nemochonk): requires ik_llama.cpp (ce8b921+) or llama.cpp b8cf501a3+ (PXA v5.1.0 lacks nemochonk). UD-IQ2_XXS (26.8 GB) fits in 32 GiB VRAM; UD-Q2_K_XL (38.3 GB) partially offloads MoE experts to RAM",
+        ),
+        (
+            "nemochonk",
+            "cpu_ram_bound",
+            "ik_llama",
+            0,
+            1,
+            "0",
+            "-b 2048 -ub 512 -fa on -rtr",
+            "CPU/RAM optimal for NemoChonk-Nano-95B-A7B-Preview on ik_llama.cpp (-rtr AVX2 repack + FA on)",
+        ),
+        (
+            "nemochonk",
+            "cpu_ram_bound",
+            "*",
+            0,
+            1,
+            "0",
+            "-b 2048 -ub 512 -fa on",
+            "CPU/RAM optimal batching for NemoChonk-Nano-95B-A7B-Preview",
+        ),
+        (
             "lfm3",
             "pascal_p100",
             "pxa",
@@ -1498,6 +1578,10 @@ pub(crate) fn classify_tier(
     if os == "macos" && arch == "aarch64" {
         return HardwareTier::AppleSilicon;
     }
+    if os == "macos" {
+        // Intel Macs (x86_64) cannot run Apple MLX (Apple Silicon only); use ik_llama.cpp.
+        return HardwareTier::CpuRamBound;
+    }
     if gpu_names.is_empty() {
         return HardwareTier::CpuRamBound;
     }
@@ -2135,6 +2219,186 @@ pub(crate) fn recommended_model_defaults(
     }
 }
 
+/// Ranked inference engine option presented to the user after selecting a model.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub(crate) struct ModelEngineOption {
+    pub engine: EngineKind,
+    pub display_name: String,
+    pub installed: bool,
+    pub recommended: bool,
+    pub reason: String,
+    pub flags_summary: String,
+}
+
+fn format_flags_summary(
+    engine: EngineKind,
+    model_id: &str,
+    defaults: &ModelHwDefaults,
+) -> String {
+    if engine == EngineKind::Scream {
+        if crate::config::is_inkling2_model(model_id) {
+            let loops = crate::config::default_loop_count_for_model(model_id).unwrap_or(3);
+            return format!("engine-inkling2/run.sh · INK2_LOOPS={loops} · Strata split");
+        }
+        return "Strata split engine · NVMe PLE streaming".to_string();
+    }
+    let mut parts: Vec<String> = Vec::new();
+    if defaults.single_gpu {
+        parts.push("1 GPU".to_string());
+    } else if defaults.cpu_only {
+        parts.push("CPU".to_string());
+    }
+    if let Some(ref ngl) = defaults.gpu_layers {
+        parts.push(format!("-ngl {ngl}"));
+    }
+    if !defaults.extra_args.is_empty() {
+        parts.push(defaults.extra_args.join(" "));
+    }
+    if parts.is_empty() {
+        defaults.note.clone()
+    } else {
+        format!("{} · {}", parts.join(" "), defaults.note)
+    }
+}
+
+/// Return compatible LLM engines ordered with the best recommended engine at index 0.
+///
+/// Centralized here so future PXA / Scream-P100 updates only need changes in one place:
+/// - **Inkling-2-Mini** → **Scream-P100** first (when installed / for Scream folders).
+/// - **Most other LLMs** → **PXA** first on NVIDIA/CUDA/Pascal/Volta (or tier default).
+pub(crate) fn recommended_engines_for_model(
+    hw: &HardwareProfile,
+    model_id: &str,
+    model_path: &Path,
+    model_size_bytes: u64,
+    detected: &[crate::engines::DetectedEngine],
+) -> Vec<ModelEngineOption> {
+    let lower_id = model_id.to_ascii_lowercase();
+    let lower_path = model_path.to_string_lossy().to_ascii_lowercase();
+    let is_inkling2 = crate::config::is_inkling2_model(model_id)
+        || crate::config::is_inkling2_model(&lower_path);
+    let is_scream_dir = model_path.is_dir()
+        && (model_path.join("profile.json").is_file()
+            || lower_path.contains("/scream/")
+            || lower_id.contains("nvfp4"));
+    let is_scream_compat = is_inkling2
+        || is_scream_dir
+        || lower_id.contains("qwen3.5")
+        || lower_id.contains("qwen3_5")
+        || lower_id.contains("q35");
+
+    let is_installed = |eng: EngineKind| detected.iter().any(|d| d.kind == eng && d.installed);
+
+    let mut candidates: Vec<(EngineKind, String)> = Vec::new();
+    let mut push_unique = |eng: EngineKind, reason: &str| {
+        if !candidates.iter().any(|(e, _)| *e == eng) {
+            candidates.push((eng, reason.to_string()));
+        }
+    };
+
+    if is_scream_dir {
+        push_unique(
+            EngineKind::Scream,
+            "Optimized Scream-P100 engine for this model directory",
+        );
+    } else if is_inkling2 {
+        push_unique(
+            EngineKind::Scream,
+            "Optimized Strata / Inkling-2 engine for Inkling-2-Mini",
+        );
+        push_unique(
+            EngineKind::Pxa,
+            "PXA fallback with single-GPU Flash Attention tuning",
+        );
+        for (eng, reason, _) in hw.tier.recommended_engines(EngineCategory::Llm) {
+            push_unique(eng, reason);
+        }
+    } else {
+        // Default: PXA first on NVIDIA/CUDA tiers, otherwise follow hardware tier order.
+        if matches!(
+            hw.tier,
+            HardwareTier::PascalP100
+                | HardwareTier::PascalSm61
+                | HardwareTier::VoltaSm70
+                | HardwareTier::VoltaDataCenter
+                | HardwareTier::RtxTensor
+                | HardwareTier::NvidiaLowVram
+        ) {
+            push_unique(
+                EngineKind::Pxa,
+                "Best optimized CUDA / sm_60+ engine for most LLMs",
+            );
+        }
+        for (eng, reason, _) in hw.tier.recommended_engines(EngineCategory::Llm) {
+            if eng == EngineKind::Scream && !is_scream_compat {
+                continue;
+            }
+            push_unique(eng, reason);
+        }
+        for eng in [
+            EngineKind::Pxa,
+            EngineKind::Llama,
+            EngineKind::IkLlama,
+            EngineKind::LlamaVulkan,
+            EngineKind::LlamaRocm,
+        ] {
+            push_unique(eng, "Compatible LLM inference engine");
+        }
+        if hw.tier == HardwareTier::AppleSilicon {
+            push_unique(EngineKind::Mlx, "Apple MLX (native Metal on Apple Silicon)");
+        }
+        if is_scream_compat {
+            push_unique(
+                EngineKind::Scream,
+                "Scream-P100 Strata split engine (experimental)",
+            );
+        }
+    }
+
+    // Keep installed engines first (while preserving priority order), falling back to all candidates
+    // if none are installed.
+    let mut ordered: Vec<(EngineKind, String, bool)> = candidates
+        .into_iter()
+        .map(|(e, r)| {
+            let inst = is_installed(e);
+            (e, r, inst)
+        })
+        .filter(|(e, _, inst)| *inst || (is_scream_dir && *e == EngineKind::Scream))
+        .collect();
+
+    if ordered.is_empty() {
+        let (fallback_eng, fallback_reason) = hw
+            .tier
+            .recommended_engines(EngineCategory::Llm)
+            .into_iter()
+            .next()
+            .map_or(
+                (
+                    EngineKind::Pxa,
+                    "Recommended LLM engine (install via Hardware & Install Engines)",
+                ),
+                |(e, r, _)| (e, r),
+            );
+        ordered.push((fallback_eng, fallback_reason.to_string(), false));
+    }
+
+    ordered
+        .into_iter()
+        .enumerate()
+        .map(|(idx, (engine, reason, installed))| {
+            let defaults = recommended_model_defaults(hw, engine, model_id, model_size_bytes);
+            ModelEngineOption {
+                engine,
+                display_name: engine.display_name().to_string(),
+                installed,
+                recommended: idx == 0,
+                reason,
+                flags_summary: format_flags_summary(engine, model_id, &defaults),
+            }
+        })
+        .collect()
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -2406,6 +2670,75 @@ mod tests {
         assert!(!d.cpu_only);
         assert_eq!(d.gpu_layers.as_deref(), Some("999"));
         assert_eq!(d.extra_args, vec!["-b", "2048", "-ub", "1024", "-fa", "on"]);
+    }
+
+    #[test]
+    fn cascade3_and_nemochonk_p100_rules_are_selected() {
+        let mut p100 = mock_hw(HardwareTier::PascalP100, "nvidia", "6.0", 14);
+        p100.gpu_count = 2;
+        p100.total_vram_mib = 32768;
+
+        let c3 = recommended_model_defaults(
+            &p100,
+            EngineKind::Pxa,
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M",
+            24_515_137_664,
+        );
+        assert!(!c3.single_gpu);
+        assert!(!c3.cpu_only);
+        assert_eq!(c3.gpu_layers.as_deref(), Some("999"));
+        assert_eq!(c3.extra_args, vec!["-b", "2048", "-ub", "1024", "-fa", "on"]);
+
+        let nc_ik = recommended_model_defaults(
+            &p100,
+            EngineKind::IkLlama,
+            "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL",
+            38_325_811_744,
+        );
+        assert!(!nc_ik.single_gpu);
+        assert!(!nc_ik.cpu_only);
+        assert_eq!(nc_ik.gpu_layers.as_deref(), Some("999"));
+        assert!(nc_ik.extra_args.contains(&"-rtr".to_string()));
+        assert!(nc_ik.extra_args.contains(&"-mqkv".to_string()));
+        assert!(nc_ik.extra_args.contains(&"-ot".to_string()));
+
+        let nc = recommended_model_defaults(
+            &p100,
+            EngineKind::Llama,
+            "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL",
+            38_325_811_744,
+        );
+        assert!(!nc.single_gpu);
+        assert!(!nc.cpu_only);
+        assert_eq!(nc.gpu_layers.as_deref(), Some("999"));
+        assert_eq!(nc.extra_args, vec!["-b", "2048", "-ub", "1024", "-fa", "on"]);
+
+        let cpu = mock_hw(HardwareTier::CpuRamBound, "cpu", "", 14);
+        let nc_cpu_ik = recommended_model_defaults(
+            &cpu,
+            EngineKind::IkLlama,
+            "NemoChonk-Nano-95B-A7B-Preview-UD-Q2_K_XL",
+            38_325_811_744,
+        );
+        assert!(nc_cpu_ik.cpu_only);
+        assert_eq!(nc_cpu_ik.gpu_layers.as_deref(), Some("0"));
+        assert_eq!(
+            nc_cpu_ik.extra_args,
+            vec!["-b", "2048", "-ub", "512", "-fa", "on", "-rtr"]
+        );
+
+        let c3_cpu_llama = recommended_model_defaults(
+            &cpu,
+            EngineKind::Llama,
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M",
+            24_515_137_664,
+        );
+        assert!(c3_cpu_llama.cpu_only);
+        assert_eq!(c3_cpu_llama.gpu_layers.as_deref(), Some("0"));
+        assert_eq!(
+            c3_cpu_llama.extra_args,
+            vec!["-b", "2048", "-ub", "512", "-fa", "on"]
+        );
     }
 
     #[test]

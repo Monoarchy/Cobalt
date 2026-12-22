@@ -492,6 +492,8 @@ pub(crate) fn estimate_context_memory_with_options(
     let is_lfm3 = crate::config::is_lfm3_model(mid);
     let is_ink2 = crate::config::is_inkling2_model(mid);
     let is_muse = crate::config::is_muse_glimmer_model(mid);
+    let is_cascade3 = crate::config::is_nemotron_cascade3_model(mid);
+    let is_nemochonk = crate::config::is_nemochonk_model(mid);
 
     let model_vram_mib = if is_qwen4 && model_total_mib > 16_000 {
         // Split Qwen4-35B-A3B GGUFs store the ~10.7–20.3 GiB n-gram table in shard 2 (NVMe-streamed).
@@ -519,6 +521,10 @@ pub(crate) fn estimate_context_memory_with_options(
         (32.02, 14.55) // Measured 32.02 MiB/1K @ FP16 + 14.55 compute (SWA KV enabled)
     } else if is_muse {
         (13.0, 4.0) // 13 global layers × 2 kv_heads × 128 dim @ FP16 (39 SWA layers capped at 2048)
+    } else if is_cascade3 {
+        (6.0, 4.0) // 6 attention layers (23 Mamba-2 + 23 MoE + 6 attention) × tiny FP16 KV (~6 MiB/1K)
+    } else if is_nemochonk {
+        (13.0, 6.0) // ~13 KB/token KV + indexer keys (~13 MiB/1K @ FP16)
     } else if model_total_mib <= 6_000 {
         (32.0, 2.0)
     } else if model_total_mib <= 16_000 {

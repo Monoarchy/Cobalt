@@ -11,7 +11,6 @@ IFS=$'\n\t'
 
 ROOT="$(cd "$(dirname "$0")" && pwd)"
 BIN_DST="$HOME/.local/bin/cobalt-server"
-STAMP="$ROOT/target/.cobalt-server-build-stamp"
 
 FORCE=0
 GUI_MODE="auto"
@@ -44,7 +43,13 @@ if [ "${COBALT_SKIP_DOCKER_CHECK:-0}" != "1" ]; then
   docker info >/dev/null 2>&1 || die "docker daemon not reachable — start Docker and add your user to the docker group, or set COBALT_SKIP_DOCKER_CHECK=1"
 fi
 
-BIN_SRC="$ROOT/target/release/cobalt-server"
+TARGET_DIR="${CARGO_TARGET_DIR:-}"
+if [ -z "$TARGET_DIR" ]; then
+  TARGET_DIR="$(cd "$ROOT" && cargo metadata --format-version 1 --no-deps 2>/dev/null | sed -n 's/.*"target_directory":"\([^"]*\)".*/\1/p' | head -n 1 || true)"
+fi
+TARGET_DIR="${TARGET_DIR:-$ROOT/target}"
+STAMP="$TARGET_DIR/.cobalt-server-build-stamp"
+BIN_SRC="$TARGET_DIR/release/cobalt-server"
 
 hash_cmd() {
   if command -v sha256sum >/dev/null 2>&1; then
@@ -85,6 +90,7 @@ if [ "$FORCE" -eq 1 ] || [ "$WANT" != "$HAVE" ] || [ ! -x "$BIN_SRC" ]; then
     (cd "$ROOT" && cargo build --release)
   fi
   [ -x "$BIN_SRC" ] || die "build finished but $BIN_SRC is missing"
+  mkdir -p "$TARGET_DIR"
   printf '%s' "$WANT" > "$STAMP"
   log "build ok"
 else

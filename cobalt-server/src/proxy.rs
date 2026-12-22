@@ -20,15 +20,16 @@ use tower_http::cors::CorsLayer;
 
 use crate::catalog::DownloadManager;
 use crate::config::{
-    default_loop_count_for_model, default_models_dir_for_engine, normalize_effort_for_model,
-    supported_efforts_for_model, supported_loops_for_model, supports_looping, CobaltServerConfig,
-    EngineCategory, EngineKind, KvCacheType, NgramStorageMode,
+    default_loop_count_for_model, normalize_effort_for_model, supported_efforts_for_model,
+    supported_loops_for_model, supports_looping, CobaltServerConfig, EngineCategory, EngineKind,
+    HomeCategory, KvCacheType, NgramStorageMode,
 };
 use crate::engines::{detect_engines, engine_supports_kv_slots, kv_cache_dir, EngineSupervisor};
+use crate::hwdb::{load_or_scan_hardware, recommended_engines_for_model};
 use crate::inkling2::{
     render_inkling2_prompt, Ink2Event, Ink2StreamParser, INK2_DEFAULT_STOPS, INK2_PRESERVED_TOKENS,
 };
-use crate::models::discover_models;
+use crate::models::discover_models_for_home_category;
 use crate::monitor::sample_metrics;
 
 pub(crate) struct AppState {
@@ -95,13 +96,13 @@ fn default_engine_for_category(cfg: &CobaltServerConfig, cat: EngineCategory) ->
     }
 }
 
-fn discovery_config_for_engine(cfg: &CobaltServerConfig, engine: EngineKind) -> CobaltServerConfig {
-    let mut c = cfg.clone();
-    if c.engine != engine {
-        c.engine = engine;
-        c.models_dir = default_models_dir_for_engine(engine);
+const fn home_category_for_slot(category: EngineCategory) -> HomeCategory {
+    match category {
+        EngineCategory::Llm => HomeCategory::Llm,
+        EngineCategory::Stt => HomeCategory::Stt,
+        EngineCategory::Tts => HomeCategory::Tts,
+        EngineCategory::Image => HomeCategory::ComfyUi,
     }
-    c
 }
 
 pub(crate) fn build_router_for(state: Arc<AppState>, category: EngineCategory) -> Router {
@@ -416,9 +417,7 @@ async fn handle_v1_models(
         }
     }
     let cfg = state.config.read().clone();
-    let disc_engine = default_engine_for_category(&cfg, category);
-    let disc_cfg = discovery_config_for_engine(&cfg, disc_engine);
-    let discovered = discover_models(&disc_cfg);
+    let discovered = discover_models_for_home_category(&cfg, home_category_for_slot(category));
     let data: Vec<Value> = discovered
         .into_iter()
         .map(|m| {
@@ -1609,13 +1608,7 @@ async fn handle_cobalt_models(
     let cfg = state.config.read().clone();
     let slot = state.supervisor.state_for(category);
     let active_model = if slot.running { slot.model_id } else { None };
-    let disc_engine = if slot.running {
-        slot.engine
-    } else {
-        default_engine_for_category(&cfg, category)
-    };
-    let disc_cfg = discovery_config_for_engine(&cfg, disc_engine);
-    let models = discover_models(&disc_cfg);
+    let models = discover_models_for_home_category(&cfg, home_category_for_slot(category));
     let running_id = |cat: EngineCategory| {
         let s = state.supervisor.state_for(cat);
         if s.running {
@@ -1633,7 +1626,7 @@ async fn handle_cobalt_models(
             "tts": running_id(EngineCategory::Tts),
             "image": running_id(EngineCategory::Image),
         },
-        "models_dir": disc_cfg.models_dir,
+        "models_dir": cfg.models_dir,
         "models": models,
     }))
     .into_response()
@@ -1717,11 +1710,8 @@ async fn handle_cobalt_modelconfig(
         let mut entry = if let Some(existing) = cfg.models.get(&req.id) {
             existing.clone()
         } else {
-            let disc_eng = req
-                .engine
-                .unwrap_or_else(|| default_engine_for_category(&cfg, category));
-            let disc_cfg = discovery_config_for_engine(&cfg, disc_eng);
-            let discovered = discover_models(&disc_cfg);
+            let discovered =
+                discover_models_for_home_category(&cfg, home_category_for_slot(category));
             if let Some(m) = discovered
                 .into_iter()
                 .find(|m| m.id == req.id || m.id.eq_ignore_ascii_case(&req.id))
@@ -1900,32 +1890,53 @@ async fn handle_cobalt_switch(
 
     let (launch_cfg, model_cfg, target_cat) = {
         let mut cfg = state.config.write();
-        let target_engine = req
-            .engine
-            .or_else(|| cfg.models.get(&req.id).and_then(|m| m.engine))
-            .unwrap_or_else(|| default_engine_for_category(&cfg, category));
-        let target_cat = target_engine.category();
-        let disc_cfg = discovery_config_for_engine(&cfg, target_engine);
-        let discovered = discover_models(&disc_cfg);
-        let (mut model_cfg, size_bytes) = if let Some(found) = discovered
+        let discovered = discover_models_for_home_category(&cfg, home_category_for_slot(category));
+        let found_opt = discovered
             .into_iter()
-            .find(|m| m.id == req.id || m.id.eq_ignore_ascii_case(&req.id))
-        {
-            (found.config, Some(found.size_bytes))
+            .find(|m| m.id == req.id || m.id.eq_ignore_ascii_case(&req.id));
+        let (mut model_cfg, size_bytes, found_path) = if let Some(found) = found_opt {
+            let p = found.path.clone();
+            (found.config, Some(found.size_bytes), Some(p))
         } else if let Some(saved) = cfg
             .models
             .get(&req.id)
             .filter(|m| m.model_file.exists())
             .cloned()
         {
-            (saved, None)
+            let p = saved.model_file.clone();
+            (saved, None, Some(p))
         } else {
             return (
                 StatusCode::NOT_FOUND,
-                Json(json!({"error": format!("Model '{}' not found for engine '{}'", req.id, target_engine.as_str())})),
+                Json(json!({"error": format!("Model '{}' not found in category '{}'", req.id, category.as_str())})),
             )
                 .into_response();
         };
+        let target_engine = req
+            .engine
+            .or_else(|| cfg.models.get(&model_cfg.id).and_then(|m| m.engine))
+            .or(model_cfg.engine)
+            .or_else(|| {
+                if category == EngineCategory::Llm {
+                    let hw = load_or_scan_hardware();
+                    let det = detect_engines(&cfg);
+                    let path_ref = found_path.as_deref().unwrap_or(model_cfg.model_file.as_path());
+                    recommended_engines_for_model(
+                        &hw,
+                        &model_cfg.id,
+                        path_ref,
+                        size_bytes.unwrap_or(0),
+                        &det,
+                    )
+                    .into_iter()
+                    .next()
+                    .map(|o| o.engine)
+                } else {
+                    None
+                }
+            })
+            .unwrap_or_else(|| default_engine_for_category(&cfg, category));
+        let target_cat = target_engine.category();
         model_cfg.engine = Some(target_engine);
 
         // Recalibrate context size for LLM models using the saved VRAM + RAM budget.
@@ -1962,8 +1973,9 @@ async fn handle_cobalt_switch(
         }
         cfg.models.insert(model_cfg.id.clone(), model_cfg.clone());
         let _unused = cfg.save();
+        let launch_cfg = cfg.clone();
         drop(cfg);
-        (disc_cfg, model_cfg, target_cat)
+        (launch_cfg, model_cfg, target_cat)
     };
 
     if let Err(e) = state.supervisor.start_model(&launch_cfg, &model_cfg).await {
@@ -2395,6 +2407,32 @@ pub(crate) fn normalize_audio_cpp_speech_body(
                     if !trimmed.is_empty() {
                         obj.insert("reference_text".to_string(), json!(trimmed));
                     }
+                }
+            }
+        }
+    }
+
+    // Qwen3-TTS Base defaults to ICL voice-cloning mode, which fails without reference_text.
+    // Most voice library clips lack a matching .txt transcript, so fall back to speaker-embedding
+    // cloning (x_vector_only_mode=true) unless reference_text or x_vector_only_mode is set.
+    if is_qwen3 && !is_qwen3_custom {
+        let has_ref_text = obj
+            .get("reference_text")
+            .and_then(|x| x.as_str())
+            .is_some_and(|s| !s.trim().is_empty())
+            || obj
+                .get("options")
+                .and_then(|o| o.get("reference_text"))
+                .and_then(|x| x.as_str())
+                .is_some_and(|s| !s.trim().is_empty());
+        if !has_ref_text {
+            let needs_obj = !matches!(obj.get("options"), Some(Value::Object(_)));
+            if needs_obj {
+                obj.insert("options".to_string(), json!({}));
+            }
+            if let Some(Value::Object(opts)) = obj.get_mut("options") {
+                if !opts.contains_key("x_vector_only_mode") {
+                    opts.insert("x_vector_only_mode".to_string(), json!(true));
                 }
             }
         }

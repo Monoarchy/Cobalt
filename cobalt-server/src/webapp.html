@@ -982,6 +982,185 @@
     background: rgba(245, 167, 66, 0.1);
   }
 
+  /* TTS DOCUMENT READER */
+  .doc-dropzone {
+    border: 1.5px dashed var(--border);
+    border-radius: 8px;
+    padding: 12px 14px;
+    background: rgba(255, 255, 255, 0.02);
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 10px;
+    flex-wrap: wrap;
+    transition: border-color 0.15s, background 0.15s;
+    cursor: pointer;
+  }
+  .doc-dropzone:hover,
+  .doc-dropzone.dragover {
+    border-color: var(--primary);
+    background: rgba(59, 130, 246, 0.09);
+  }
+  .doc-textarea {
+    width: 100%;
+    min-height: 190px;
+    max-height: 300px;
+    resize: vertical;
+    font-family: var(--mono, monospace);
+    font-size: 12px;
+    line-height: 1.5;
+    padding: 8px 10px;
+    border-radius: 6px;
+    border: 1px solid var(--border);
+    background: rgba(0, 0, 0, 0.25);
+    color: var(--text);
+  }
+  .doc-controls {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    flex-wrap: wrap;
+  }
+  .doc-opts {
+    display: flex;
+    align-items: center;
+    gap: 10px;
+    flex-wrap: wrap;
+    font-size: 12px;
+  }
+  .doc-progress-wrap {
+    display: flex;
+    flex-direction: column;
+    gap: 4px;
+  }
+  .doc-progress-bar {
+    position: relative;
+    height: 7px;
+    border-radius: 999px;
+    background: rgba(255, 255, 255, 0.07);
+    overflow: hidden;
+  }
+  .doc-progress-buf,
+  .doc-progress-play {
+    position: absolute;
+    left: 0;
+    top: 0;
+    bottom: 0;
+    border-radius: 999px;
+    transition: width 0.2s ease;
+  }
+  .doc-progress-buf {
+    background: rgba(96, 165, 250, 0.45);
+  }
+  .doc-progress-play {
+    background: linear-gradient(90deg, #3B82F6, #E879F9);
+  }
+  .doc-progress-meta {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+    font-size: 11px;
+    color: var(--muted);
+    flex-wrap: wrap;
+  }
+  .doc-chunk-list {
+    max-height: 290px;
+    overflow-y: auto;
+    display: flex;
+    flex-direction: column;
+    gap: 6px;
+    padding-right: 4px;
+  }
+  .doc-chunk-item {
+    border: 1px solid var(--border);
+    border-left: 3px solid var(--border);
+    border-radius: 6px;
+    padding: 7px 10px;
+    font-size: 12.5px;
+    line-height: 1.45;
+    background: rgba(255, 255, 255, 0.015);
+    cursor: pointer;
+    transition: border-color 0.14s, background 0.14s;
+    display: flex;
+    gap: 8px;
+    align-items: flex-start;
+  }
+  .doc-chunk-item:hover {
+    background: rgba(255, 255, 255, 0.045);
+  }
+  .doc-chunk-item.pending {
+    color: var(--muted);
+  }
+  .doc-chunk-item.generating {
+    border-color: rgba(245, 167, 66, 0.55);
+    border-left-color: #F5A742;
+    background: rgba(245, 167, 66, 0.07);
+    color: var(--text);
+  }
+  .doc-chunk-item.ready {
+    border-left-color: #4ADE80;
+    color: var(--text);
+  }
+  .doc-chunk-item.playing {
+    border-color: rgba(232, 121, 249, 0.65);
+    border-left-color: #E879F9;
+    background: rgba(232, 121, 249, 0.11);
+    color: #fff;
+  }
+  .doc-chunk-item.done {
+    border-left-color: rgba(96, 165, 250, 0.5);
+    color: var(--muted);
+    opacity: 0.78;
+  }
+  .doc-chunk-item.error {
+    border-color: rgba(224, 92, 92, 0.65);
+    border-left-color: var(--danger);
+    background: rgba(224, 92, 92, 0.09);
+  }
+  .doc-chunk-idx {
+    font-family: var(--mono, monospace);
+    font-size: 10.5px;
+    min-width: 24px;
+    color: var(--muted);
+    padding-top: 2px;
+    flex-shrink: 0;
+  }
+  .doc-chunk-body {
+    flex: 1 1 auto;
+    min-width: 0;
+    word-wrap: break-word;
+  }
+  .doc-chunk-meta {
+    font-size: 10.5px;
+    color: var(--muted);
+    margin-left: 6px;
+    white-space: nowrap;
+    flex-shrink: 0;
+    padding-top: 2px;
+  }
+  .doc-tabs {
+    display: inline-flex;
+    border: 1px solid var(--border);
+    border-radius: 6px;
+    overflow: hidden;
+  }
+  .doc-tabs button {
+    border: none;
+    border-radius: 0;
+    background: transparent;
+    color: var(--muted);
+    font-size: 11.5px;
+    font-weight: 600;
+    padding: 4px 10px;
+    cursor: pointer;
+  }
+  .doc-tabs button.active {
+    background: var(--primary);
+    color: #0a0a0a;
+  }
+
   /* FOOTER */
   footer.cobalt-footer {
     flex: 0 0 auto;
@@ -1140,7 +1319,7 @@
       </div>
     </div>
     <div class="btn-row">
-      <button class="btn btn-sm" onclick="openSetup()" title="Return to engine setup"><svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg> Back to Setup</button>
+      <button class="btn btn-sm" onclick="openSetup()" title="Return to categories"><svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><line x1="19" y1="12" x2="5" y2="12"/><polyline points="12 19 5 12 12 5"/></svg> Categories</button>
       <button class="btn btn-danger btn-sm" onclick="openQuitModal()" title="Shut down Cobalt Server"><svg class="ico" width="13" height="13" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M18.36 6.64a9 9 0 1 1-12.73 0"/><line x1="12" y1="2" x2="12" y2="12"/></svg> Quit</button>
     </div>
   </footer>
@@ -1235,6 +1414,28 @@ let uninstallConfirmKind = '';
 let importVoiceModalOpen = false;
 let importVoiceError = '';
 let importVoiceBusy = false;
+let ttsDocModalOpen = false;
+let docFilename = '';
+let docRawText = '';
+let docCleanMarkdown = true;
+let docChunkPreset = 'balanced';
+let docSpeed = 1.0;
+let docViewMode = 'edit';
+let docChunks = [];
+let docChunksSig = '';
+let docRunId = 0;
+let docPlaying = false;
+let docPaused = false;
+let docCurrentIdx = 0;
+let docVoiceLock = null;
+let docAbortCtrl = null;
+let docAudio = null;
+let docStartTs = 0;
+let docFirstAudioMs = null;
+let docError = '';
+let docSynthWake = null;
+let docAudioEndResolve = null;
+let docSynthActive = false;
 let cloneVoiceSearch = '';
 let addonsModalOpen = false;
 let addonsLoading = false;
@@ -1597,6 +1798,7 @@ const ICONS = {
   lock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 10 0v4"/>',
   unlock: '<rect x="3" y="11" width="18" height="11" rx="2"/><path d="M7 11V7a5 5 0 0 1 9.9-1"/>',
   shield: '<path d="M12 22s8-4 8-10V5l-8-3-8 3v7c0 6 8 10 8 10z"/>',
+  fileText: '<path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8z"/><polyline points="14 2 14 8 20 8"/><line x1="16" y1="13" x2="8" y2="13"/><line x1="16" y1="17" x2="8" y2="17"/><line x1="10" y1="9" x2="8" y2="9"/>',
   memory: '<rect x="2" y="6" width="20" height="12" rx="2"/><line x1="6" y1="10" x2="6" y2="14"/><line x1="10" y1="10" x2="10" y2="14"/><line x1="14" y1="10" x2="14" y2="14"/><line x1="18" y1="10" x2="18" y2="14"/>',
 };
 function ico(name, size = 14, cls = '') {
@@ -2736,6 +2938,606 @@ function openImportVoiceModal() {
   importVoiceBusy = false;
   renderModal(true);
 }
+
+/* ====== TTS DOCUMENT READER (.txt / .md, streaming generate-while-playing) ====== */
+function openTtsDocModal() {
+  ttsDocModalOpen = true;
+  docError = '';
+  renderModal(true);
+  updateDocModalUI();
+}
+function closeTtsDocModal() {
+  stopDocReading(false);
+  ttsDocModalOpen = false;
+  docError = '';
+  renderModal(true);
+}
+function stripMarkdownForTts(raw) {
+  let s = String(raw || '').replace(/\r\n?/g, '\n');
+  s = s.replace(/^---\n[\s\S]*?\n---\n?/, '');
+  s = s.replace(/```[\s\S]*?```/g, '\n');
+  s = s.replace(/~~~[\s\S]*?~~~/g, '\n');
+  s = s.replace(/<!--[\s\S]*?-->/g, ' ');
+  s = s.replace(/<[^>]+>/g, ' ');
+  s = s.replace(/!\[([^\]]*)\]\([^)]+\)/g, '$1');
+  s = s.replace(/\[([^\]]+)\]\([^)]+\)/g, '$1');
+  s = s.replace(/^\s*\|?[\s:|-]+\|[\s:|-]*$/gm, '');
+  s = s.replace(/\|/g, ', ');
+  s = s.replace(/^#{1,6}\s+(.+)$/gm, (_, title) => {
+    const t = title.trim();
+    return /[.!?…:]$/.test(t) ? `\n${t}\n` : `\n${t}.\n`;
+  });
+  s = s.replace(/^\s*([-*_]){3,}\s*$/gm, '\n');
+  s = s.replace(/^\s*>\s?/gm, '');
+  s = s.replace(/^\s*(?:[-*+]|\d+\.)\s+(?:\[[ xX]\]\s+)?/gm, '');
+  s = s.replace(/\*\*([^*]+)\*\*/g, '$1');
+  s = s.replace(/__([^_]+)__/g, '$1');
+  s = s.replace(/\*([^*\n]+)\*/g, '$1');
+  s = s.replace(/_([^_\n]+)_/g, '$1');
+  s = s.replace(/~~([^~]+)~~/g, '$1');
+  s = s.replace(/`([^`]+)`/g, '$1');
+  s = s.replace(/[ \t]+/g, ' ');
+  s = s.replace(/ *, */g, ', ');
+  s = s.replace(/,{2,}/g, ',');
+  s = s.replace(/\n{3,}/g, '\n\n');
+  return s.split('\n').map(l => l.trim()).join('\n').replace(/\n{3,}/g, '\n\n').trim();
+}
+function splitLongSentenceForTts(sent, maxLen) {
+  const out = [];
+  let rest = sent.trim();
+  while (rest.length > maxLen) {
+    let cut = -1;
+    const window = rest.slice(0, maxLen + 1);
+    for (const sep of [' — ', '; ', ': ', ', ']) {
+      const idx = window.lastIndexOf(sep);
+      if (idx >= Math.floor(maxLen * 0.45)) { cut = idx + sep.length; break; }
+    }
+    if (cut < 0) cut = window.lastIndexOf(' ');
+    if (cut <= 0) cut = maxLen;
+    out.push(rest.slice(0, cut).trim());
+    rest = rest.slice(cut).trim();
+  }
+  if (rest) out.push(rest);
+  return out;
+}
+function splitTextIntoChunks(rawText, preset) {
+  const presets = {
+    fast: { firstMax: 90, max: 160, minMerge: 30 },
+    balanced: { firstMax: 120, max: 230, minMerge: 45 },
+    long: { firstMax: 180, max: 360, minMerge: 70 },
+  };
+  const cfg = presets[preset] || presets.balanced;
+  const cleaned = docCleanMarkdown ? stripMarkdownForTts(rawText) : String(rawText || '').replace(/\r\n?/g, '\n').trim();
+  if (!cleaned) return [];
+  const paragraphs = cleaned.split(/\n\s*\n+/).map(p => p.replace(/\s+/g, ' ').trim()).filter(Boolean);
+  const rawUnits = [];
+  for (const para of paragraphs) {
+    const sents = para.split(/(?<=[.!?…]["”’)]?)\s+/).map(s => s.trim()).filter(Boolean);
+    for (const s of sents) {
+      const limit = rawUnits.length === 0 ? cfg.firstMax : cfg.max;
+      if (s.length > limit) {
+        rawUnits.push(...splitLongSentenceForTts(s, limit));
+      } else {
+        rawUnits.push(s);
+      }
+    }
+  }
+  const chunks = [];
+  let buf = '';
+  for (const unit of rawUnits) {
+    const limit = chunks.length === 0 ? cfg.firstMax : cfg.max;
+    if (!buf) {
+      buf = unit;
+    } else if ((buf.length + 1 + unit.length) <= limit) {
+      buf += ' ' + unit;
+    } else {
+      chunks.push(buf);
+      buf = unit;
+    }
+  }
+  if (buf) chunks.push(buf);
+  if (chunks.length >= 2) {
+    const last = chunks[chunks.length - 1];
+    const prev = chunks[chunks.length - 2];
+    if (last.length < cfg.minMerge && (prev.length + 1 + last.length) <= cfg.max + 40) {
+      chunks[chunks.length - 2] = prev + ' ' + last;
+      chunks.pop();
+    }
+  }
+  return chunks.filter(Boolean);
+}
+function revokeDocChunkUrls() {
+  for (const ch of docChunks) {
+    if (ch.blobUrl) {
+      try { URL.revokeObjectURL(ch.blobUrl); } catch (_) {}
+      ch.blobUrl = null;
+    }
+  }
+}
+function rebuildDocChunks(force = false) {
+  const sig = JSON.stringify([docRawText, docCleanMarkdown, docChunkPreset]);
+  if (!force && sig === docChunksSig && docChunks.length > 0) return docChunks;
+  revokeDocChunkUrls();
+  docChunksSig = sig;
+  const parts = splitTextIntoChunks(docRawText, docChunkPreset);
+  docChunks = parts.map(text => ({
+    text,
+    status: 'pending',
+    blobUrl: null,
+    arrayBuf: null,
+    durationS: null,
+    elapsedMs: null,
+    error: '',
+  }));
+  docCurrentIdx = 0;
+  docFirstAudioMs = null;
+  docVoiceLock = null;
+  return docChunks;
+}
+function notifyDocSynth() {
+  if (docSynthWake) {
+    const fn = docSynthWake;
+    docSynthWake = null;
+    fn();
+  }
+}
+function waitDocSynth() {
+  return new Promise(resolve => {
+    docSynthWake = resolve;
+  });
+}
+function stopDocReading(keepChunks = true) {
+  docRunId += 1;
+  if (docAbortCtrl) {
+    try { docAbortCtrl.abort(); } catch (_) {}
+    docAbortCtrl = null;
+  }
+  if (docAudio) {
+    try { docAudio.pause(); docAudio.removeAttribute('src'); docAudio.load(); } catch (_) {}
+  }
+  if (docAudioEndResolve) {
+    const fn = docAudioEndResolve;
+    docAudioEndResolve = null;
+    fn();
+  }
+  docPlaying = false;
+  docPaused = false;
+  docSynthActive = false;
+  notifyDocSynth();
+  if (keepChunks) {
+    for (const ch of docChunks) {
+      if (ch.status === 'generating') ch.status = 'pending';
+      else if (ch.status === 'playing') ch.status = ch.blobUrl ? 'ready' : 'pending';
+    }
+  }
+  updateDocModalUI();
+}
+function getDocModelVoiceSummary() {
+  const t = (S && S.tts) || {};
+  const model = t.demo_effective_model_id || t.port_model_id || 'No TTS model';
+  const mode = t.voice_mode === 'builtin' ? 'built-in' : 'clone';
+  const list = t.voice_mode === 'builtin' ? (t.builtin_voices || []) : (t.clone_voices || []);
+  const idx = t.voice_mode === 'builtin' ? Number(t.builtin_voice_idx || 0) : Number(t.clone_voice_idx || 0);
+  const voice = docVoiceLock || list[idx] || 'default';
+  const iso = t.demo_is_isolated ? 'isolated CLI' : 'live :8082';
+  return `${model} (${iso}) · voice: ${voice} [${mode}]`;
+}
+function handleDocFileInput(inp) {
+  const file = inp && inp.files && inp.files[0];
+  if (file) loadDocFile(file);
+}
+async function loadDocFile(file) {
+  const name = (file.name || '').trim();
+  const lower = name.toLowerCase();
+  if (!lower.endsWith('.txt') && !lower.endsWith('.md') && !lower.endsWith('.markdown') && file.type && !file.type.startsWith('text/')) {
+    docError = 'Please select a .txt or .md text document.';
+    updateDocModalUI();
+    return;
+  }
+  try {
+    const txt = await file.text();
+    stopDocReading(false);
+    docFilename = name;
+    docRawText = txt;
+    if (lower.endsWith('.md') || lower.endsWith('.markdown')) {
+      docCleanMarkdown = true;
+    }
+    docError = '';
+    docChunksSig = '';
+    rebuildDocChunks(true);
+    const ta = document.getElementById('doc-textarea');
+    if (ta) ta.value = docRawText;
+    const mdChk = document.getElementById('doc-clean-md');
+    if (mdChk) mdChk.checked = docCleanMarkdown;
+    updateDocModalUI();
+  } catch (e) {
+    docError = 'Failed to read file: ' + e;
+    updateDocModalUI();
+  }
+}
+function onDocTextChange(val) {
+  docRawText = val;
+  docChunksSig = '';
+  if (!docPlaying) {
+    docError = '';
+    updateDocModalUI();
+  }
+}
+function onDocCleanMdChange(checked) {
+  docCleanMarkdown = !!checked;
+  docChunksSig = '';
+  if (!docPlaying) {
+    rebuildDocChunks(true);
+    updateDocModalUI();
+  }
+}
+function onDocPresetChange(val) {
+  docChunkPreset = val || 'balanced';
+  docChunksSig = '';
+  if (!docPlaying) {
+    rebuildDocChunks(true);
+    updateDocModalUI();
+  }
+}
+function onDocSpeedChange(val) {
+  const n = Number(val);
+  docSpeed = (Number.isFinite(n) && n >= 0.5 && n <= 2.5) ? n : 1.0;
+  if (docAudio) docAudio.playbackRate = docSpeed;
+  updateDocModalUI();
+}
+function setDocViewMode(mode) {
+  docViewMode = mode === 'reader' ? 'reader' : 'edit';
+  if (docViewMode === 'reader' && docRawText.trim()) {
+    rebuildDocChunks(false);
+  }
+  updateDocModalUI();
+}
+function clearDocReader() {
+  stopDocReading(false);
+  revokeDocChunkUrls();
+  docFilename = '';
+  docRawText = '';
+  docChunks = [];
+  docChunksSig = '';
+  docCurrentIdx = 0;
+  docVoiceLock = null;
+  docFirstAudioMs = null;
+  docError = '';
+  docViewMode = 'edit';
+  const ta = document.getElementById('doc-textarea');
+  if (ta) ta.value = '';
+  const fi = document.getElementById('doc-file-input');
+  if (fi) fi.value = '';
+  updateDocModalUI();
+}
+function startDocReading(fromIdx = 0) {
+  const ta = document.getElementById('doc-textarea');
+  if (ta && docViewMode === 'edit') docRawText = ta.value;
+  if (!docRawText.trim()) {
+    docError = 'Load a .txt or .md file or paste text first.';
+    updateDocModalUI();
+    return;
+  }
+  const alreadySame = (JSON.stringify([docRawText, docCleanMarkdown, docChunkPreset]) === docChunksSig && docChunks.length > 0);
+  stopDocReading(true);
+  if (!alreadySame) {
+    rebuildDocChunks(true);
+  }
+  if (!docChunks.length) {
+    docError = 'No readable text found after cleanup.';
+    updateDocModalUI();
+    return;
+  }
+  const idx = Math.max(0, Math.min(fromIdx, docChunks.length - 1));
+  docCurrentIdx = idx;
+  docViewMode = 'reader';
+  docPlaying = true;
+  docPaused = false;
+  docError = '';
+  docStartTs = performance.now();
+  if (idx === 0 && !docChunks[0].blobUrl) docFirstAudioMs = null;
+  const myRunId = docRunId;
+  docAbortCtrl = new AbortController();
+  updateDocModalUI();
+  docSynthLoop(myRunId);
+  docPlayLoop(myRunId);
+}
+function toggleDocPause() {
+  if (!docPlaying) {
+    startDocReading(docCurrentIdx);
+    return;
+  }
+  docPaused = !docPaused;
+  if (docAudio) {
+    if (docPaused) {
+      try { docAudio.pause(); } catch (_) {}
+    } else {
+      docAudio.playbackRate = docSpeed;
+      docAudio.play().catch(() => {});
+    }
+  }
+  notifyDocSynth();
+  updateDocModalUI();
+}
+function jumpToDocChunk(idx) {
+  if (!docChunks.length) return;
+  const target = Math.max(0, Math.min(idx, docChunks.length - 1));
+  if (docChunks[target] && docChunks[target].status === 'error') {
+    docChunks[target].status = 'pending';
+    docChunks[target].error = '';
+  }
+  startDocReading(target);
+}
+async function docSynthLoop(myRunId) {
+  docSynthActive = true;
+  while (myRunId === docRunId) {
+    const startSearch = Math.max(0, docCurrentIdx);
+    let nextIdx = -1;
+    for (let i = startSearch; i < docChunks.length; i++) {
+      if (docChunks[i].status === 'pending') {
+        nextIdx = i;
+        break;
+      }
+    }
+    if (nextIdx < 0) break;
+    if (docPaused && nextIdx > docCurrentIdx + 2) {
+      await waitDocSynth();
+      continue;
+    }
+    const ch = docChunks[nextIdx];
+    ch.status = 'generating';
+    ch.error = '';
+    updateDocModalUI();
+    try {
+      const resp = await fetch('/api/web/tts/synth-chunk', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ text: ch.text, voice_override: docVoiceLock }),
+        signal: docAbortCtrl ? docAbortCtrl.signal : undefined,
+      });
+      if (myRunId !== docRunId) break;
+      if (!resp.ok) {
+        let msg = `HTTP ${resp.status}`;
+        try { const d = await resp.json(); if (d && d.error) msg = d.error; } catch (_) {}
+        throw new Error(msg);
+      }
+      const vHdr = resp.headers.get('x-cobalt-voice');
+      if (vHdr && !docVoiceLock) docVoiceLock = vHdr;
+      const dHdr = Number(resp.headers.get('x-cobalt-duration-sec') || '0');
+      const eHdr = Number(resp.headers.get('x-cobalt-elapsed-ms') || '0');
+      const ab = await resp.arrayBuffer();
+      if (myRunId !== docRunId) break;
+      if (ab.byteLength < 44) throw new Error('Backend returned empty WAV chunk.');
+      const blob = new Blob([ab], { type: 'audio/wav' });
+      ch.arrayBuf = ab;
+      ch.blobUrl = URL.createObjectURL(blob);
+      ch.durationS = dHdr > 0 ? dHdr : null;
+      ch.elapsedMs = eHdr > 0 ? eHdr : null;
+      ch.status = 'ready';
+      notifyDocSynth();
+      updateDocModalUI();
+    } catch (err) {
+      if (err && err.name === 'AbortError') break;
+      if (myRunId !== docRunId) break;
+      const msg = String(err && err.message ? err.message : err);
+      ch.status = 'error';
+      ch.error = msg;
+      docError = `Chunk ${nextIdx + 1}: ${msg}`;
+      notifyDocSynth();
+      updateDocModalUI();
+      break;
+    }
+  }
+  if (myRunId === docRunId) docSynthActive = false;
+  updateDocModalUI();
+}
+async function docPlayLoop(myRunId) {
+  if (!docAudio) docAudio = new Audio();
+  while (myRunId === docRunId && docCurrentIdx < docChunks.length) {
+    const idx = docCurrentIdx;
+    const ch = docChunks[idx];
+    if (ch.status === 'error') {
+      docPlaying = false;
+      updateDocModalUI();
+      return;
+    }
+    if (!ch.blobUrl) {
+      if (!docSynthActive && ch.status === 'pending') {
+        docSynthLoop(myRunId);
+      }
+      updateDocModalUI();
+      await waitDocSynth();
+      continue;
+    }
+    if (docPaused) {
+      await waitDocSynth();
+      continue;
+    }
+    if (docFirstAudioMs === null && docStartTs > 0) {
+      docFirstAudioMs = Math.round(performance.now() - docStartTs);
+    }
+    ch.status = 'playing';
+    updateDocModalUI();
+    const card = document.getElementById(`doc-chunk-${idx}`);
+    if (card) card.scrollIntoView({ block: 'nearest', behavior: 'smooth' });
+    await new Promise(resolve => {
+      docAudioEndResolve = resolve;
+      docAudio.onended = () => { if (docAudioEndResolve) { const r = docAudioEndResolve; docAudioEndResolve = null; r(); } };
+      docAudio.onerror = () => { if (docAudioEndResolve) { const r = docAudioEndResolve; docAudioEndResolve = null; r(); } };
+      docAudio.src = ch.blobUrl;
+      docAudio.playbackRate = docSpeed;
+      docAudio.play().catch(() => {
+        if (docAudioEndResolve) { const r = docAudioEndResolve; docAudioEndResolve = null; r(); }
+      });
+    });
+    if (myRunId !== docRunId) return;
+    ch.status = 'done';
+    docCurrentIdx += 1;
+    notifyDocSynth();
+    updateDocModalUI();
+  }
+  if (myRunId === docRunId) {
+    docPlaying = false;
+    docPaused = false;
+    updateDocModalUI();
+  }
+}
+function extractWavFmtAndData(buf) {
+  const dv = new DataView(buf);
+  const tag = (o) => String.fromCharCode(dv.getUint8(o), dv.getUint8(o + 1), dv.getUint8(o + 2), dv.getUint8(o + 3));
+  if (buf.byteLength < 12 || tag(0) !== 'RIFF' || tag(8) !== 'WAVE') return null;
+  let pos = 12, fmtBytes = null, dataBytes = null;
+  while (pos + 8 <= buf.byteLength) {
+    const id = tag(pos);
+    const size = dv.getUint32(pos + 4, true);
+    const start = pos + 8;
+    const end = Math.min(start + size, buf.byteLength);
+    if (id === 'fmt ') fmtBytes = new Uint8Array(buf, start, end - start);
+    else if (id === 'data') { dataBytes = new Uint8Array(buf, start, end - start); break; }
+    pos = start + size + (size & 1);
+  }
+  return fmtBytes && dataBytes ? { fmtBytes, dataBytes } : null;
+}
+function downloadDocFullWav() {
+  const ready = docChunks.filter(c => c.arrayBuf);
+  if (!ready.length) return;
+  let fmt = null;
+  const pcmParts = [];
+  let totalData = 0;
+  for (const ch of ready) {
+    const parsed = extractWavFmtAndData(ch.arrayBuf);
+    if (!parsed) continue;
+    if (!fmt) fmt = parsed.fmtBytes;
+    pcmParts.push(parsed.dataBytes);
+    totalData += parsed.dataBytes.byteLength;
+  }
+  if (!fmt || !totalData) return;
+  const headerLen = 12 + 8 + fmt.byteLength + (fmt.byteLength & 1) + 8;
+  const out = new Uint8Array(headerLen + totalData);
+  const dv = new DataView(out.buffer);
+  const writeTag = (o, s) => { for (let i = 0; i < 4; i++) out[o + i] = s.charCodeAt(i); };
+  writeTag(0, 'RIFF');
+  dv.setUint32(4, headerLen + totalData - 8, true);
+  writeTag(8, 'WAVE');
+  let p = 12;
+  writeTag(p, 'fmt ');
+  dv.setUint32(p + 4, fmt.byteLength, true);
+  out.set(fmt, p + 8);
+  p += 8 + fmt.byteLength + (fmt.byteLength & 1);
+  writeTag(p, 'data');
+  dv.setUint32(p + 4, totalData, true);
+  p += 8;
+  for (const part of pcmParts) {
+    out.set(part, p);
+    p += part.byteLength;
+  }
+  const blob = new Blob([out], { type: 'audio/wav' });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement('a');
+  const base = (docFilename || 'cobalt-doc').replace(/\.[^.]+$/, '').replace(/[^a-zA-Z0-9_-]+/g, '_') || 'cobalt-doc';
+  a.href = url;
+  a.download = `${base}.wav`;
+  document.body.appendChild(a);
+  a.click();
+  document.body.removeChild(a);
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+function updateDocModalUI() {
+  if (!ttsDocModalOpen) return;
+  const sub = document.getElementById('doc-model-summary');
+  if (sub) sub.textContent = getDocModelVoiceSummary();
+  const fInfo = document.getElementById('doc-file-info');
+  if (fInfo) {
+    const words = docRawText.trim() ? docRawText.trim().split(/\s+/).length : 0;
+    const chunksEst = docChunks.length || (docRawText.trim() ? splitTextIntoChunks(docRawText, docChunkPreset).length : 0);
+    fInfo.textContent = docFilename
+      ? `${docFilename} · ${words} words · ${chunksEst} chunks`
+      : (words ? `Pasted text · ${words} words · ${chunksEst} chunks` : 'Drop a .txt or .md file here, or click to browse');
+  }
+  const errEl = document.getElementById('doc-error-box');
+  if (errEl) {
+    errEl.textContent = docError;
+    errEl.style.display = docError ? '' : 'none';
+  }
+  const editWrap = document.getElementById('doc-edit-wrap');
+  const readWrap = document.getElementById('doc-reader-wrap');
+  if (editWrap) editWrap.style.display = docViewMode === 'edit' ? '' : 'none';
+  if (readWrap) readWrap.style.display = docViewMode === 'reader' ? '' : 'none';
+  const tabEdit = document.getElementById('doc-tab-edit');
+  const tabRead = document.getElementById('doc-tab-reader');
+  if (tabEdit) tabEdit.classList.toggle('active', docViewMode === 'edit');
+  if (tabRead) tabRead.classList.toggle('active', docViewMode === 'reader');
+
+  const btnPlay = document.getElementById('doc-btn-play');
+  const btnPause = document.getElementById('doc-btn-pause');
+  const btnStop = document.getElementById('doc-btn-stop');
+  const btnPrev = document.getElementById('doc-btn-prev');
+  const btnNext = document.getElementById('doc-btn-next');
+  const btnDl = document.getElementById('doc-btn-dl');
+  const total = docChunks.length;
+  const readyCount = docChunks.filter(c => !!c.blobUrl).length;
+  const doneCount = docChunks.filter(c => c.status === 'done').length;
+  if (btnPlay) {
+    btnPlay.disabled = !docRawText.trim();
+    btnPlay.textContent = docPlaying ? '↻ Restart' : (doneCount > 0 && doneCount < total ? '▶ Resume' : '▶ Read Aloud');
+  }
+  if (btnPause) {
+    btnPause.disabled = !docPlaying;
+    btnPause.textContent = docPaused ? '▶ Resume' : '⏸ Pause';
+  }
+  if (btnStop) btnStop.disabled = !docPlaying && !docSynthActive;
+  if (btnPrev) btnPrev.disabled = !total || docCurrentIdx <= 0;
+  if (btnNext) btnNext.disabled = !total || docCurrentIdx >= total - 1;
+  if (btnDl) {
+    btnDl.disabled = readyCount === 0;
+    btnDl.textContent = readyCount > 0 ? `⬇ Save WAV (${readyCount}/${total})` : '⬇ Save WAV';
+  }
+
+  const pBuf = document.getElementById('doc-progress-buf');
+  const pPlay = document.getElementById('doc-progress-play');
+  const pMetaL = document.getElementById('doc-progress-left');
+  const pMetaR = document.getElementById('doc-progress-right');
+  const bufPct = total ? Math.round((readyCount / total) * 100) : 0;
+  const playPct = total ? Math.round((doneCount / total) * 100) : 0;
+  if (pBuf) pBuf.style.width = `${bufPct}%`;
+  if (pPlay) pPlay.style.width = `${playPct}%`;
+  if (pMetaL) {
+    if (!total) pMetaL.textContent = 'Ready to load document';
+    else if (docPlaying && docPaused) pMetaL.textContent = `Paused · chunk ${Math.min(docCurrentIdx + 1, total)}/${total} (${readyCount} buffered)`;
+    else if (docPlaying) pMetaL.textContent = `Reading chunk ${Math.min(docCurrentIdx + 1, total)}/${total} · ${readyCount}/${total} generated`;
+    else if (doneCount === total && total > 0) pMetaL.textContent = `Finished · ${total}/${total} chunks read`;
+    else pMetaL.textContent = `${readyCount}/${total} chunks buffered`;
+  }
+  if (pMetaR) {
+    let genMs = 0, durS = 0;
+    for (const c of docChunks) {
+      if (c.elapsedMs && c.durationS) { genMs += c.elapsedMs; durS += c.durationS; }
+    }
+    const parts = [];
+    if (docFirstAudioMs !== null) parts.push(`TTFA: ${(docFirstAudioMs / 1000).toFixed(2)}s`);
+    if (genMs > 0 && durS > 0) parts.push(`${(durS / (genMs / 1000)).toFixed(1)}× RT`);
+    if (docVoiceLock) parts.push(`voice: ${docVoiceLock}`);
+    pMetaR.textContent = parts.join(' · ');
+  }
+
+  const list = document.getElementById('doc-chunk-list');
+  if (list && docViewMode === 'reader') {
+    list.innerHTML = docChunks.map((ch, i) => {
+      const badge = ch.status === 'playing' ? '🔊 Playing'
+        : ch.status === 'generating' ? '⏳ Generating…'
+        : ch.status === 'ready' ? '● Ready'
+        : ch.status === 'done' ? '✓ Done'
+        : ch.status === 'error' ? '✕ Error'
+        : 'Pending';
+      const timing = ch.durationS ? ` · ${ch.durationS.toFixed(1)}s` : '';
+      return `<div id="doc-chunk-${i}" class="doc-chunk-item ${ch.status}" onclick="jumpToDocChunk(${i})" title="Click to jump to chunk ${i + 1}">
+        <span class="doc-chunk-idx">#${i + 1}</span>
+        <span class="doc-chunk-body">${esc(ch.text)}${ch.error ? `<div class="text-danger" style="font-size:11px;margin-top:3px;">${esc(ch.error)}</div>` : ''}</span>
+        <span class="doc-chunk-meta">${badge}${timing}</span>
+      </div>`;
+    }).join('');
+  }
+}
 function closeImportVoiceModal() {
   importVoiceModalOpen = false;
   importVoiceError = '';
@@ -2984,6 +3786,7 @@ function renderAll(force = false) {
   const baseScreen = (
     stype === 'launch_popup' ||
     stype === 'select_context' ||
+    stype === 'select_audio_memory' ||
     stype === 'engram_question' ||
     stype === 'model_config'
   ) ? 'dashboard' : (stype === 'setup_engine_install' ? 'setup_engine_category' : stype);
@@ -3045,6 +3848,7 @@ function renderDashboard(mainEl, rebuildShell) {
             <div class="panel-header">
               <span class="panel-title magenta">${ico('volume', 14)} TTS Studio <span class="stat-chip" title="Isolated test — does not change :8082">Demo</span></span>
               <div class="btn-row">
+                <button class="btn btn-sm" onclick="openTtsDocModal()" title="Load a .txt or .md document and read it aloud as it generates">${ico('fileText', 12)} Read Doc</button>
                 <button class="btn btn-accent btn-sm" onclick="openImportVoiceModal()" title="Import your own voice clip (.wav or .mp3) for Voice Emulation">${ico('upload', 12)} Import Voice</button>
                 <span id="tts-status-pill" class="text-warning" style="font-size:11px;"></span>
               </div>
@@ -3250,6 +4054,7 @@ function renderDashboard(mainEl, rebuildShell) {
           <input id="tts-text-input" type="text" placeholder="Type text &amp; click Speak to test..." value="${esc(t.input)}"
                  onkeydown="if(event.key==='Enter') speakTts()" />
           <button class="btn btn-primary" onclick="speakTts()">🔊 Speak</button>
+          <button class="btn" onclick="openTtsDocModal()" title="Read a .txt or .md document aloud (streams as it generates)">${ico('fileText', 13)} .txt/.md</button>
         </div>
         <div class="tts-voice-sections">
           <div class="tts-voice-card ${t.supports_builtin ? (isBuiltin ? 'active' : '') : 'disabled'}"
@@ -3515,60 +4320,58 @@ function speakTts() {
   sendAction({ action: 'tts_speak', input: inp ? inp.value : '' });
 }
 
-/* HOME — SELECT INFERENCE ENGINE + RUNNING BACKGROUND ADDONS */
+/* HOME — SELECT CATEGORY + RUNNING BACKGROUND ADDONS */
 function renderSetupEngine(mainEl) {
   mainEl.dataset.shell = 'setup_engine';
-  const slots = S.backends || {};
   const bgAddons = S.running_addons || [];
+  const cats = S.home_categories || [];
+  const catStyle = key => {
+    if (key === 'llm') return { tag: 'tag-llm', icon: 'sparkles' };
+    if (key === 'tts') return { tag: 'tag-tts', icon: 'volume' };
+    if (key === 'stt') return { tag: 'tag-stt', icon: 'mic' };
+    if (key === 'comfy_ui') return { tag: 'tag-img', icon: 'sparkles' };
+    return { tag: 'tag-img', icon: 'cpu' };
+  };
   mainEl.innerHTML = `
     <section class="panel primary-border" style="flex:1 1 auto;">
       <div class="panel-header">
-        <span class="panel-title primary">${ico('cpu', 14)} Home — Select Inference Engine</span>
+        <span class="panel-title primary">${ico('cpu', 14)} Home — Choose a Category</span>
         ${bgAddons.length > 0 ? `<span class="stat-chip" style="border-color:rgba(74,222,128,0.45);color:#4ADE80;">● ${bgAddons.length} Background Service${bgAddons.length === 1 ? '' : 's'}</span>` : ''}
       </div>
       <div class="panel-body">
-        <div style="display:grid;grid-template-columns:minmax(0,1.15fr) minmax(280px,0.85fr);gap:14px;align-items:start;">
-          <div class="engine-groups">
-            ${[
-              { key: 'llm', title: 'LLM', port: ':8080', tag: 'tag-llm', icon: 'sparkles' },
-              { key: 'tts', title: 'TTS', port: ':8082', tag: 'tag-tts', icon: 'volume' },
-              { key: 'stt', title: 'STT', port: ':8081', tag: 'tag-stt', icon: 'mic' },
-              { key: 'image', title: 'Image/Video/Other', port: ':8083', tag: 'tag-img', icon: 'sparkles' },
-            ].map(grp => {
-              const list = S.engines.filter(e => e.category_key === grp.key);
-              if (!list.length) return '';
-              const slot = slots[grp.key];
+        <div style="display:grid;grid-template-columns:minmax(0,1.25fr) minmax(280px,0.75fr);gap:14px;align-items:start;">
+          <div style="display:grid;grid-template-columns:repeat(auto-fill,minmax(260px,1fr));gap:12px;">
+            ${cats.map(cat => {
+              const st = catStyle(cat.key);
+              const isSelected = S.active_home_category === cat.key;
+              const isRunning = !!cat.running;
+              const shortModel = isRunning && cat.running_model_id
+                ? (cat.running_model_id.length > 26 ? cat.running_model_id.slice(0, 25) + '…' : cat.running_model_id)
+                : '';
               return `
-                <div class="engine-group">
-                  <div class="engine-group-hdr">
-                    <div style="display:flex;align-items:center;gap:8px;">
-                      <span class="tag ${grp.tag}">${ico(grp.icon, 11)} ${grp.title} ${grp.port}</span>
-                    </div>
-                    <span class="count-pill">${list.length}</span>
+                <div class="engine-group" style="display:flex;flex-direction:column;gap:10px;cursor:pointer;${isSelected ? 'border-color:var(--primary);' : ''}${isRunning ? 'box-shadow:0 0 0 1px rgba(74,222,128,0.35);' : ''}"
+                     onclick="sendAction({action:'select_home_category', category:'${esc(cat.key)}'})">
+                  <div class="engine-group-hdr" style="margin-bottom:0;">
+                    <span class="tag ${st.tag}">${ico(st.icon, 11)} ${esc(cat.title)} :${cat.port}</span>
+                    <span class="count-pill" title="Discovered models">${cat.model_count} model${cat.model_count === 1 ? '' : 's'}</span>
                   </div>
-                  <div class="list-stack">
-                    ${list.map(e => {
-                      const sel = S.selected_engine === e.kind;
-                      const isRunning = !!(slot && slot.running && String(slot.engine) === String(e.kind));
-                      const shortModel = isRunning && slot.model_id
-                        ? (slot.model_id.length > 22 ? slot.model_id.slice(0, 21) + '…' : slot.model_id)
-                        : '';
-                      return `
-                        <div class="list-row ${sel ? 'selected' : ''} ${isRunning ? 'active-model' : ''}"
-                             onclick="sendAction({action:'select_engine', engine:'${esc(e.kind)}'})"
-                             ondblclick="sendAction({action:'go_setup_models_dir', engine:'${esc(e.kind)}'})">
-                          <div class="row-left">
-                            <span class="${isRunning ? 'live-dot' : 'idle-dot'}"></span>
-                            <span class="model-name">${esc(e.display_name)}</span>
-                            ${isRunning && shortModel ? `<span class="stat-chip" style="color:var(--success);border-color:rgba(74,222,128,0.35);">${esc(shortModel)}</span>` : ''}
-                          </div>
-                          ${isRunning
-                            ? `<button class="btn btn-running btn-sm" onclick="event.stopPropagation(); sendAction({action:'stop_model', category:'${grp.key}'})" title="Stop ${esc(e.display_name)} and unload model"><span class="lbl-running">Running<span class="running-dots">${'.'.repeat(runningDotsStep || 1)}</span></span><span class="lbl-stop">${ico('square', 9)} Stop</span></button>`
-                            : `<button class="btn btn-primary btn-sm" onclick="event.stopPropagation(); sendAction({action:'go_setup_models_dir', engine:'${esc(e.kind)}'})">Select ${ico('arrowRight', 12)}</button>`
-                          }
-                        </div>
-                      `;
-                    }).join('')}
+                  <div class="muted" style="font-size:12px;line-height:1.4;min-height:34px;">
+                    ${esc(cat.subtitle)}
+                  </div>
+                  <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;font-size:11.5px;margin-top:auto;">
+                    <div style="display:flex;align-items:center;gap:6px;min-width:0;">
+                      <span class="${isRunning ? 'live-dot' : 'idle-dot'}"></span>
+                      <span class="${isRunning ? 'text-success' : 'muted'}" style="overflow:hidden;text-overflow:ellipsis;white-space:nowrap;">
+                        ${isRunning ? esc(shortModel || 'Running') : `${cat.installed_engine_count} engine${cat.installed_engine_count === 1 ? '' : 's'} ready`}
+                      </span>
+                    </div>
+                    <div style="display:flex;gap:6px;flex-shrink:0;">
+                      ${isRunning
+                        ? `<button class="btn btn-running btn-sm" onclick="event.stopPropagation(); sendAction({action:'stop_model', category:'${esc(cat.slot_key)}'})"><span class="lbl-running">Running<span class="running-dots">${'.'.repeat(runningDotsStep || 1)}</span></span><span class="lbl-stop">${ico('square', 9)} Stop</span></button>`
+                        : ''
+                      }
+                      <button class="btn btn-primary btn-sm" onclick="event.stopPropagation(); sendAction({action:'select_home_category', category:'${esc(cat.key)}'})">Open ${ico('arrowRight', 12)}</button>
+                    </div>
                   </div>
                 </div>
               `;
@@ -3620,7 +4423,7 @@ function renderSetupEngine(mainEl) {
       <div class="modal-footer" style="padding:14px 18px;gap:12px;">
         <button class="btn btn-accent btn-lg" onclick="openAddonsModal()" title="Optional Cobalt Addons (Always-on Whisper STT, etc.)"><svg class="ico" width="15" height="15" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 2l3 3h4v4l3 3-3 3v4h-4l-3 3-3-3H5v-4l-3-3 3-3V5h4z"/></svg> Addons</button>
         <button class="btn btn-lg" onclick="sendAction({action:'go_setup_categories'})">${ico('cpu', 15)} Hardware &amp; Install Engines</button>
-        <button class="btn btn-primary btn-lg" onclick="sendAction({action:'go_setup_models_dir', engine:'${esc(S.selected_engine)}'})">Continue ${ico('arrowRight', 15)}</button>
+        <button class="btn btn-primary btn-lg" onclick="sendAction({action:'select_home_category', category:'${esc(S.active_home_category || 'llm')}'})">Open Selected ${ico('arrowRight', 15)}</button>
       </div>
     </section>
   `;
@@ -4012,6 +4815,98 @@ function renderModal(force = false) {
     renderAddonsBody();
     return;
   }
+  if (ttsDocModalOpen) {
+    lastModalKey = 'tts_doc';
+    if (root.dataset.modal !== 'tts_doc') {
+      root.dataset.modal = 'tts_doc';
+      root.innerHTML = `
+        <div class="modal-backdrop" onclick="closeTtsDocModal()">
+          <div class="modal-card" style="max-width:780px;width:94vw;max-height:92vh;overflow-y:auto;border-color:rgba(232,121,249,0.45);" onclick="event.stopPropagation()">
+            <div class="panel-header">
+              <span class="panel-title magenta">${ico('fileText', 14)} Document Reader (.txt / .md) <span class="stat-chip">Streams as it generates</span></span>
+              <div class="btn-row">
+                <div class="doc-tabs">
+                  <button id="doc-tab-edit" class="${docViewMode === 'edit' ? 'active' : ''}" onclick="setDocViewMode('edit')">Edit / Paste</button>
+                  <button id="doc-tab-reader" class="${docViewMode === 'reader' ? 'active' : ''}" onclick="setDocViewMode('reader')">Chunks</button>
+                </div>
+                <button class="btn btn-sm btn-icon" onclick="closeTtsDocModal()" title="Close">${ico('x', 14)}</button>
+              </div>
+            </div>
+            <div class="modal-body" style="gap:10px;">
+              <div class="muted" style="font-size:11.5px;display:flex;align-items:center;justify-content:space-between;gap:8px;flex-wrap:wrap;">
+                <span id="doc-model-summary">${esc(getDocModelVoiceSummary())}</span>
+                <button class="btn btn-sm" onclick="clearDocReader()">Clear</button>
+              </div>
+              <div class="doc-dropzone" id="doc-dropzone"
+                   onclick="document.getElementById('doc-file-input').click()"
+                   ondragover="event.preventDefault();this.classList.add('dragover')"
+                   ondragleave="this.classList.remove('dragover')"
+                   ondrop="event.preventDefault();this.classList.remove('dragover');if(event.dataTransfer.files&&event.dataTransfer.files[0])loadDocFile(event.dataTransfer.files[0])">
+                <div style="display:flex;align-items:center;gap:8px;font-size:12px;">
+                  ${ico('upload', 14)}
+                  <span id="doc-file-info">Drop a .txt or .md file here, or click to browse</span>
+                </div>
+                <span class="stat-chip">.txt · .md</span>
+                <input id="doc-file-input" type="file" accept=".txt,.md,.markdown,text/plain,text/markdown" style="display:none;" onchange="handleDocFileInput(this)" />
+              </div>
+              <div id="doc-edit-wrap" style="${docViewMode === 'edit' ? '' : 'display:none;'}">
+                <textarea id="doc-textarea" class="doc-textarea" placeholder="Paste text or Markdown here, or drop a .txt / .md file above..." oninput="onDocTextChange(this.value)">${esc(docRawText)}</textarea>
+              </div>
+              <div id="doc-reader-wrap" style="${docViewMode === 'reader' ? '' : 'display:none;'}">
+                <div id="doc-chunk-list" class="doc-chunk-list"></div>
+              </div>
+              <div class="doc-controls">
+                <div class="btn-row">
+                  <button id="doc-btn-play" class="btn btn-primary" onclick="startDocReading(docPlaying ? 0 : (docCurrentIdx >= docChunks.length ? 0 : docCurrentIdx))">▶ Read Aloud</button>
+                  <button id="doc-btn-pause" class="btn" onclick="toggleDocPause()" disabled>⏸ Pause</button>
+                  <button id="doc-btn-stop" class="btn" onclick="stopDocReading(true)" disabled>⏹ Stop</button>
+                  <button id="doc-btn-prev" class="btn btn-sm" onclick="jumpToDocChunk(docCurrentIdx - 1)" title="Previous chunk" disabled>⏮</button>
+                  <button id="doc-btn-next" class="btn btn-sm" onclick="jumpToDocChunk(docCurrentIdx + 1)" title="Next chunk" disabled>⏭</button>
+                </div>
+                <div class="doc-opts">
+                  <label class="iv-check" style="font-size:11.5px;align-items:center;" title="Strip Markdown syntax (#, **, links, code blocks, tables) for natural speech">
+                    <input id="doc-clean-md" type="checkbox" ${docCleanMarkdown ? 'checked' : ''} onchange="onDocCleanMdChange(this.checked)" />
+                    <span>Clean MD</span>
+                  </label>
+                  <label class="muted" style="font-size:11.5px;">Chunks:
+                    <select onchange="onDocPresetChange(this.value)">
+                      <option value="fast" ${docChunkPreset === 'fast' ? 'selected' : ''}>Fast Start</option>
+                      <option value="balanced" ${docChunkPreset === 'balanced' ? 'selected' : ''}>Balanced</option>
+                      <option value="long" ${docChunkPreset === 'long' ? 'selected' : ''}>Long</option>
+                    </select>
+                  </label>
+                  <label class="muted" style="font-size:11.5px;">Speed:
+                    <select onchange="onDocSpeedChange(this.value)">
+                      ${[0.75, 1.0, 1.25, 1.5, 1.75, 2.0].map(sp => `<option value="${sp}" ${sp === docSpeed ? 'selected' : ''}>${sp}×</option>`).join('')}
+                    </select>
+                  </label>
+                </div>
+              </div>
+              <div class="doc-progress-wrap">
+                <div class="doc-progress-bar">
+                  <div id="doc-progress-buf" class="doc-progress-buf" style="width:0%;"></div>
+                  <div id="doc-progress-play" class="doc-progress-play" style="width:0%;"></div>
+                </div>
+                <div class="doc-progress-meta">
+                  <span id="doc-progress-left">Ready to load document</span>
+                  <span id="doc-progress-right"></span>
+                </div>
+              </div>
+              <div id="doc-error-box" class="tts-voice-error" style="display:none;"></div>
+            </div>
+            <div class="modal-footer">
+              <button id="doc-btn-dl" class="btn" onclick="downloadDocFullWav()" disabled>⬇ Save WAV</button>
+              <button class="btn" onclick="closeTtsDocModal()">Close</button>
+            </div>
+          </div>
+        </div>
+      `;
+    } else {
+      const sub = document.getElementById('doc-model-summary');
+      if (sub) sub.textContent = getDocModelVoiceSummary();
+    }
+    return;
+  }
   if (importVoiceModalOpen) {
     lastModalKey = 'import_voice';
     if (root.dataset.modal === 'import_voice') return;   // keep the chosen file; state updates happen in place
@@ -4139,7 +5034,7 @@ function renderModal(force = false) {
   if (!S) { root.innerHTML = ''; return; }
   if (isDraggingSlider) return;
   const sc = S.screen;
-  const key = JSON.stringify(sc) + '|' + S.setup_ctx_idx + '|' + S.setup_kv_cache + '|' + (S.lora_selected || []).length;
+  const key = JSON.stringify(sc) + '|' + S.setup_ctx_idx + '|' + S.setup_kv_cache + '|' + (S.lora_selected || []).length + '|' + (S.launch_selected_engine || '') + '|' + JSON.stringify(S.audio_mem || {});
   if (!force && key === lastModalKey) return;
   lastModalKey = key;
 
@@ -4164,23 +5059,117 @@ function renderModal(force = false) {
     const loraSummary = loraNames.length === 0 ? '[None Selected]'
       : loraNames.length === 1 ? `[${loraNames[0]}]`
       : `[${loraNames.length} selected: ${loraNames.join(', ')}]`;
+    const engOpts = S.launch_engine_options || [];
+    const selEng = S.launch_selected_engine || (engOpts[0] && engOpts[0].engine) || S.selected_engine;
+    const isScreamSel = String(selEng).toLowerCase() === 'scream';
     root.innerHTML = `
       <div class="modal-backdrop" onclick="sendAction({action:'cancel_modal'})">
-        <div class="modal-card cobalt" onclick="event.stopPropagation()">
-          <div class="panel-header"><span class="panel-title cobalt">Launch Model</span></div>
-          <div class="modal-body">
+        <div class="modal-card cobalt" style="max-width:680px;width:94vw;" onclick="event.stopPropagation()">
+          <div class="panel-header"><span class="panel-title cobalt">Launch Model — Select Engine</span></div>
+          <div class="modal-body" style="gap:12px;">
             <div><span class="muted">Model: </span><strong class="text-primary">${esc(sc.model_id)}</strong></div>
+            <div>
+              <div class="muted" style="font-size:11.5px;margin-bottom:6px;">Inference Engine (recommended engine at top):</div>
+              <div class="list-stack" style="gap:6px;">
+                ${engOpts.map(opt => {
+                  const active = String(opt.engine) === String(selEng);
+                  return `
+                    <div class="list-row ${active ? 'selected' : ''}" style="flex-direction:column;align-items:stretch;gap:4px;padding:9px 11px;cursor:pointer;"
+                         onclick="sendAction({action:'set_launch_engine', engine:'${esc(opt.engine)}'})">
+                      <div style="display:flex;align-items:center;justify-content:space-between;gap:8px;">
+                        <div style="display:flex;align-items:center;gap:8px;min-width:0;">
+                          <span class="${active ? 'live-dot' : 'idle-dot'}"></span>
+                          <strong style="font-size:12.5px;">${esc(opt.display_name)}</strong>
+                          ${opt.recommended ? `<span class="tag" style="background:rgba(56,189,248,0.16);color:var(--primary);border:1px solid rgba(56,189,248,0.4);">★ RECOMMENDED</span>` : ''}
+                        </div>
+                        <span class="stat-chip">${active ? 'Selected' : 'Use'}</span>
+                      </div>
+                      <div class="muted" style="font-size:11px;">${esc(opt.reason)}</div>
+                      ${opt.flags_summary ? `<div style="font-size:11px;color:var(--info);font-family:monospace;">Flags: ${esc(opt.flags_summary)}</div>` : ''}
+                    </div>
+                  `;
+                }).join('')}
+              </div>
+            </div>
+            ${!isScreamSel ? `
             <div style="display:flex;align-items:center;justify-content:space-between;gap:10px;padding:10px;background:#101010;border:1px solid var(--border-subtle);border-radius:4px;">
               <div>
                 <div class="muted" style="font-size:11.5px;">LoRA Adapters</div>
                 <div class="${loraNames.length ? 'text-info' : 'muted'}" style="font-weight:700;">${esc(loraSummary)}</div>
               </div>
               <button class="btn btn-sm" onclick="sendAction({action:'open_lora_picker', model_id:'${esc(sc.model_id)}'})">Pick Adapters...</button>
-            </div>
+            </div>` : ''}
           </div>
           <div class="modal-footer">
             <button class="btn btn-danger" onclick="sendAction({action:'cancel_modal'})">Back</button>
-            <button class="btn btn-success-solid" onclick="sendAction({action:'launch_popup_run', model_id:'${esc(sc.model_id)}'})">▶ Run</button>
+            <button class="btn btn-success-solid" onclick="sendAction({action:'launch_popup_run', model_id:'${esc(sc.model_id)}'})">▶ Continue to Context</button>
+          </div>
+        </div>
+      </div>
+    `;
+  } else if (sc.type === 'select_audio_memory') {
+    const am = S.audio_mem || { cpu_only: false, vram_limit_mib: 0, ram_limit_mib: 0, model_size_human: '—' };
+    const m = S.metrics || {};
+    const totalVram = Math.max(4096, Number(m.total_vram_mib || (m.gpus || []).reduce((a, g) => a + Number(g.vram_total_mib || 0), 0) || 16384));
+    const usedVram = Number((m.gpus || []).reduce((a, g) => a + Number(g.vram_used_mib || 0), 0));
+    const totalRam = Math.max(8192, Number(m.ram_total_mib || 32768));
+    const usedRam = Number(m.ram_used_mib || 0);
+    const vramMax = Math.ceil(totalVram / 512) * 512;
+    const ramMax = Math.ceil(totalRam / 512) * 512;
+    const vramVal = Number(am.vram_limit_mib || 0);
+    const ramVal = Number(am.ram_limit_mib || 0);
+    const fmtBudget = v => v <= 0 ? 'Auto (no explicit cap)' : `${(v / 1024).toFixed(1)} GiB (${v} MiB)`;
+    root.innerHTML = `
+      <div class="modal-backdrop" onclick="sendAction({action:'cancel_modal'})">
+        <div class="modal-card accent" style="max-width:640px;width:94vw;" onclick="event.stopPropagation()">
+          <div class="panel-header"><span class="panel-title accent">Audio Compute &amp; Memory — ${esc(sc.model_id)}</span></div>
+          <div class="modal-body" style="gap:12px;">
+            <div style="display:flex;align-items:center;justify-content:space-between;gap:12px;flex-wrap:wrap;">
+              <span class="text-primary" style="font-weight:700;">Compute Device:</span>
+              <div class="seg-group">
+                <button class="seg-btn ${!am.cpu_only ? 'active' : ''}" onclick="sendAction({action:'set_audio_mem', cpu_only:false})">GPU (VRAM)</button>
+                <button class="seg-btn ${am.cpu_only ? 'active' : ''}" onclick="sendAction({action:'set_audio_mem', cpu_only:true})">CPU Only (System RAM)</button>
+              </div>
+            </div>
+            ${am.cpu_only ? `
+              <div class="callout-ok" style="font-size:12px;">
+                GPU VRAM: <strong>0 MiB</strong> — 100% of GPU VRAM stays free so you can run LLMs simultaneously.
+              </div>
+            ` : `
+              <div style="padding:10px;background:#101010;border:1px solid var(--border-subtle);border-radius:4px;">
+                <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
+                  <span><strong class="text-primary">GPU VRAM Allocation:</strong> ${esc(fmtBudget(vramVal))}</span>
+                  <span class="muted" style="font-size:11.5px;">Used ${(usedVram/1024).toFixed(1)} / ${(totalVram/1024).toFixed(1)} GiB</span>
+                </div>
+                <input type="range" class="cobalt-slider" min="0" max="${vramMax}" step="512" value="${vramVal}"
+                       oninput="sendAction({action:'set_audio_mem', vram_limit_mib:Number(this.value)})" />
+                <div class="preset-pills" style="margin-top:6px;">
+                  ${[[0,'Auto'],[1024,'1 GiB'],[2048,'2 GiB'],[4096,'4 GiB'],[8192,'8 GiB'],[12288,'12 GiB']].filter(([v]) => v <= vramMax).map(([v, lbl]) => `
+                    <button class="preset-pill ${vramVal === v ? 'active' : ''}" onclick="sendAction({action:'set_audio_mem', vram_limit_mib:${v}})">${lbl}</button>
+                  `).join('')}
+                </div>
+              </div>
+            `}
+            <div style="padding:10px;background:#101010;border:1px solid var(--border-subtle);border-radius:4px;">
+              <div style="display:flex;justify-content:space-between;margin-bottom:6px;">
+                <span><strong class="text-primary">System RAM Allocation:</strong> ${esc(fmtBudget(ramVal))}</span>
+                <span class="muted" style="font-size:11.5px;">Used ${(usedRam/1024).toFixed(1)} / ${(totalRam/1024).toFixed(1)} GiB</span>
+              </div>
+              <input type="range" class="cobalt-slider" min="0" max="${ramMax}" step="512" value="${ramVal}"
+                     oninput="sendAction({action:'set_audio_mem', ram_limit_mib:Number(this.value)})" />
+              <div class="preset-pills" style="margin-top:6px;">
+                ${[[0,'Auto'],[2048,'2 GiB'],[4096,'4 GiB'],[8192,'8 GiB'],[16384,'16 GiB']].filter(([v]) => v <= ramMax).map(([v, lbl]) => `
+                  <button class="preset-pill ${ramVal === v ? 'active' : ''}" onclick="sendAction({action:'set_audio_mem', ram_limit_mib:${v}})">${lbl}</button>
+                `).join('')}
+              </div>
+            </div>
+            <div class="muted" style="font-size:11.5px;">
+              Model size on disk: <strong>${esc(am.model_size_human || '—')}</strong> · Saved per model so future launches reuse your allocation.
+            </div>
+          </div>
+          <div class="modal-footer">
+            <button class="btn btn-danger" onclick="sendAction({action:'cancel_modal'})">Cancel</button>
+            <button class="btn btn-success-solid" onclick="sendAction({action:'launch_with_audio_mem', model_id:'${esc(sc.model_id)}', cpu_only:${am.cpu_only ? 'true' : 'false'}, vram_limit_mib:${vramVal}, ram_limit_mib:${ramVal}})">▶ Launch Model</button>
           </div>
         </div>
       </div>
@@ -4330,6 +5319,7 @@ window.addEventListener('keydown', (e) => {
   if (e.key === 'Escape') {
     if (dlModalOpen) { closeDownloadModal(); return; }
     if (addonsModalOpen) { closeAddonsModal(); return; }
+    if (ttsDocModalOpen) { closeTtsDocModal(); return; }
     if (importVoiceModalOpen) { closeImportVoiceModal(); return; }
     if (uninstallModalOpen) {
     lastModalKey = 'uninstall|' + uninstallLoading + '|' + uninstallBusy + '|' + uninstallConfirmKind + '|' + uninstallEngines.length + '|' + uninstallError;
@@ -4385,7 +5375,7 @@ window.addEventListener('keydown', (e) => {
   }
 
   if (quitModalOpen) { closeQuitModal(); return; }
-    if (S && S.screen && ['launch_popup','select_context','engram_question','model_config','setup_engine_install','lora_picker'].includes(S.screen.type)) {
+    if (S && S.screen && ['launch_popup','select_context','select_audio_memory','engram_question','model_config','setup_engine_install','lora_picker'].includes(S.screen.type)) {
       sendAction({ action: 'cancel_modal' });
     }
   }
