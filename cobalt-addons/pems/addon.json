@@ -1,0 +1,46 @@
+{
+  "schema": "cobalt-addon/v1",
+  "id": "pems",
+  "name": "Pinecone Embodied Mind Bridge (PEMS v1)",
+  "version": "0.1.0",
+  "category": "game-ai",
+  "engine": "pems",
+  "dependencies": [],
+  "assets": [
+    "pems_bridge.py",
+    "install-pems.sh",
+    "pems_v1_output.schema.json",
+    "pems_v1_output.gbnf",
+    "system_prompt_tier0.txt"
+  ],
+  "description": "Always-on PEMS v1 System-2 bridge on port 8087 connecting Pinecone Engine games over TCP to Cobalt /v1/chat/completions with TOON prompt encoding, causal threat ledger, per-NPC Markdown memory, and JSONL training traces.",
+  "cli": {
+    "start": "cobalt-server -a pems -start",
+    "stop": "cobalt-server -a pems -stop",
+    "status": "cobalt-server -a pems -status",
+    "install": "cobalt-server -a pems -install"
+  },
+  "defaults": {
+    "host": "0.0.0.0",
+    "port": 8087,
+    "llm_url": "http://127.0.0.1:8080/v1",
+    "model_id": "",
+    "api_key": "",
+    "pinecone_addr": "127.0.0.1:7777",
+    "npc_dir": "~/cobalt-server/pems/npcs",
+    "trace_path": "~/cobalt-server/pems/traces.jsonl",
+    "enable_thinking": false
+  },
+  "endpoints": [
+    "GET /health",
+    "GET /api/status",
+    "POST /api/connect",
+    "POST /api/disconnect",
+    "GET /api/npcs",
+    "GET /api/npcs/:id/:file",
+    "PUT /api/npcs/:id/:file",
+    "GET /api/threats",
+    "POST /api/dream/:id",
+    "GET /api/traces"
+  ]
+}

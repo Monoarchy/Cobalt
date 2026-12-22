@@ -1,0 +1,163 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://pinecone-engine.local/schemas/pems_v1_output.schema.json",
+  "title": "PEMS v1 System-2 Decision Output",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "why",
+    "intent",
+    "target",
+    "threat",
+    "stance",
+    "params",
+    "constraints",
+    "controls",
+    "ttl_s",
+    "fallback",
+    "speak",
+    "mem_ops"
+  ],
+  "properties": {
+    "why": {
+      "type": "string",
+      "maxLength": 120,
+      "description": "One-sentence tactical or roleplay rationale."
+    },
+    "intent": {
+      "type": "string",
+      "enum": [
+        "noop",
+        "wait",
+        "move_to",
+        "follow",
+        "flee",
+        "take_cover",
+        "patrol",
+        "engage",
+        "defend",
+        "interact",
+        "use_item",
+        "pickup",
+        "drop",
+        "inspect",
+        "craft",
+        "speak",
+        "emote",
+        "control_macro"
+      ]
+    },
+    "target": {
+      "type": ["string", "null"],
+      "maxLength": 64
+    },
+    "threat": {
+      "type": ["string", "null"],
+      "maxLength": 64
+    },
+    "stance": {
+      "type": "string",
+      "enum": ["passive", "cautious", "aggressive", "stealth"]
+    },
+    "params": {
+      "type": "array",
+      "maxItems": 7,
+      "items": {
+        "type": "number"
+      }
+    },
+    "constraints": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "string",
+        "maxLength": 64
+      }
+    },
+    "controls": {
+      "type": "object",
+      "additionalProperties": false,
+      "properties": {
+        "w": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "a": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "s": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "d": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "up": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "down": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "left": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "right": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "confirm": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "ctrl": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "shift": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "sprint": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "e": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "r": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "f": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "tab": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "left_click": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "right_click": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "wheel_up": { "type": "integer", "minimum": 0, "maximum": 1 },
+        "wheel_down": { "type": "integer", "minimum": 0, "maximum": 1 }
+      }
+    },
+    "ttl_s": {
+      "type": "number",
+      "minimum": 0.5,
+      "maximum": 30.0
+    },
+    "fallback": {
+      "type": "string",
+      "enum": [
+        "noop",
+        "wait",
+        "move_to",
+        "follow",
+        "flee",
+        "take_cover",
+        "patrol",
+        "engage",
+        "defend",
+        "interact",
+        "use_item",
+        "pickup",
+        "drop",
+        "inspect",
+        "craft",
+        "speak",
+        "emote",
+        "control_macro"
+      ]
+    },
+    "speak": {
+      "type": ["string", "null"],
+      "maxLength": 160
+    },
+    "mem_ops": {
+      "type": "array",
+      "maxItems": 3,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["f", "op", "k", "v"],
+        "properties": {
+          "f": {
+            "type": "string",
+            "enum": ["WORKING", "THREATS", "SOCIAL", "EPISODIC"]
+          },
+          "op": {
+            "type": "string",
+            "enum": ["upsert", "remove", "append"]
+          },
+          "k": {
+            "type": "string",
+            "maxLength": 48
+          },
+          "v": {
+            "type": "string",
+            "maxLength": 120
+          }
+        }
+      }
+    }
+  }
+}
