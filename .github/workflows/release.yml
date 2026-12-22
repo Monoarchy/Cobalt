@@ -12,6 +12,11 @@ on:
         required: false
         type: boolean
         default: false
+      only_macos_arm64:
+        description: "Build only macOS arm64 (Apple Silicon)"
+        required: false
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -53,7 +58,7 @@ jobs:
 
   build-debian:
     needs: ensure-release
-    if: ${{ !inputs.only_missing }}
+    if: ${{ !inputs.only_missing && !inputs.only_macos_arm64 }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -194,6 +199,7 @@ jobs:
 
   build-arch:
     needs: ensure-release
+    if: ${{ !inputs.only_macos_arm64 }}
     runs-on: ubuntu-24.04
     container:
       image: archlinux:latest
@@ -294,7 +300,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include: ${{ fromJSON(inputs.only_missing && '[{"os":"macos-15","arch":"arm64","target":"aarch64-apple-darwin"}]' || '[{"os":"macos-15","arch":"arm64","target":"aarch64-apple-darwin"},{"os":"macos-15-intel","arch":"x86_64","target":"x86_64-apple-darwin"}]') }}
+        include: ${{ fromJSON((inputs.only_missing || inputs.only_macos_arm64) && '[{"os":"macos-15-intel","arch":"arm64","target":"aarch64-apple-darwin"}]' || '[{"os":"macos-15-intel","arch":"arm64","target":"aarch64-apple-darwin"},{"os":"macos-15-intel","arch":"x86_64","target":"x86_64-apple-darwin"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
