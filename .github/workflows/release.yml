@@ -179,6 +179,7 @@ jobs:
             DEB_VER="${RAW_VER}"
           fi
           gh release upload "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
             "dist/cobalt-${TAG}-debian-x86_64.tar.gz" \
             "dist/cobalt-${TAG}-debian-x86_64-headless.tar.gz" \
             "dist/cobalt_${DEB_VER}_amd64.deb" \
@@ -276,6 +277,7 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           gh release upload "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
             "dist/cobalt-${TAG}-arch-x86_64.tar.gz" \
             "dist/cobalt-${TAG}-arch-x86_64-headless.tar.gz" \
             "dist/SHA256SUMS-arch.txt" \
@@ -395,6 +397,7 @@ jobs:
         run: |
           DMG="Cobalt-${TAG}-macos-${{ matrix.arch }}.dmg"
           gh release upload "${TAG}" \
+            --repo "${GITHUB_REPOSITORY}" \
             "dist/${DMG}" \
             "dist/${DMG}.sha256" \
             --clobber
