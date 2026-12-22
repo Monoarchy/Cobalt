@@ -43,6 +43,16 @@
       "dependencies": [],
       "manifest_path": "codeweb/addon.json",
       "description": "Always-on dark web IDE & Cobalt coding agent UI on port 9000 with repo creation inside ~/cobalt-server/Projects/, interactive file explorer, code viewer, right-click file download, and live streaming agent output."
+    },
+    {
+      "id": "pems",
+      "name": "Pinecone Embodied Mind Bridge (PEMS v1)",
+      "version": "0.1.0",
+      "category": "game-ai",
+      "default_port": 8087,
+      "dependencies": [],
+      "manifest_path": "pems/addon.json",
+      "description": "Always-on PEMS v1 System-2 bridge on port 8087 connecting Pinecone Engine games over TCP to Cobalt /v1/chat/completions with TOON prompt encoding, causal threat ledger, per-NPC Markdown memory, and JSONL training traces."
     }
   ]
 }
