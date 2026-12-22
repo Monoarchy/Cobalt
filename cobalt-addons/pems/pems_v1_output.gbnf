@@ -1,0 +1,74 @@
+# PEMS v1 System-2 Decision Grammar for llama.cpp / Cobalt
+# Enforces exact key order: why -> intent -> target -> threat -> stance ->
+# params -> constraints -> controls -> ttl_s -> fallback -> speak -> mem_ops
+
+root ::= "{" ws
+  "\"why\":" ws string "," ws
+  "\"intent\":" ws intent "," ws
+  "\"target\":" ws opt-string "," ws
+  "\"threat\":" ws opt-string "," ws
+  "\"stance\":" ws stance "," ws
+  "\"params\":" ws num-array "," ws
+  "\"constraints\":" ws str-array "," ws
+  "\"controls\":" ws controls-obj "," ws
+  "\"ttl_s\":" ws number "," ws
+  "\"fallback\":" ws intent "," ws
+  "\"speak\":" ws opt-string "," ws
+  "\"mem_ops\":" ws mem-ops-array ws
+"}"
+
+intent ::= "\"noop\""
+  | "\"wait\""
+  | "\"move_to\""
+  | "\"follow\""
+  | "\"flee\""
+  | "\"take_cover\""
+  | "\"patrol\""
+  | "\"engage\""
+  | "\"defend\""
+  | "\"interact\""
+  | "\"use_item\""
+  | "\"pickup\""
+  | "\"drop\""
+  | "\"inspect\""
+  | "\"craft\""
+  | "\"speak\""
+  | "\"emote\""
+  | "\"control_macro\""
+
+stance ::= "\"passive\"" | "\"cautious\"" | "\"aggressive\"" | "\"stealth\""
+
+mem-file ::= "\"WORKING\"" | "\"THREATS\"" | "\"SOCIAL\"" | "\"EPISODIC\""
+mem-op-kind ::= "\"upsert\"" | "\"remove\"" | "\"append\""
+
+mem-op ::= "{" ws
+  "\"f\":" ws mem-file "," ws
+  "\"op\":" ws mem-op-kind "," ws
+  "\"k\":" ws string "," ws
+  "\"v\":" ws string ws
+"}"
+
+mem-ops-array ::= "[" ws "]"
+  | "[" ws mem-op ( "," ws mem-op ){0,2} ws "]"
+
+control-key ::= "\"w\"" | "\"a\"" | "\"s\"" | "\"d\""
+  | "\"up\"" | "\"down\"" | "\"left\"" | "\"right\""
+  | "\"confirm\"" | "\"ctrl\"" | "\"shift\"" | "\"sprint\""
+  | "\"e\"" | "\"r\"" | "\"f\"" | "\"tab\""
+  | "\"left_click\"" | "\"right_click\"" | "\"wheel_up\"" | "\"wheel_down\""
+
+control-pair ::= control-key ":" ws ("0" | "1")
+controls-obj ::= "{" ws "}"
+  | "{" ws control-pair ( "," ws control-pair ){0,7} ws "}"
+
+num-array ::= "[" ws "]"
+  | "[" ws number ( "," ws number ){0,6} ws "]"
+
+str-array ::= "[" ws "]"
+  | "[" ws string ( "," ws string ){0,2} ws "]"
+
+opt-string ::= "null" | string
+string ::= "\"" char* "\""
+char ::= [^"\\\x00-\x1F] | "\\" (["\\/bfnrt] | "u" [0-9a-fA-F]{4})
+number ::= "-"? ("0" | [1-9] [0-9]*) ("." [0-9]+)?
+ws ::= [ \t\n\r]*
