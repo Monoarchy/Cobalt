@@ -1,0 +1,11 @@
+[Desktop Entry]
+Type=Application
+Name=Cobalt Code
+GenericName=Local AI Coding Agent
+Comment=Sandboxed Cobalt coding agent desktop app
+Exec=cobalt-server --agent-ui --gui
+Icon=cobalt-server
+Terminal=false
+Categories=Development;IDE;Utility;
+StartupNotify=true
+StartupWMClass=cobalt-code

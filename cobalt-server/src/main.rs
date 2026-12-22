@@ -380,6 +380,44 @@ fn run_gui_mode(
     res
 }
 
+#[cfg(feature = "gui")]
+fn run_agent_gui_mode(
+    rt: tokio::runtime::Runtime,
+    cli_host: Option<String>,
+    cli_port: Option<u16>,
+) -> Result<()> {
+    let port = cli_port.unwrap_or(9001);
+    let url = format!("http://127.0.0.1:{port}");
+    let server_task = rt.spawn(async move {
+        let _ = codeweb::run_agent_ui_server(cli_host, Some(port)).await;
+    });
+
+    rt.block_on(async {
+        for _ in 0..50 {
+            if tokio::net::TcpStream::connect(("127.0.0.1", port))
+                .await
+                .is_ok()
+            {
+                break;
+            }
+            tokio::time::sleep(Duration::from_millis(100)).await;
+        }
+    });
+
+    let res = gui::run_gui_with_title(
+        "Cobalt 0.1 — Cobalt Code",
+        "cobalt-code",
+        &url,
+        |_close_handle| {},
+        move || {
+            server_task.abort();
+        },
+    );
+
+    drop(rt);
+    res
+}
+
 fn main() -> Result<()> {
     logger::init_error_logger();
     memdb::init_db();
@@ -399,6 +437,21 @@ fn main() -> Result<()> {
     let rt = tokio::runtime::Builder::new_multi_thread()
         .enable_all()
         .build()?;
+
+    if cli.gui && cli.agent_ui {
+        #[cfg(feature = "gui")]
+        {
+            return run_agent_gui_mode(rt, cli.host, cli_port);
+        }
+        #[cfg(not(feature = "gui"))]
+        {
+            bail!(
+                "This build of cobalt-server does not include native GUI support.\n\
+                 Install the desktop release (.deb / .tar.gz / macOS .dmg) from GitHub Releases, or rebuild with:\n\
+                   cargo build --release --features gui"
+            );
+        }
+    }
 
     if cli.gui {
         #[cfg(feature = "gui")]

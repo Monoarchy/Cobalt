@@ -112,13 +112,13 @@ jobs:
           EOF
           chmod +x dist/cobalt
 
-          # 1. GUI tarball
+          # 1. GUI tarball (Cobalt Server + Cobalt Code sandboxed apps + CLI/TUI + Web UI)
           PKG="cobalt-${TAG}-debian-x86_64"
           mkdir -p "dist/${PKG}"
           install -m 755 dist/cobalt-server-gui "dist/${PKG}/cobalt-server"
           install -m 755 dist/cobalt-bin "dist/${PKG}/cobalt-bin"
           install -m 755 dist/cobalt "dist/${PKG}/cobalt"
-          cp cobalt-server/packaging/linux/cobalt-server.desktop "dist/${PKG}/"
+          cp cobalt-server/packaging/linux/cobalt-server.desktop cobalt-server/packaging/linux/cobalt-code.desktop "dist/${PKG}/"
           cp cobalt-server/assets/cobalt-icon.svg cobalt-server/assets/cobalt-icon-256.png README.md LICENSE "dist/${PKG}/"
           tar -czf "dist/${PKG}.tar.gz" -C dist "${PKG}"
 
@@ -143,6 +143,7 @@ jobs:
           install -m 755 dist/cobalt-bin "${DEB_DIR}/usr/bin/cobalt-bin"
           install -m 755 dist/cobalt "${DEB_DIR}/usr/bin/cobalt"
           install -m 644 cobalt-server/packaging/linux/cobalt-server.desktop "${DEB_DIR}/usr/share/applications/cobalt-server.desktop"
+          install -m 644 cobalt-server/packaging/linux/cobalt-code.desktop "${DEB_DIR}/usr/share/applications/cobalt-code.desktop"
           install -m 644 cobalt-server/assets/cobalt-icon.svg "${DEB_DIR}/usr/share/icons/hicolor/scalable/apps/cobalt-server.svg"
           install -m 644 cobalt-server/assets/cobalt-icon-256.png "${DEB_DIR}/usr/share/icons/hicolor/256x256/apps/cobalt-server.png"
           cat > "${DEB_DIR}/DEBIAN/control" <<EOF
@@ -252,7 +253,7 @@ jobs:
           install -m 755 dist/cobalt-server-gui "dist/${PKG}/cobalt-server"
           install -m 755 dist/cobalt-bin "dist/${PKG}/cobalt-bin"
           install -m 755 dist/cobalt "dist/${PKG}/cobalt"
-          cp cobalt-server/packaging/linux/cobalt-server.desktop "dist/${PKG}/"
+          cp cobalt-server/packaging/linux/cobalt-server.desktop cobalt-server/packaging/linux/cobalt-code.desktop "dist/${PKG}/"
           cp cobalt-server/assets/cobalt-icon.svg cobalt-server/assets/cobalt-icon-256.png README.md LICENSE "dist/${PKG}/"
           tar -czf "dist/${PKG}.tar.gz" -C dist "${PKG}"
 
@@ -323,10 +324,18 @@ jobs:
 
           DMG_ROOT="dist/dmg-root"
           APP="${DMG_ROOT}/Cobalt Server.app"
+          CODE_APP="${DMG_ROOT}/Cobalt Code.app"
           mkdir -p "${APP}/Contents/MacOS" "${APP}/Contents/Resources"
+          mkdir -p "${CODE_APP}/Contents/MacOS" "${CODE_APP}/Contents/Resources"
+
+          # Shared iconset
+          python3 cobalt-server/packaging/gen_icons.py iconset dist/AppIcon.iconset
+          iconutil -c icns dist/AppIcon.iconset -o "${APP}/Contents/Resources/AppIcon.icns"
+          cp "${APP}/Contents/Resources/AppIcon.icns" "${CODE_APP}/Contents/Resources/AppIcon.icns"
+
+          # Cobalt Server.app (sandboxed WebApp + CLI/TUI)
           install -m 755 "${SERVER_BIN}" "${APP}/Contents/MacOS/cobalt-server"
           install -m 755 "${AGENT_BIN}" "${APP}/Contents/MacOS/cobalt-bin"
-
           cat > "${APP}/Contents/MacOS/cobalt-server-gui" <<'EOF'
           #!/bin/sh
           export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
@@ -334,7 +343,6 @@ jobs:
           exec "$DIR/cobalt-server" --gui "$@"
           EOF
           chmod +x "${APP}/Contents/MacOS/cobalt-server-gui"
-
           cat > "${APP}/Contents/MacOS/cobalt" <<'EOF'
           #!/bin/sh
           export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
@@ -353,12 +361,23 @@ jobs:
           esac
           EOF
           chmod +x "${APP}/Contents/MacOS/cobalt"
-
           sed "s/@VERSION@/${VER}/g" cobalt-server/packaging/macos/Info.plist.in > "${APP}/Contents/Info.plist"
-          python3 cobalt-server/packaging/gen_icons.py iconset dist/AppIcon.iconset
-          iconutil -c icns dist/AppIcon.iconset -o "${APP}/Contents/Resources/AppIcon.icns"
+
+          # Cobalt Code.app (sandboxed coding agent app + CLI)
+          install -m 755 "${SERVER_BIN}" "${CODE_APP}/Contents/MacOS/cobalt-server"
+          install -m 755 "${AGENT_BIN}" "${CODE_APP}/Contents/MacOS/cobalt-bin"
+          cp "${APP}/Contents/MacOS/cobalt" "${CODE_APP}/Contents/MacOS/cobalt"
+          cat > "${CODE_APP}/Contents/MacOS/cobalt-code-gui" <<'EOF'
+          #!/bin/sh
+          export PATH="/opt/homebrew/bin:/usr/local/bin:$HOME/.local/bin:$PATH"
+          DIR="$(cd "$(dirname "$0")" && pwd)"
+          exec "$DIR/cobalt-server" --agent-ui --gui "$@"
+          EOF
+          chmod +x "${CODE_APP}/Contents/MacOS/cobalt-code-gui"
+          sed "s/@VERSION@/${VER}/g" cobalt-server/packaging/macos/Info-Code.plist.in > "${CODE_APP}/Contents/Info.plist"
 
           codesign --force --deep --sign - "${APP}"
+          codesign --force --deep --sign - "${CODE_APP}"
           ln -s /Applications "${DMG_ROOT}/Applications"
 
           DMG="Cobalt-${TAG}-macos-${{ matrix.arch }}.dmg"

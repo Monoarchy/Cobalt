@@ -72,18 +72,18 @@ mod imp {
     }
 
     #[cfg(target_os = "macos")]
-    fn init_macos_menu() -> Option<muda::Menu> {
+    fn init_macos_menu(app_name: &str) -> Option<muda::Menu> {
         use muda::{AboutMetadata, Menu, PredefinedMenuItem, Submenu};
 
         let menu = Menu::new();
         let app_menu = Submenu::with_items(
-            "Cobalt Server",
+            app_name,
             true,
             &[
                 &PredefinedMenuItem::about(
                     None,
                     Some(AboutMetadata {
-                        name: Some("Cobalt 0.1 — Cobalt Server".into()),
+                        name: Some(format!("Cobalt 0.1 — {app_name}")),
                         version: Some("0.1".into()),
                         license: Some("MIT".into()),
                         ..Default::default()
@@ -134,7 +134,9 @@ mod imp {
         Some(menu)
     }
 
-    pub fn run_gui(
+    pub fn run_gui_with_title(
+        title: &str,
+        app_id: &str,
         url: &str,
         on_ready: impl FnOnce(GuiCloseHandle),
         on_close: impl FnOnce() + 'static,
@@ -143,19 +145,21 @@ mod imp {
         #[cfg(target_os = "linux")]
         {
             use tao::platform::unix::EventLoopBuilderExtUnix;
-            el_builder.with_app_id("cobalt-server");
+            el_builder.with_app_id(app_id);
         }
+        #[cfg(not(target_os = "linux"))]
+        let _ = app_id;
         let mut event_loop = el_builder.build();
         let close_handle = GuiCloseHandle {
             proxy: event_loop.create_proxy(),
         };
 
         #[cfg(target_os = "macos")]
-        let _menu = init_macos_menu();
+        let _menu = init_macos_menu(title.rsplit(" — ").next().unwrap_or(title));
 
         let bg = (10, 10, 10, 255);
         let mut win_builder = WindowBuilder::new()
-            .with_title("Cobalt 0.1 — Cobalt Server")
+            .with_title(title)
             .with_inner_size(LogicalSize::new(1360.0, 860.0))
             .with_min_inner_size(LogicalSize::new(900.0, 600.0))
             .with_background_color(bg);
@@ -253,7 +257,15 @@ mod imp {
         run_cleanup();
         Ok(())
     }
+
+    pub fn run_gui(
+        url: &str,
+        on_ready: impl FnOnce(GuiCloseHandle),
+        on_close: impl FnOnce() + 'static,
+    ) -> Result<()> {
+        run_gui_with_title("Cobalt 0.1 — Cobalt Server", "cobalt-server", url, on_ready, on_close)
+    }
 }
 
 #[cfg(feature = "gui")]
-pub use imp::run_gui;
+pub use imp::{run_gui, run_gui_with_title};
