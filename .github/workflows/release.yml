@@ -294,14 +294,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - os: macos-15
-            arch: arm64
-            target: aarch64-apple-darwin
-          - os: macos-15-intel
-            arch: x86_64
-            target: x86_64-apple-darwin
-    if: ${{ !inputs.only_missing || matrix.arch == 'arm64' }}
+        include: ${{ fromJSON(inputs.only_missing && '[{"os":"macos-15","arch":"arm64","target":"aarch64-apple-darwin"}]' || '[{"os":"macos-15","arch":"arm64","target":"aarch64-apple-darwin"},{"os":"macos-15-intel","arch":"x86_64","target":"x86_64-apple-darwin"}]') }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
