@@ -7,6 +7,11 @@ on:
         description: "Release tag to build and attach assets to"
         required: true
         default: "v0.1"
+      only_missing:
+        description: "Build only Arch and macOS arm64 (skip Debian & Intel Mac)"
+        required: false
+        type: boolean
+        default: false
   push:
     tags:
       - "v*"
@@ -48,6 +53,7 @@ jobs:
 
   build-debian:
     needs: ensure-release
+    if: ${{ !inputs.only_missing }}
     runs-on: ubuntu-24.04
     steps:
       - uses: actions/checkout@v4
@@ -295,6 +301,7 @@ jobs:
           - os: macos-15-intel
             arch: x86_64
             target: x86_64-apple-darwin
+    if: ${{ !inputs.only_missing || matrix.arch == 'arm64' }}
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
