@@ -1449,19 +1449,30 @@ let addonWhisperFamIdx = 0;
 function browserAddonUrl(rawUrl, fallbackPort, fallbackHttps) {
   const s = String(rawUrl || '').trim();
   const host = window.location.hostname || 'localhost';
+  const defaultScheme = fallbackHttps ? 'https' : 'http';
   if (s) {
     try {
       const u = new URL(s);
-      if (u.hostname === '0.0.0.0' || u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
+      const isLocalOrMdns =
+        u.hostname === '0.0.0.0' ||
+        u.hostname === '127.0.0.1' ||
+        u.hostname === 'localhost' ||
+        u.hostname.endsWith('.local');
+      if (isLocalOrMdns) {
         u.hostname = host;
+        // mDNS hostnames like http://chat.debian.local omit the addon's real port
+        // and only work on the local LAN via port-80 redirect; use the direct
+        // addon port so links work over VPN, Tailscale, WireGuard, and localhost.
+        if (fallbackPort && !u.port) {
+          u.port = String(fallbackPort);
+        }
       }
       return u.toString().replace(/\/$/, '');
     } catch {
       return s;
     }
   }
-  const scheme = fallbackHttps ? 'https' : 'http';
-  return fallbackPort ? `${scheme}://${host}:${fallbackPort}` : '';
+  return fallbackPort ? `${defaultScheme}://${host}:${fallbackPort}` : '';
 }
 
 function renderAddonMsg(msg) {
@@ -2286,7 +2297,7 @@ async function startWebchatAddon() {
     addonsBusy = false;
     if (!d.ok) addonsErr = d.error || 'Failed to start Webchat addon.';
     else {
-      const url = browserAddonUrl(d.status.endpoint_url, d.status.port, false);
+      const url = browserAddonUrl(d.status.endpoint_url, d.status.port, d.status.https);
       addonsMsg = `✓ Webchat addon is LIVE at ${url} (PID ${d.status.pid})`;
     }
     await refreshAddons();
@@ -2559,7 +2570,7 @@ function renderAddonsBody() {
                 <span class="stat-chip" style="color:var(--success);">${esc(r.model_id)}</span>
               </div>
               <div class="btn-row">
-                ${(r.id === 'webchat' || r.id === 'codeweb') ? `<a class="btn btn-primary btn-sm" href="${esc(browserAddonUrl(r.endpoint_url, r.port, r.id === 'codeweb' ? cwSt.https : false))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
+                ${(r.id === 'webchat' || r.id === 'codeweb') ? `<a class="btn btn-primary btn-sm" href="${esc(browserAddonUrl(r.endpoint_url, r.port, r.id === 'codeweb' ? cwSt.https : wcSt.https))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                 <button class="btn btn-sm" onclick="selectAddon('${esc(r.id)}')">Settings</button>
                 <button class="btn btn-danger btn-sm" onclick="stopBgAddon('${esc(r.id)}')" ${addonsBusy ? 'disabled' : ''}>■ Stop</button>
               </div>
@@ -2587,7 +2598,7 @@ function renderAddonsBody() {
                 <div class="muted" style="font-size:12px;margin-top:4px;">${esc(a.description)}</div>
               </div>
               <div class="btn-row">
-                ${a.id === 'webchat' && wcSt.running ? `<a class="btn btn-sm" href="${esc(browserAddonUrl(wcSt.endpoint_url, wcSt.port, false))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
+                ${a.id === 'webchat' && wcSt.running ? `<a class="btn btn-sm" href="${esc(browserAddonUrl(wcSt.endpoint_url, wcSt.port, wcSt.https))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                 ${a.id === 'codeweb' && cwSt.running ? `<a class="btn btn-sm" href="${esc(browserAddonUrl(cwSt.base_url, cwSt.port, cwSt.https))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                 <button class="btn btn-sm" onclick="installAddonFromGh('${esc(a.id)}')" ${addonsBusy ? 'disabled' : ''}>
                   ${a.installed ? '↻ Update' : '⬇ Download'}
@@ -2623,7 +2634,7 @@ function renderAddonsBody() {
           </span>
         </div>
         <div class="btn-row">
-          ${wcSt.running ? `<a class="btn btn-accent btn-sm" href="${esc(browserAddonUrl(wcSt.endpoint_url, wcSt.port, false))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Webchat ↗</a>` : ''}
+          ${wcSt.running ? `<a class="btn btn-accent btn-sm" href="${esc(browserAddonUrl(wcSt.endpoint_url, wcSt.port, wcSt.https))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Webchat ↗</a>` : ''}
           <button class="btn btn-sm" onclick="saveWebchatAddonConfig()" ${addonsBusy ? 'disabled' : ''}>💾 Save</button>
           <button class="btn btn-primary btn-sm" onclick="startWebchatAddon()" ${addonsBusy ? 'disabled' : ''}>${wcSt.running ? '↻ Restart' : '▶ Start'}</button>
           ${wcSt.running ? `<button class="btn btn-danger btn-sm" onclick="stopWebchatAddon()" ${addonsBusy ? 'disabled' : ''}>■ Stop</button>` : ''}
@@ -2645,7 +2656,8 @@ function renderAddonsBody() {
 
       <div class="engine-group" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;">
         <div style="font-size:12px;">
-          <strong>LAN Address:</strong> <a href="http://${esc(wcSt.lan_hostname || 'chat.debian.local')}" target="_blank" rel="noopener noreferrer" style="color:#60A5FA;text-decoration:underline;text-underline-offset:3px;"><code>http://${esc(wcSt.lan_hostname || 'chat.debian.local')} ↗</code></a>
+          <div><strong>Direct / VPN URL:</strong> <a href="${esc(browserAddonUrl(wcSt.endpoint_url, wcSt.port || wcCfg.port || 8084, wcSt.https || wcCfg.https))}" target="_blank" rel="noopener noreferrer" style="color:#60A5FA;text-decoration:underline;text-underline-offset:3px;"><code>${esc(browserAddonUrl(wcSt.endpoint_url, wcSt.port || wcCfg.port || 8084, wcSt.https || wcCfg.https))} ↗</code></a></div>
+          <div style="margin-top:4px;"><strong>LAN Address (mDNS):</strong> <a href="http://${esc(wcSt.lan_hostname || 'chat.debian.local')}" target="_blank" rel="noopener noreferrer" style="color:#60A5FA;text-decoration:underline;text-underline-offset:3px;"><code>http://${esc(wcSt.lan_hostname || 'chat.debian.local')} ↗</code></a>
           <span class="stat-chip" style="margin-left:6px;${wcSt.lan_ready ? 'color:#4ADE80;border-color:rgba(74,222,128,0.45);' : 'color:#F0B429;'}">
             ${wcSt.lan_ready ? '● LAN READY (port 80 + Avahi)' : '○ Needs one-time sudo setup'}
           </span>
