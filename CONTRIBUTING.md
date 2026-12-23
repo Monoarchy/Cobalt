@@ -1,121 +1,157 @@
 # Contributing to Cobalt
 
-This single guide covers **everything** you can contribute to `Monoarchy/Cobalt`:
-
-1. [Hardware Settings & Benchmark Profiles](#1-hardware-settings--benchmark-profiles)
-2. [Adding Support for New Cards (GPUs / CPUs)](#2-adding-support-for-new-cards-gpus--cpus)
-3. [Adding Support for New Inference Engines](#3-adding-support-for-new-inference-engines)
-4. [Pull Request Checklist](#4-pull-request-checklist)
+Single guide for contributing to `Monoarchy/Cobalt`:
+1. [Hardware Tuning & Benchmark Profiles](#1-hardware-tuning--benchmark-profiles) (incl. [`ik_llama.cpp` MoE Offloading](#ik_llamacpp-moe--hybrid-vramram-offloading))
+2. [Adding GPU/CPU Support](#2-adding-gpucpu-support)
+3. [Adding Inference Engines](#3-adding-inference-engines)
+4. [PR Checklist](#4-pr-checklist)
 
 ---
 
-## 1. Hardware Settings & Benchmark Profiles
+## 1. Hardware Tuning & Benchmark Profiles
 
-Use Cobalt's headless control bridge (`cobalt-server --headless` + `cobalt-server ctl`) to benchmark and tune flags on your machine, then share the resulting profile so everyone with the same hardware gets the speedup automatically.
+Use the headless control bridge (`cobalt-server --headless` + `cobalt-server ctl`) to sweep flags and generate a shareable `cobalt-tuning-profile/v1` JSON.
 
 ### Quick Start
 
 ```bash
-cobalt-server --headless --json                       # 1. start detached (no UI)
-cobalt-server ctl hw                                   # 2. fingerprint hardware & hardware_slug
-cobalt-server ctl load <model> --wait                  # 3. load target model
+cobalt-server --headless --json                      # start detached (no UI)
+cobalt-server ctl hw                                 # fingerprint + hardware_slug
+cobalt-server ctl load <model> --wait                # load target model
 cobalt-server ctl bench --prompt-tokens 512 --max-tokens 64 --runs 3 > baseline.json
 cobalt-server ctl sweep <model> \
   --variants-file cobalt-server/tuning/variants/<file>.txt \
   --objective balanced \
   --out cobalt-server/tuning/sweeps/<hardware_slug>/<engine>/<model-slug>-<YYYYMMDD>.jsonl
 cobalt-server ctl set-flags <model> --set-args "<winning flags>" --wait
-cobalt-server ctl chat "Write a haiku about GPUs."     # 4. verify output quality
+cobalt-server ctl chat "Write a haiku about GPUs."    # quality sanity check
 cobalt-server ctl profile \
   --contributor <github-user> \
   --agent <agent-name-or-manual> \
-  --notes "<gains and failed variants>"                # 5. write profile JSON
+  --notes "<gains and failed variants>"              # write sanitized profile JSON
 ```
 
-Every `ctl` command prints JSON to stdout and exits non-zero on failure.
+Every `ctl` command outputs JSON to stdout and exits non-zero on error.
 
 ### Key `ctl` Commands
 
 | Command | Purpose |
 |---|---|
-| `ctl status` / `ctl health` | Slot PIDs, active engines/models, GPU/RAM usage, `last_error` |
-| `ctl hw` | Hardware fingerprint + stable `hardware_slug` (e.g. `2x-tesla-p100-pcie-16gb`) |
-| `ctl models` / `ctl load <id> --wait` | List or load/switch models (`--category llm\|stt\|tts`) |
-| `ctl get-config <id>` / `ctl set-flags <id> ...` | Inspect or edit saved flags in `config.toml` (`--wait` reloads) |
-| `ctl bench [--prompt-tokens N] [--max-tokens N] [--runs N]` | Median prompt-processing (**pp**) and decode (**tg**) tok/s |
-| `ctl sweep <id> --variant "..." \| --variants-file f` | Automated one-group-at-a-time flag sweep with JSONL output |
-| `ctl logs` / `ctl errors` / `ctl watch --logs` | Inspect or stream engine console logs and crashes/OOMs |
-| `ctl chat "<prompt>"` | Sanity-check output quality (fast gibberish is a regression) |
-| `ctl profile` | Generates `cobalt-tuning-profile/v1` JSON with paths/secrets stripped |
-| `ctl apply-profile <file> --wait` | Apply another contributor's profile to your local model |
+| `ctl status` / `ctl health` | PIDs, active engines/models, GPU/RAM usage, `last_error` |
+| `ctl hw` | Hardware fingerprint + `hardware_slug` (e.g. `2x-tesla-p100-pcie-16gb`) |
+| `ctl models` / `ctl load <id> --wait` | List/load models (`--category llm\|stt\|tts`) |
+| `ctl get-config <id>` / `ctl set-flags <id> ...` | Read/update flags in `config.toml` (`--wait` reloads) |
+| `ctl bench [--prompt-tokens N] [--max-tokens N] [--runs N]` | Median **pp** (prompt) and **tg** (decode) tok/s |
+| `ctl sweep <id> --variant "..." \| --variants-file f` | One-group-at-a-time sweep → JSONL log |
+| `ctl logs` / `ctl errors` / `ctl watch --logs` | Console logs, crashes, OOMs |
+| `ctl chat "<prompt>"` | Output quality check (fast gibberish = regression) |
+| `ctl profile` / `ctl apply-profile <file> --wait` | Export or apply `cobalt-tuning-profile/v1` JSON |
 
-**Variant syntax:** mix raw engine flags with Cobalt `@` settings:
-
+**Variant syntax** (mix raw engine flags with Cobalt `@` settings):
 ```text
 -fa on -b 4096 -ub 2048 @kv=q8 @ctx=16384 @ngl=999 @threads=14 @kv-offload=false @ngram=nvme @engine=pxa
 ```
 
 ### Benchmarking Rules
 
-1. **Always record a baseline first** on stock flags.
-2. **Change one flag group at a time**:
-   1. GPU placement / split (`@ngl=999`, single GPU vs `-sm layer` / `-sm tensor` / `-sm row`, `-ts`)
-   2. Flash Attention (`-fa on` / `-fa off`)
-   3. Batch & micro-batch (`-b`, `-ub` — biggest lever for **pp**)
-   4. KV cache (`@kv=fp16|q8|q4`, `@kv-offload=`, leave `>= 5%` VRAM headroom at target `@ctx=`)
+1. **Baseline first** on stock flags; keep bench params identical and compare **medians**.
+2. **One flag group per sweep:**
+   1. Placement/split (`@ngl=999`, single GPU vs `-sm layer|tensor|row`, `-ts`)
+   2. Flash Attention (`-fa on|off`)
+   3. Batching (`-b`, `-ub` — main **pp** lever)
+   4. KV cache (`@kv=fp16|q8|q4`, `@kv-offload=`; keep `>=5%` VRAM headroom at target `@ctx=`)
    5. CPU threads (`@threads=`, `-tb`)
    6. Engine-specific flags or alternate engine (`@engine=...`)
-3. **Keep bench params identical** across runs and compare **medians**.
-4. **Noise threshold:** treat `< 3%` differences as noise unless repeated across two sweeps.
-5. **Check quality** with `ctl chat` after picking a winner.
-6. **Log failures too** (OOM, unsupported kernel, crash) — failed flags prevent wasted runs for others.
-7. **Never commit** model weights, voice clips, API keys, hostnames/IPs, or personal paths.
+3. **Noise floor:** ignore `<3%` diffs unless reproduced across two sweeps.
+4. **Always run `ctl chat`** on winners and **log failures** (OOM, unsupported kernel, crash).
+5. **Never commit** weights, voice clips, API keys, hostnames/IPs, or personal paths.
 
-> **Reference result (`2x-tesla-p100-pcie-16gb`, `sm_60`, PXA):**
-> - **Inkling-2 Mini:** 1 GPU, `-b 4096 -ub 2048 -fa on` → `317 pp / 28.6 tg tok/s`
-> - **Qwen4-35B-A3B:** 2 GPUs, `-b 4096 -ub 4096 -ts 0.45,0.55`, `q8` KV, FA on → `582 pp (2k) / 87.5 tg tok/s`
+> **Reference (`2x-tesla-p100-pcie-16gb`, `sm_60`, PXA):**
+> - Inkling-2 Mini: 1 GPU, `-b 4096 -ub 2048 -fa on` → `317 pp / 28.6 tg tok/s`
+> - Qwen4-35B-A3B: 2 GPUs, `-b 4096 -ub 4096 -ts 0.45,0.55`, `q8` KV, FA on → `582 pp (2k) / 87.5 tg tok/s`
 
 ---
 
-## 2. Adding Support for New Cards (GPUs / CPUs)
+### `ik_llama.cpp` MoE & Hybrid VRAM/RAM Offloading
 
-To make your measured tuning profile the **automatic default** for anyone with the same hardware:
+For single-GPU rigs with limited VRAM and generous RAM (e.g. **RTX 3060 12GB VRAM + 32GB RAM** → ~10–11GB usable VRAM, ~24–26GB usable RAM):
 
-1. **Add/confirm the `HardwareTier`** in `cobalt-server/src/hwdb.rs`:
-   - Check if your GPU/chip already maps to a tier (e.g., Pascal P100, Ampere, Apple Silicon, AMD ROCm/Vulkan).
-   - If not, add a new `HardwareTier` variant and detection rule without changing existing tiers.
-2. **Add a rule to `seed_hw_rules()`** in `cobalt-server/src/hwdb.rs`:
-   - Format: `(model_pattern, tier, engine, single_gpu, cpu_only, gpu_layers, extra_args, note)`
-   - Include your measured `pp`/`tg` numbers in `note`.
-3. **Add a unit test** in `cobalt-server/src/hwdb.rs` verifying your rule is selected.
-4. **Run tests:** `./build.sh --test` (or `cargo test` inside `cobalt-server/`).
+- **Split rule:** Keep always-active tensors (**attention, dense FFNs, shared experts `shexp`, norms, KV cache**) in VRAM via `-ngl 999`. Spill bulky **routed experts (`ffn_*_exps`)** to system RAM.
+- **Model sizing:** Target ~20–32GB MoE GGUF quants (`IQ4_NL`, `IQ4_XS`, `Q4_K_M`, `IQ3_S`) so weights + OS overhead fit without swapping.
+- **RAM bandwidth:** Hybrid **tg** is DDR4/DDR5 bandwidth-bound — enable XMP/EXPO in BIOS.
+
+#### Flag Reference
+
+| Group | Flag | Effect / Notes |
+|---|---|---|
+| **Offload** | `-ngl 999` (`--n-gpu-layers`) | Push all non-overridden layers to GPU. |
+| **Offload** | `-cmoe` / `--cpu-moe` | Shortcut: offload **all** routed MoE expert tensors to CPU/RAM. |
+| **Offload** | `-ncmoe N` / `--n-cpu-moe N` | Offload routed experts for `N` layers to CPU/RAM; keep remaining experts in leftover VRAM. |
+| **Offload** | `-ot "<regex>=<dev>"` (`--override-tensor`) | Repeatable regex placement (first match wins). Examples:<br>• All experts to RAM: `-ot "exps=CPU"` or `-ot "ffn_.*_exps=CPU"`<br>• Partial (pin blk 0–5 to GPU, rest RAM): `-ot "blk\.([0-5])\.ffn_.*_exps=CUDA0" -ot "ffn_.*_exps=CPU"`<br>• Targeted: match `ffn_up_exps`, `ffn_gate_exps`, `ffn_down_exps`; keep `ffn_.*_shexp=CUDA0`. |
+| **Offload** | `-op <id>,<0\|1>` (`--offload-policy`) | Per-op GPU offload override (e.g. `-op 27,0` disables GPU `MUL_MAT_ID` for MoE experts). |
+| **MoE Kernel** | `-fmoe` / `--fused-moe` (`--no-fmoe`) | Fuses MoE `ffn_up` + `ffn_gate` kernels (major speedup). |
+| **MoE Kernel** | `-rtr` / `--run-time-repack` | Row-interleaved SIMD repack for CPU tensors. **Warning:** avoid with K-quants (`Q4_K_M`, etc.) in hybrid CPU/GPU runs — lacks CUDA row-interleaved kernels and forces matmuls to CPU, tanking **pp**. |
+| **MoE Kernel** | `-ser <mode>,<k_min>` (`--smart-expert-reduction`) | Caps active experts/token (e.g. `-ser 1,6`) for faster **tg** at a small quality cost. Always verify with `ctl chat`. |
+| **MoE Kernel** | `-mqkv` / `--merge-qkv` | Merges Q/K/V projections (disables `mmap`; needs full RAM load). |
+| **Attn / KV** | `-fa on` (`--flash-attn`) | Cuts KV VRAM and accelerates long context. |
+| **Attn / KV** | `-ctk <t> -ctv <t>` | KV cache quant (`q8_0` balanced, `q4_0`/`q4_1` max context). |
+| **Attn / KV** | `-nkvo` (`--no-kv-offload`) | Keep KV cache in RAM (last resort if VRAM is full). |
+| **Attn / KV** | `-mla <1\|2\|3>` | Multi-head Latent Attention (DeepSeek-V3/R1): `1`=CPU, `2`=hybrid pp, `3`=CUDA/CPU tg. |
+| **Attn / KV** | `-amb <MB>` (`--attention-max-batch`) | Caps attention scratch buffer (default `256`); lowers peak VRAM on long ctx / MLA. |
+| **Perf / Mem** | `-b <N> -ub <N>` | Logical/micro batch (e.g. `-b 2048 -ub 512` or `-b 4096 -ub 1024`; lower `-ub` saves VRAM). |
+| **Perf / Mem** | `-t <N>` / `-tb <N>` | Decode threads (**physical cores**, not hyperthreads) / prompt-batch threads. |
+| **Perf / Mem** | `--no-mmap` | Load weights into physical RAM (avoids mmap page-fault stutters; watch swap on 32GB). |
+| **Multi-GPU** | `-sm <layer\|row\|graph>`, `-ts <ratios>` | Split mode & ratios. Add `-cuda graphs=0` if partial offload + `-sm graph` emits gibberish. |
+
+#### Starter Presets (RTX 3060 12GB + 32GB RAM, `ctl sweep` Variant Syntax)
+
+```text
+# Full expert offload (safest default, leaves VRAM headroom for 16k ctx)
+-fa on -fmoe -b 2048 -ub 512 -ot "exps=CPU" @kv=q8 @ctx=16384 @ngl=999 @threads=6 @engine=ik_llama
+
+# Full offload using built-in convenience flag + no-mmap (try if >=4GB free RAM)
+-fa on -fmoe -cmoe --no-mmap -b 2048 -ub 512 @kv=q8 @ctx=16384 @ngl=999 @threads=6 @engine=ik_llama
+
+# Partial offload (pin first 6 layers' experts to 12GB VRAM, tune range 0-N until ~95% VRAM)
+-fa on -fmoe -b 2048 -ub 512 -ot "blk\.([0-5])\.ffn_.*_exps=CUDA0" -ot "ffn_.*_exps=CPU" @kv=q8 @ctx=16384 @ngl=999 @threads=6 @engine=ik_llama
+
+# Partial offload with layer count shorthand (increase N if OOM, decrease if VRAM free)
+-fa on -fmoe -ncmoe 24 -b 2048 -ub 512 @kv=q8 @ctx=16384 @ngl=999 @threads=6 @engine=ik_llama
+
+# Tight-RAM / max-speed experiment (verify quality with `ctl chat` — `-ser` can hurt coherence)
+-fa on -fmoe -ser 1,6 -b 2048 -ub 512 -ot "exps=CPU" @kv=q4 @ctx=16384 @ngl=999 @threads=6 @engine=ik_llama
+```
 
 ---
 
-## 3. Adding Support for New Inference Engines
+## 2. Adding GPU/CPU Support
 
-When adding a new LLM, STT, TTS, or image-generation engine backend:
-
-1. **Wire the engine definition & launch flags** in `cobalt-server/src/`:
-   - Register the engine identifier, default binary detection, supported categories (`llm`, `stt`, `tts`, `image`), and health/props endpoint.
-   - Map Cobalt's standard settings (`ctx_size`, `kv_cache_type`, `n_gpu_layers`, `threads`, `extra_args`) into the engine's CLI args.
-2. **Add hardware compatibility rules** in `cobalt-server/src/hwdb.rs` so the UI recommends the engine at the top for the hardware/model combinations where it wins.
-3. **Verify via the control bridge:**
-   - Start headless (`cobalt-server --headless --json`), load a model with `ctl load <model> --engine <new-engine> --wait`, run `ctl bench`, and confirm `ctl chat` and clean shutdown (`cobalt-server --stop` frees VRAM).
-4. **Document minimal install/build notes** only where needed (don't add duplicate `CONTRIBUTE`/`benchmark` markdown files).
+1. Confirm or add a `HardwareTier` variant + detection rule in `cobalt-server/src/hwdb.rs` (preserve existing tiers).
+2. Add a rule in `seed_hw_rules()` (`(model_pattern, tier, engine, single_gpu, cpu_only, gpu_layers, extra_args, note)`) with measured `pp`/`tg` in `note`.
+3. Add a unit test in `cobalt-server/src/hwdb.rs` asserting selection.
+4. Verify: `./build.sh --test` (or `cargo test` in `cobalt-server/`).
 
 ---
 
-## 4. Pull Request Checklist
+## 3. Adding Inference Engines
 
-- **Branch:** `tune/<hardware_slug>/<engine>/<model-slug>` (or `feat/<topic>`)
-- **Tuning PR title:** `tune(<hardware_slug>): <engine> <model> pp <X>→<Y> tok/s, tg <A>→<B> tok/s`
+1. Register engine ID, binary detection, categories (`llm`, `stt`, `tts`, `image`), health/props endpoint, and CLI arg mapping (`ctx_size`, `kv_cache_type`, `n_gpu_layers`, `threads`, `extra_args`) in `cobalt-server/src/`.
+2. Add recommendation rules in `cobalt-server/src/hwdb.rs`.
+3. Verify via bridge: `cobalt-server --headless --json` → `ctl load <model> --engine <new-engine> --wait` → `ctl bench` → `ctl chat` → `cobalt-server --stop`.
+4. Keep docs minimal — don't add duplicate `CONTRIBUTE`/benchmark markdown files.
+
+---
+
+## 4. PR Checklist
+
+- **Branch:** `tune/<hardware_slug>/<engine>/<model-slug>` or `feat/<topic>`
+- **Title:** `tune(<hardware_slug>): <engine> <model> pp <X>→<Y> tok/s, tg <A>→<B> tok/s`
 - **Include:**
-  - `cobalt-server/tuning/profiles/<hardware_slug>/<engine>/<model-slug>.json` (generated by `ctl profile`)
-  - `cobalt-server/tuning/sweeps/<hardware_slug>/<engine>/<model-slug>-<YYYYMMDD>.jsonl` (raw `sweep --out` log, including failures)
-  - Optional: `cobalt-server/src/hwdb.rs` rule + unit test
-- **Verify:**
-  - [ ] Baseline recorded first, one flag group changed per sweep
-  - [ ] `ctl chat` output sanity-checked
-  - [ ] No model weights, keys, hostnames, or personal paths committed
-  - [ ] `./build.sh --test` passes (if Rust source was modified)
+  - `cobalt-server/tuning/profiles/<hardware_slug>/<engine>/<model-slug>.json`
+  - `cobalt-server/tuning/sweeps/<hardware_slug>/<engine>/<model-slug>-<YYYYMMDD>.jsonl` (incl. failures)
+  - Optional: `cobalt-server/src/hwdb.rs` rule + test
+- **Checks:**
+  - [ ] Baseline recorded; one flag group per sweep
+  - [ ] `ctl chat` quality verified
+  - [ ] No weights, keys, hostnames, or personal paths committed
+  - [ ] `./build.sh --test` passes (if Rust code changed)

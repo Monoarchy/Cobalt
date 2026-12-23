@@ -15,6 +15,8 @@
 
 Do not hand-assemble manual `cargo build` + copy/wrapper commands when building for a user — `./build.sh` checks prerequisites (`cargo`, C compiler), auto-detects GUI support on Linux/macOS, installs `cobalt-server`, `cobalt-bin`, and the `cobalt` wrapper into `~/.local/bin`, and warns if `~/.local/bin` is missing from `PATH`.
 
+For **Windows** (WSL2 full stack or native MSVC agent-only), fresh-clone un-vendoring, and cross-OS instructions, see [`BUILD.md`](BUILD.md).
+
 ---
 
 ## Repository Layout
