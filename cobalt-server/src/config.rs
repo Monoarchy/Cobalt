@@ -585,7 +585,7 @@ pub(crate) fn is_nemochonk_model(model_id: &str) -> bool {
         .filter(|c| !matches!(c, '-' | '_' | ' ' | '.'))
         .flat_map(char::to_lowercase)
         .collect();
-    norm.contains("nemochonk") || norm.contains("mistral5nano")
+    norm.contains("nemochonk") || norm.contains("mistral5nano") || norm.contains("m5n")
 }
 
 pub(crate) fn supports_looping(model_id: &str) -> bool {

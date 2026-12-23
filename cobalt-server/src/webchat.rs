@@ -1,7 +1,10 @@
 use anyhow::{Context, Result};
 use axum::{
     body::{Body, Bytes},
-    extract::{DefaultBodyLimit, Path as AxumPath, State},
+    extract::{
+        ws::{Message as AxumWsMsg, WebSocket as AxumWebSocket, WebSocketUpgrade},
+        DefaultBodyLimit, Path as AxumPath, State,
+    },
     http::{header, HeaderMap, StatusCode},
     response::{Html, IntoResponse, Response},
     routing::{get, post},
@@ -71,6 +74,15 @@ pub(crate) struct WebchatAddonConfig {
     /// Dedicated GPU index for Whisper + TTS (-1 = Auto: last GPU on multi-GPU rigs, else GPU 0).
     #[serde(default = "default_voice_gpu_device")]
     pub voice_gpu_device: i32,
+    /// Route WebChat web searches & fetches through the isolated Mullvad VPN HTTP proxy (fail-closed).
+    #[serde(default)]
+    pub vpn_enabled: bool,
+    /// HTTP proxy URL inside the isolated `cobalt-vpn` network namespace.
+    #[serde(default = "default_vpn_proxy_url")]
+    pub vpn_proxy_url: String,
+    /// Sandboxed headless Chromium daemon URL inside the isolated `cobalt-vpn` network namespace.
+    #[serde(default = "default_vpn_browser_url")]
+    pub vpn_browser_url: String,
 }
 
 const fn default_voice_vram_reserve_mb() -> u32 {
@@ -79,6 +91,14 @@ const fn default_voice_vram_reserve_mb() -> u32 {
 
 const fn default_voice_gpu_device() -> i32 {
     -1
+}
+
+fn default_vpn_proxy_url() -> String {
+    "http://10.200.200.2:8118".to_string()
+}
+
+fn default_vpn_browser_url() -> String {
+    "http://10.200.200.2:8119".to_string()
 }
 
 impl Default for WebchatAddonConfig {
@@ -100,6 +120,9 @@ impl Default for WebchatAddonConfig {
             llm_model: String::new(),
             voice_vram_reserve_mb: default_voice_vram_reserve_mb(),
             voice_gpu_device: default_voice_gpu_device(),
+            vpn_enabled: false,
+            vpn_proxy_url: default_vpn_proxy_url(),
+            vpn_browser_url: default_vpn_browser_url(),
         }
     }
 }
@@ -491,10 +514,26 @@ fn map_qwen3_language(lang: &str) -> &'static str {
     }
 }
 
+const LOCAL_BROWSER_URL: &str = "http://127.0.0.1:8120";
+
 struct WebchatState {
     client: reqwest::Client,
     server_cfg: CobaltServerConfig,
     cfg: RwLock<WebchatAddonConfig>,
+    /// In-memory ephemeral browser screenshots keyed by `chat_id` -> (`shot_id` -> JPEG bytes).
+    /// Never written to disk; purged on context clear, chat delete, wipe-all, or shutdown.
+    screenshots: RwLock<HashMap<String, HashMap<String, Vec<u8>>>>,
+    /// On-demand local headless Chromium helper (`vpn_browser.py`) used only when VPN is OFF.
+    local_browser_child: parking_lot::Mutex<Option<std::process::Child>>,
+}
+
+impl Drop for WebchatState {
+    fn drop(&mut self) {
+        if let Some(mut child) = self.local_browser_child.lock().take() {
+            let _unused = child.kill();
+            let _unused = child.wait();
+        }
+    }
 }
 
 async fn handle_index() -> Response {
@@ -582,6 +621,7 @@ async fn handle_health(State(st): State<Arc<WebchatState>>) -> Json<Value> {
         "whisper_running": whisper_running,
         "audiocpp_available": audiocpp_available,
         "web_research_api": true,
+        "vpn_enabled": wcfg.vpn_enabled,
     }))
 }
 
@@ -925,6 +965,11 @@ async fn handle_context_clear(State(st): State<Arc<WebchatState>>, body: Bytes) 
     } else {
         serde_json::from_slice(&body).unwrap_or_default()
     };
+    if let Some(ref raw_cid) = req.chat_id {
+        if let Some(clean_cid) = sanitize_chat_id(raw_cid) {
+            purge_chat_screenshots(&st, &clean_cid).await;
+        }
+    }
     let sid = req.chat_id.as_deref().and_then(webchat_session_id);
     let payload = json!({
         "session_id": sid,
@@ -981,7 +1026,8 @@ async fn handle_chat_delete(
         )
             .into_response();
     };
-    // Conversations are browser-only; only clear live LLM KV tokens for this chat id.
+    // Conversations are browser-only; only clear live LLM KV tokens and ephemeral screenshots for this chat id.
+    purge_chat_screenshots(&st, &clean).await;
     let sid = format!("webchat-{clean}");
     let (_, ctx_val) = forward_llm_context_post(
         &st,
@@ -1000,6 +1046,7 @@ async fn handle_chat_delete(
 
 async fn handle_chats_wipe_all(State(st): State<Arc<WebchatState>>) -> Response {
     let wiped = purge_legacy_server_chats();
+    purge_all_screenshots(&st).await;
     let (_, ctx_val) = forward_llm_context_post(
         &st,
         "/v1/context/clear",
@@ -1262,11 +1309,14 @@ pub(crate) fn build_webchat_router(
 ) -> Router {
     let state = Arc::new(WebchatState {
         client: reqwest::Client::builder()
+            .no_proxy()
             .timeout(Duration::from_secs(300))
             .build()
             .unwrap_or_else(|_| reqwest::Client::new()),
         server_cfg,
         cfg: RwLock::new(wcfg),
+        screenshots: RwLock::new(HashMap::new()),
+        local_browser_child: parking_lot::Mutex::new(None),
     });
 
     Router::new()
@@ -1276,6 +1326,8 @@ pub(crate) fn build_webchat_router(
             "/api/config",
             get(handle_config_get).post(handle_config_post),
         )
+        .route("/api/vpn/status", get(handle_vpn_status))
+        .route("/api/vpn/toggle", post(handle_vpn_toggle))
         .route("/api/models", get(handle_models))
         .route("/api/llm/status", get(handle_llm_status))
         .route("/api/llm/effort", post(handle_llm_effort))
@@ -1297,9 +1349,15 @@ pub(crate) fn build_webchat_router(
         .route("/api/stt/transcribe", post(handle_stt_transcribe))
         .route("/api/tts/voices", get(handle_tts_voices))
         .route("/api/tts/speak", post(handle_tts_speak))
+        .route("/api/call/status", get(handle_call_status))
+        .route("/api/call/ws", get(handle_call_ws))
         .route("/api/web/search", post(handle_web_search))
         .route("/api/web/fetch", post(handle_web_fetch))
         .route("/api/web/research", post(handle_web_research))
+        .route(
+            "/api/web/screenshot/{chat_id}/{shot_id}",
+            get(handle_web_screenshot),
+        )
         .route(
             "/api/web/datetime",
             get(handle_web_datetime_get).post(handle_web_datetime_post),
@@ -1442,13 +1500,140 @@ async fn auto_launch_llm_for_webchat(server_cfg: CobaltServerConfig, wcfg: Webch
     let _unused = req_sw.send().await;
 }
 
+const PIPECAT_CALL_PORT: u16 = 18085;
+
+fn pipecat_venv_python() -> PathBuf {
+    PathBuf::from("/home/albert/Work/pipecat/.venv/bin/python")
+}
+
+fn pipecat_server_script() -> PathBuf {
+    addons_data_dir()
+        .join("webchat")
+        .join("pipecat_call_server.py")
+}
+
+async fn is_pipecat_running(client: &reqwest::Client) -> bool {
+    client
+        .get(format!("http://127.0.0.1:{PIPECAT_CALL_PORT}/health"))
+        .timeout(Duration::from_millis(800))
+        .send()
+        .await
+        .is_ok_and(|r| r.status().is_success())
+}
+
+async fn ensure_pipecat_server_running() {
+    let client = reqwest::Client::new();
+    if is_pipecat_running(&client).await {
+        return;
+    }
+    let py = pipecat_venv_python();
+    let script = pipecat_server_script();
+    if !py.is_file() || !script.is_file() {
+        return;
+    }
+    let _spawned = tokio::process::Command::new(py)
+        .arg(script)
+        .stdin(std::process::Stdio::null())
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn();
+}
+
+async fn handle_call_status(State(st): State<Arc<WebchatState>>) -> Response {
+    let pipecat_running = is_pipecat_running(&st.client).await;
+    let whisper_running = is_whisper_addon_running();
+    let tts_available =
+        resolve_audiocpp_cli_bin().is_some() && !list_installed_audiocpp_models().is_empty();
+    Json(json!({
+        "ok": pipecat_running,
+        "pipecat_running": pipecat_running,
+        "whisper_running": whisper_running,
+        "tts_available": tts_available,
+        "framework": "pipecat",
+    }))
+    .into_response()
+}
+
+async fn handle_call_ws(ws: WebSocketUpgrade) -> Response {
+    ws.on_upgrade(proxy_call_websocket)
+}
+
+async fn proxy_call_websocket(client_ws: AxumWebSocket) {
+    use futures_util::{SinkExt, StreamExt};
+    use tokio_tungstenite::tungstenite::Message as TMsg;
+
+    let url = format!("ws://127.0.0.1:{PIPECAT_CALL_PORT}/ws");
+    let Ok((upstream_ws, _)) = tokio_tungstenite::connect_async(&url).await else {
+        let mut c = client_ws;
+        let _unused = c
+            .send(AxumWsMsg::Text(
+                json!({
+                    "type": "error",
+                    "error": "Pipecat call server is offline (127.0.0.1:18085)."
+                })
+                .to_string()
+                .into(),
+            ))
+            .await;
+        let _unused = c.close().await;
+        return;
+    };
+
+    let (mut c_tx, mut c_rx) = client_ws.split();
+    let (mut u_tx, mut u_rx) = upstream_ws.split();
+
+    let c_to_u = async {
+        while let Some(Ok(msg)) = c_rx.next().await {
+            let mapped = match msg {
+                AxumWsMsg::Text(t) => Some(TMsg::Text(t.as_str().into())),
+                AxumWsMsg::Binary(b) => Some(TMsg::Binary(b)),
+                AxumWsMsg::Ping(p) => Some(TMsg::Ping(p)),
+                AxumWsMsg::Pong(p) => Some(TMsg::Pong(p)),
+                AxumWsMsg::Close(_) => break,
+            };
+            if let Some(m) = mapped {
+                if u_tx.send(m).await.is_err() {
+                    break;
+                }
+            }
+        }
+        let _unused = u_tx.close().await;
+    };
+
+    let u_to_c = async {
+        while let Some(Ok(msg)) = u_rx.next().await {
+            let mapped = match msg {
+                TMsg::Text(t) => Some(AxumWsMsg::Text(t.as_str().into())),
+                TMsg::Binary(b) => Some(AxumWsMsg::Binary(b)),
+                TMsg::Ping(p) => Some(AxumWsMsg::Ping(p)),
+                TMsg::Pong(p) => Some(AxumWsMsg::Pong(p)),
+                TMsg::Close(_) => break,
+                TMsg::Frame(_) => None,
+            };
+            if let Some(m) = mapped {
+                if c_tx.send(m).await.is_err() {
+                    break;
+                }
+            }
+        }
+        let _unused = c_tx.close().await;
+    };
+
+    tokio::select! {
+        () = c_to_u => {},
+        () = u_to_c => {},
+    }
+}
+
 pub(crate) async fn serve_webchat(
     server_cfg: CobaltServerConfig,
     wcfg: WebchatAddonConfig,
 ) -> Result<()> {
     let _wiped = purge_legacy_server_chats();
+    let _unused = std::fs::remove_dir_all(webchat_screenshots_dir());
     let app = build_webchat_router(server_cfg.clone(), wcfg.clone());
     tokio::spawn(auto_launch_llm_for_webchat(server_cfg, wcfg.clone()));
+    tokio::spawn(ensure_pipecat_server_running());
     let bind_addr: std::net::SocketAddr = format!("{}:{}", wcfg.host, wcfg.port)
         .parse()
         .with_context(|| format!("Invalid webchat bind address {}:{}", wcfg.host, wcfg.port))?;
@@ -1474,20 +1659,25 @@ pub(crate) async fn serve_webchat(
             wait_for_shutdown_signal().await;
             h_shutdown.graceful_shutdown(Some(Duration::from_secs(2)));
         });
-        axum_server::bind_rustls(bind_addr, tls_cfg)
+        let std_listener = crate::webapp::bind_dual_stack_tcp(bind_addr)?;
+        axum_server::from_tcp_rustls(std_listener, tls_cfg)
             .handle(handle)
             .serve(app.into_make_service())
             .await
             .context("Webchat HTTPS server error")?;
     } else {
-        let listener = tokio::net::TcpListener::bind(bind_addr)
-            .await
+        let std_listener = crate::webapp::bind_dual_stack_tcp(bind_addr)?;
+        std_listener
+            .set_nonblocking(true)
+            .with_context(|| format!("Failed to set nonblocking on {bind_addr}"))?;
+        let listener = tokio::net::TcpListener::from_std(std_listener)
             .with_context(|| format!("Failed to bind webchat on {bind_addr}"))?;
         axum::serve(listener, app)
             .with_graceful_shutdown(wait_for_shutdown_signal())
             .await
             .context("Webchat HTTP server error")?;
     }
+    let _unused = std::fs::remove_dir_all(webchat_screenshots_dir());
     Ok(())
 }
 
@@ -1512,6 +1702,359 @@ async fn wait_for_shutdown_signal() {
         () = ctrl_c => {},
         () = term => {},
     }
+}
+
+// ── Mullvad VPN Isolation & Ephemeral Screenshots ──
+
+fn webchat_screenshots_dir() -> PathBuf {
+    std::env::temp_dir().join("cobalt-webchat-screenshots")
+}
+
+fn sanitize_shot_id(raw: &str) -> Option<String> {
+    let clean: String = raw
+        .trim()
+        .chars()
+        .filter(|c| c.is_ascii_alphanumeric() || *c == '-' || *c == '_')
+        .take(64)
+        .collect();
+    if clean.is_empty() {
+        None
+    } else {
+        Some(clean)
+    }
+}
+
+fn base64_decode(input: &str) -> Option<Vec<u8>> {
+    fn val(b: u8) -> Option<u8> {
+        match b {
+            b'A'..=b'Z' => Some(b - b'A'),
+            b'a'..=b'z' => Some(b - b'a' + 26),
+            b'0'..=b'9' => Some(b - b'0' + 52),
+            b'+' | b'-' => Some(62),
+            b'/' | b'_' => Some(63),
+            _ => None,
+        }
+    }
+    let bytes: Vec<u8> = input
+        .bytes()
+        .filter(|b| !b.is_ascii_whitespace() && *b != b'=')
+        .collect();
+    let mut out = Vec::with_capacity((bytes.len() * 3) / 4);
+    let mut iter = bytes.chunks_exact(4);
+    for chunk in &mut iter {
+        let a = val(chunk[0])?;
+        let b = val(chunk[1])?;
+        let c = val(chunk[2])?;
+        let d = val(chunk[3])?;
+        out.push((a << 2) | (b >> 4));
+        out.push((b << 4) | (c >> 2));
+        out.push((c << 6) | d);
+    }
+    let rem = iter.remainder();
+    if rem.len() == 2 {
+        let a = val(rem[0])?;
+        let b = val(rem[1])?;
+        out.push((a << 2) | (b >> 4));
+    } else if rem.len() == 3 {
+        let a = val(rem[0])?;
+        let b = val(rem[1])?;
+        let c = val(rem[2])?;
+        out.push((a << 2) | (b >> 4));
+        out.push((b << 4) | (c >> 2));
+    } else if rem.len() == 1 {
+        return None;
+    }
+    Some(out)
+}
+
+fn save_temp_screenshot(st: &WebchatState, chat_id: &str, jpeg_bytes: Vec<u8>) -> String {
+    let clean_chat = sanitize_chat_id(chat_id).unwrap_or_else(|| "default".to_string());
+    let shot_id = format!("shot-{}", Uuid::new_v4().simple());
+    let mut all = st.screenshots.write();
+    let per_chat = all.entry(clean_chat).or_default();
+    if per_chat.len() >= 20 {
+        if let Some(evict_key) = per_chat.keys().next().cloned() {
+            per_chat.remove(&evict_key);
+        }
+    }
+    per_chat.insert(shot_id.clone(), jpeg_bytes);
+    shot_id
+}
+
+async fn purge_chat_screenshots(st: &WebchatState, chat_id: &str) {
+    if let Some(clean_chat) = sanitize_chat_id(chat_id) {
+        st.screenshots.write().remove(&clean_chat);
+        let dir = webchat_screenshots_dir().join(&clean_chat);
+        let _unused = std::fs::remove_dir_all(&dir);
+        let browser_url = st.cfg.read().vpn_browser_url.trim_end_matches('/').to_string();
+        if !browser_url.is_empty() {
+            let _unused = st
+                .client
+                .post(format!("{browser_url}/session/close"))
+                .json(&json!({ "session_id": clean_chat }))
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await;
+        }
+        let has_local = st.local_browser_child.lock().is_some();
+        if has_local {
+            let _unused = st
+                .client
+                .post(format!("{LOCAL_BROWSER_URL}/session/close"))
+                .json(&json!({ "session_id": clean_chat }))
+                .timeout(Duration::from_secs(2))
+                .send()
+                .await;
+        }
+    }
+}
+
+async fn purge_all_screenshots(st: &WebchatState) {
+    st.screenshots.write().clear();
+    let _unused = std::fs::remove_dir_all(webchat_screenshots_dir());
+    let browser_url = st.cfg.read().vpn_browser_url.trim_end_matches('/').to_string();
+    if !browser_url.is_empty() {
+        let _unused = st
+            .client
+            .post(format!("{browser_url}/session/close_all"))
+            .json(&json!({}))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await;
+    }
+    let has_local = st.local_browser_child.lock().is_some();
+    if has_local {
+        let _unused = st
+            .client
+            .post(format!("{LOCAL_BROWSER_URL}/session/close_all"))
+            .json(&json!({}))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await;
+    }
+}
+
+async fn handle_web_screenshot(
+    State(st): State<Arc<WebchatState>>,
+    AxumPath((chat_id, shot_id)): AxumPath<(String, String)>,
+) -> Response {
+    let (Some(clean_chat), Some(clean_shot)) =
+        (sanitize_chat_id(&chat_id), sanitize_shot_id(&shot_id))
+    else {
+        return StatusCode::BAD_REQUEST.into_response();
+    };
+    let bytes = st
+        .screenshots
+        .read()
+        .get(&clean_chat)
+        .and_then(|m| m.get(&clean_shot).cloned());
+    match bytes {
+        Some(bytes) => Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "image/jpeg")
+            .header(header::CACHE_CONTROL, "no-store")
+            .body(Body::from(bytes))
+            .unwrap_or_else(|_| StatusCode::INTERNAL_SERVER_ERROR.into_response()),
+        None => StatusCode::NOT_FOUND.into_response(),
+    }
+}
+
+fn build_vpn_http_client(proxy_url: &str, timeout_secs: u64) -> Result<reqwest::Client, String> {
+    let trimmed = proxy_url.trim();
+    if trimmed.is_empty() {
+        return Err("VPN proxy URL is empty".to_string());
+    }
+    let proxy = reqwest::Proxy::all(trimmed)
+        .map_err(|e| format!("Invalid Mullvad VPN proxy URL '{trimmed}': {e}"))?;
+    reqwest::Client::builder()
+        .proxy(proxy)
+        .timeout(Duration::from_secs(timeout_secs))
+        .build()
+        .map_err(|e| format!("Failed to build Mullvad VPN HTTP client: {e}"))
+}
+
+fn web_http_client(st: &WebchatState) -> Result<(reqwest::Client, bool), String> {
+    let wcfg = st.cfg.read().clone();
+    if wcfg.vpn_enabled {
+        let client = build_vpn_http_client(&wcfg.vpn_proxy_url, 20)?;
+        Ok((client, true))
+    } else {
+        Ok((st.client.clone(), false))
+    }
+}
+
+async fn probe_vpn_status(st: &WebchatState) -> Value {
+    let wcfg = st.cfg.read().clone();
+    let proxy_url = wcfg.vpn_proxy_url.clone();
+    let browser_url = wcfg.vpn_browser_url.trim_end_matches('/').to_string();
+
+    let browser_ready = if browser_url.is_empty() {
+        false
+    } else {
+        st.client
+            .get(format!("{browser_url}/health"))
+            .timeout(Duration::from_secs(2))
+            .send()
+            .await
+            .is_ok_and(|r| r.status().is_success())
+    };
+
+    let host_ip: Option<String> = match st
+        .client
+        .get("https://am.i.mullvad.net/ip")
+        .timeout(Duration::from_secs(2))
+        .send()
+        .await
+    {
+        Ok(r) if r.status().is_success() => r
+            .text()
+            .await
+            .ok()
+            .map(|s| s.trim().to_string())
+            .filter(|s| !s.is_empty()),
+        _ => None,
+    };
+
+    let mut connected = false;
+    let mut mullvad_exit_ip = false;
+    let mut ip: Option<String> = None;
+    let mut country: Option<String> = None;
+    let mut city: Option<String> = None;
+    let mut hostname: Option<String> = None;
+    let mut organization: Option<String> = None;
+    let mut provider: Option<String> = None;
+    let mut error: Option<String> = None;
+
+    match build_vpn_http_client(&proxy_url, 4) {
+        Ok(vpn_client) => match vpn_client
+            .get("https://am.i.mullvad.net/json")
+            .timeout(Duration::from_secs(4))
+            .send()
+            .await
+        {
+            Ok(resp) if resp.status().is_success() => {
+                if let Ok(v) = resp.json::<Value>().await {
+                    mullvad_exit_ip = v
+                        .get("mullvad_exit_ip")
+                        .and_then(Value::as_bool)
+                        .unwrap_or(false);
+                    ip = v.get("ip").and_then(Value::as_str).map(String::from);
+                    country = v.get("country").and_then(Value::as_str).map(String::from);
+                    city = v.get("city").and_then(Value::as_str).map(String::from);
+                    hostname = v
+                        .get("mullvad_exit_ip_hostname")
+                        .and_then(Value::as_str)
+                        .map(String::from);
+                    organization = v
+                        .get("organization")
+                        .and_then(Value::as_str)
+                        .map(String::from);
+
+                    connected = mullvad_exit_ip
+                        || ip
+                            .as_deref()
+                            .is_some_and(|p| !p.is_empty() && host_ip.as_deref() != Some(p));
+
+                    provider = if mullvad_exit_ip {
+                        Some("Mullvad".to_string())
+                    } else if organization
+                        .as_deref()
+                        .is_some_and(|o| o.to_ascii_lowercase().contains("proton"))
+                    {
+                        Some("Proton VPN".to_string())
+                    } else if connected {
+                        organization
+                            .clone()
+                            .filter(|s| !s.trim().is_empty())
+                            .or_else(|| Some("WireGuard VPN".to_string()))
+                    } else {
+                        None
+                    };
+
+                    if !connected {
+                        error = Some(
+                            "Proxy reachable, but exit IP matches host IP (VPN tunnel not active)."
+                                .to_string(),
+                        );
+                    }
+                } else {
+                    error = Some("Invalid response from VPN IP check".to_string());
+                }
+            }
+            Ok(resp) => {
+                error = Some(format!(
+                    "VPN check returned HTTP {}",
+                    resp.status().as_u16()
+                ));
+            }
+            Err(e) => {
+                error = Some(format!("VPN proxy unreachable: {e}"));
+            }
+        },
+        Err(e) => {
+            error = Some(e);
+        }
+    }
+
+    json!({
+        "enabled": wcfg.vpn_enabled,
+        "proxy_url": proxy_url,
+        "browser_url": wcfg.vpn_browser_url,
+        "connected": connected,
+        "mullvad_exit_ip": mullvad_exit_ip,
+        "provider": provider,
+        "organization": organization,
+        "ip": ip,
+        "country": country,
+        "city": city,
+        "hostname": hostname,
+        "browser_ready": browser_ready,
+        "error": error,
+    })
+}
+
+#[derive(Debug, Deserialize)]
+struct VpnToggleRequest {
+    enabled: bool,
+    #[serde(default)]
+    proxy_url: Option<String>,
+    #[serde(default)]
+    browser_url: Option<String>,
+}
+
+async fn handle_vpn_status(State(st): State<Arc<WebchatState>>) -> Json<Value> {
+    Json(probe_vpn_status(&st).await)
+}
+
+async fn handle_vpn_toggle(
+    State(st): State<Arc<WebchatState>>,
+    Json(req): Json<VpnToggleRequest>,
+) -> Response {
+    let updated = {
+        let mut cfg = st.cfg.write();
+        cfg.vpn_enabled = req.enabled;
+        if let Some(p) = req.proxy_url {
+            let trimmed = p.trim();
+            if !trimmed.is_empty() {
+                cfg.vpn_proxy_url = trimmed.to_string();
+            }
+        }
+        if let Some(b) = req.browser_url {
+            let trimmed = b.trim();
+            if !trimmed.is_empty() {
+                cfg.vpn_browser_url = trimmed.to_string();
+            }
+        }
+        cfg.clone()
+    };
+    if let Err(e) = updated.save() {
+        return (
+            StatusCode::INTERNAL_SERVER_ERROR,
+            Json(json!({ "ok": false, "error": e.to_string() })),
+        )
+            .into_response();
+    }
+    Json(probe_vpn_status(&st).await).into_response()
 }
 
 // ── Internet Search & Research API (/api/web/search, /api/web/fetch, /api/web/research) ──
@@ -1913,21 +2456,39 @@ async fn handle_web_search(
         )
             .into_response();
     }
+    let (client, using_vpn) = match web_http_client(&st) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": e, "results": [] })),
+            )
+                .into_response();
+        }
+    };
     let limit = req.max_results.clamp(1, 15);
-    match perform_web_search(&st.client, q, limit).await {
+    match perform_web_search(&client, q, limit).await {
         Ok((engine, results)) => Json(json!({
             "ok": true,
             "query": q,
             "engine": engine,
+            "vpn": using_vpn,
             "count": results.len(),
             "results": results,
         }))
         .into_response(),
-        Err(e) => (
-            StatusCode::BAD_GATEWAY,
-            Json(json!({ "ok": false, "error": e, "results": [] })),
-        )
-            .into_response(),
+        Err(e) => {
+            let msg = if using_vpn {
+                format!("{e} (VPN is ON — request blocked to prevent IP/DNS leak)")
+            } else {
+                e
+            };
+            (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": msg, "results": [] })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -1935,21 +2496,39 @@ async fn handle_web_fetch(
     State(st): State<Arc<WebchatState>>,
     Json(req): Json<WebFetchRequest>,
 ) -> Response {
+    let (client, using_vpn) = match web_http_client(&st) {
+        Ok(v) => v,
+        Err(e) => {
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": e })),
+            )
+                .into_response();
+        }
+    };
     let max_chars = req.max_chars.clamp(256, 32_000);
-    match perform_web_fetch(&st.client, req.url.trim(), max_chars).await {
+    match perform_web_fetch(&client, req.url.trim(), max_chars).await {
         Ok((title, text)) => Json(json!({
             "ok": true,
             "url": req.url.trim(),
             "title": title,
+            "vpn": using_vpn,
             "chars": text.len(),
             "text": text,
         }))
         .into_response(),
-        Err(e) => (
-            StatusCode::BAD_REQUEST,
-            Json(json!({ "ok": false, "error": e })),
-        )
-            .into_response(),
+        Err(e) => {
+            let msg = if using_vpn {
+                format!("{e} (VPN is ON — request blocked to prevent IP/DNS leak)")
+            } else {
+                e
+            };
+            (
+                StatusCode::BAD_REQUEST,
+                Json(json!({ "ok": false, "error": msg })),
+            )
+                .into_response()
+        }
     }
 }
 
@@ -1965,11 +2544,7 @@ async fn handle_web_research(
         )
             .into_response();
     }
-    let max_results = req.max_results.clamp(1, 10);
-    let fetch_n = req.fetch_pages.clamp(0, max_results);
-    let max_chars = req.max_chars_per_page.clamp(500, 12_000);
-
-    let (engine, results) = match perform_web_search(&st.client, q, max_results).await {
+    let (web_client, using_vpn) = match web_http_client(&st) {
         Ok(v) => v,
         Err(e) => {
             return (
@@ -1979,10 +2554,29 @@ async fn handle_web_research(
                 .into_response();
         }
     };
+    let max_results = req.max_results.clamp(1, 10);
+    let fetch_n = req.fetch_pages.clamp(0, max_results);
+    let max_chars = req.max_chars_per_page.clamp(500, 12_000);
+
+    let (engine, results) = match perform_web_search(&web_client, q, max_results).await {
+        Ok(v) => v,
+        Err(e) => {
+            let msg = if using_vpn {
+                format!("{e} (VPN is ON — request blocked to prevent IP/DNS leak)")
+            } else {
+                e
+            };
+            return (
+                StatusCode::BAD_GATEWAY,
+                Json(json!({ "ok": false, "error": msg })),
+            )
+                .into_response();
+        }
+    };
 
     // Fetch top `fetch_n` pages in parallel for deep research context.
     let futs = results.iter().enumerate().map(|(idx, r)| {
-        let client = st.client.clone();
+        let client = web_client.clone();
         let url = r.url.clone();
         async move {
             if idx < fetch_n {
@@ -2186,6 +2780,94 @@ fn webchat_tool_definitions() -> Value {
         {
             "type": "function",
             "function": {
+                "name": "browser_visit",
+                "description": "Open any public http/https website inside the sandboxed Mullvad-VPN headless Chromium browser, render JavaScript, capture a visual screenshot, and return the page title, URL, visible text, scroll metrics, links, and screenshot image.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {
+                            "type": "string",
+                            "description": "Public http:// or https:// URL to visit"
+                        },
+                        "viewport_width": {
+                            "type": "integer",
+                            "description": "Browser viewport width in px (default 1280)"
+                        },
+                        "viewport_height": {
+                            "type": "integer",
+                            "description": "Browser viewport height in px (default 800)"
+                        },
+                        "wait_ms": {
+                            "type": "integer",
+                            "description": "Extra milliseconds to wait for dynamic JS rendering after load (default 1000)"
+                        }
+                    },
+                    "required": ["url"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_scroll",
+                "description": "Scroll the currently open page in the sandboxed VPN browser and optionally take a new screenshot to inspect content further down or up the page.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "direction": {
+                            "type": "string",
+                            "enum": ["down", "up", "top", "bottom"],
+                            "description": "Direction to scroll"
+                        },
+                        "amount": {
+                            "type": "integer",
+                            "description": "Pixels to scroll for 'down' or 'up' (default 800)"
+                        },
+                        "take_screenshot": {
+                            "type": "boolean",
+                            "description": "Whether to capture a fresh screenshot after scrolling (default true)"
+                        }
+                    },
+                    "required": ["direction"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_screenshot",
+                "description": "Capture a fresh screenshot of the current page in the sandboxed VPN browser so you can visually inspect it.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "full_page": {
+                            "type": "boolean",
+                            "description": "Capture the full scrollable page height (default false)"
+                        }
+                    }
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_click",
+                "description": "Click a link or button on the current page in the sandboxed VPN browser by CSS selector or visible text, wait for navigation/rendering, and return a fresh screenshot and updated page text.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "selector_or_text": {
+                            "type": "string",
+                            "description": "CSS selector (e.g. 'a.next-page') or visible link/button text"
+                        }
+                    },
+                    "required": ["selector_or_text"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "get_datetime",
                 "description": "Get the exact current date, time, day of week, timezone, and Unix timestamp. Call this whenever the user asks about the current date/time or when you need today's date for a web search.",
                 "parameters": {
@@ -2207,14 +2889,248 @@ struct ExecutedToolResult {
     summary: String,
     result_json: String,
     sources: Vec<Value>,
+    screenshot_b64: Option<String>,
+    screenshot_url: Option<String>,
+    screenshot_caption: Option<String>,
+}
+
+impl ExecutedToolResult {
+    const fn simple(
+        ok: bool,
+        summary: String,
+        result_json: String,
+        sources: Vec<Value>,
+    ) -> Self {
+        Self {
+            ok,
+            summary,
+            result_json,
+            sources,
+            screenshot_b64: None,
+            screenshot_url: None,
+            screenshot_caption: None,
+        }
+    }
+}
+
+async fn ensure_local_browser_running(st: &WebchatState) -> Result<String, String> {
+    if let Ok(resp) = st
+        .client
+        .get(format!("{LOCAL_BROWSER_URL}/health"))
+        .timeout(Duration::from_secs(1))
+        .send()
+        .await
+    {
+        if resp.status().is_success() {
+            return Ok(LOCAL_BROWSER_URL.to_string());
+        }
+    }
+
+    {
+        let mut guard = st.local_browser_child.lock();
+        let needs_spawn = match guard.as_mut() {
+            Some(child) => matches!(child.try_wait(), Ok(Some(_)) | Err(_)),
+            None => true,
+        };
+        if needs_spawn {
+            if let Some(mut old) = guard.take() {
+                let _unused = old.kill();
+                let _unused = old.wait();
+            }
+            let child = std::process::Command::new("/opt/cobalt-vpn/venv/bin/python")
+                .arg("/usr/local/libexec/cobalt-vpn/vpn_browser.py")
+                .env("VPN_BROWSER_HOST", "127.0.0.1")
+                .env("VPN_BROWSER_PORT", "8120")
+                .env("PLAYWRIGHT_BROWSERS_PATH", "/opt/cobalt-vpn/pw-browsers")
+                .stdout(std::process::Stdio::null())
+                .stderr(std::process::Stdio::null())
+                .spawn()
+                .map_err(|e| format!("Failed to launch local headless Chromium browser: {e}"))?;
+            *guard = Some(child);
+        }
+    }
+
+    for _ in 0..40 {
+        if let Ok(resp) = st
+            .client
+            .get(format!("{LOCAL_BROWSER_URL}/health"))
+            .timeout(Duration::from_secs(1))
+            .send()
+            .await
+        {
+            if resp.status().is_success() {
+                return Ok(LOCAL_BROWSER_URL.to_string());
+            }
+        }
+        tokio::time::sleep(Duration::from_millis(250)).await;
+    }
+
+    Err("Timed out waiting for local headless Chromium browser on 127.0.0.1:8120".to_string())
+}
+
+async fn call_vpn_browser(
+    st: &WebchatState,
+    endpoint: &str,
+    payload: Value,
+    chat_id: &str,
+    label: &str,
+) -> ExecutedToolResult {
+    let (vpn_enabled, vpn_browser_url) = {
+        let cfg = st.cfg.read();
+        (
+            cfg.vpn_enabled,
+            cfg.vpn_browser_url.trim_end_matches('/').to_string(),
+        )
+    };
+    let browser_url = if vpn_enabled {
+        if vpn_browser_url.is_empty() {
+            let err = "Sandboxed VPN browser URL is not configured.".to_string();
+            return ExecutedToolResult::simple(
+                false,
+                err.clone(),
+                json!({ "ok": false, "error": err }).to_string(),
+                Vec::new(),
+            );
+        }
+        vpn_browser_url
+    } else {
+        match ensure_local_browser_running(st).await {
+            Ok(url) => url,
+            Err(err) => {
+                return ExecutedToolResult::simple(
+                    false,
+                    "Local browser unavailable".to_string(),
+                    json!({ "ok": false, "error": err }).to_string(),
+                    Vec::new(),
+                );
+            }
+        }
+    };
+
+    let resp = match st
+        .client
+        .post(format!("{browser_url}{endpoint}"))
+        .json(&payload)
+        .timeout(Duration::from_secs(45))
+        .send()
+        .await
+    {
+        Ok(r) => r,
+        Err(e) => {
+            let err = format!(
+                "Sandboxed VPN browser is not running or cobalt-vpn is offline. Run the Proton or Mullvad VPN setup script first. ({e})"
+            );
+            return ExecutedToolResult::simple(
+                false,
+                "VPN browser offline".to_string(),
+                json!({ "ok": false, "error": err }).to_string(),
+                Vec::new(),
+            );
+        }
+    };
+
+    let status = resp.status();
+    let v: Value = match resp.json().await {
+        Ok(val) => val,
+        Err(e) => {
+            let err = format!("Invalid browser response (HTTP {}): {e}", status.as_u16());
+            return ExecutedToolResult::simple(
+                false,
+                "Browser parse error".to_string(),
+                json!({ "ok": false, "error": err }).to_string(),
+                Vec::new(),
+            );
+        }
+    };
+
+    if !status.is_success() || !v.get("ok").and_then(Value::as_bool).unwrap_or(false) {
+        let err = v
+            .get("error")
+            .and_then(Value::as_str)
+            .unwrap_or("Browser action failed")
+            .to_string();
+        return ExecutedToolResult::simple(
+            false,
+            format!("{label} failed"),
+            json!({ "ok": false, "error": err }).to_string(),
+            Vec::new(),
+        );
+    }
+
+    let page_url = v
+        .get("url")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let title = v
+        .get("title")
+        .and_then(Value::as_str)
+        .unwrap_or("")
+        .to_string();
+    let scroll_y = v.get("scroll_y").and_then(Value::as_i64).unwrap_or(0);
+    let scroll_h = v.get("scroll_height").and_then(Value::as_i64).unwrap_or(0);
+
+    let mut screenshot_b64: Option<String> = None;
+    let mut screenshot_url: Option<String> = None;
+    let mut screenshot_caption: Option<String> = None;
+
+    if let Some(b64) = v.get("screenshot_b64").and_then(Value::as_str) {
+        if !b64.is_empty() {
+            if let Some(bytes) = base64_decode(b64) {
+                let clean_chat =
+                    sanitize_chat_id(chat_id).unwrap_or_else(|| "default".to_string());
+                let shot_id = save_temp_screenshot(st, &clean_chat, bytes);
+                screenshot_url = Some(format!("/api/web/screenshot/{clean_chat}/{shot_id}"));
+            }
+            screenshot_b64 = Some(b64.to_string());
+            screenshot_caption = Some(format!(
+                "Screenshot from sandboxed VPN browser ({label}) — {title} ({page_url}) [scroll_y={scroll_y}/{scroll_h}]."
+            ));
+        }
+    }
+
+    let mut sanitized = v.clone();
+    if let Some(obj) = sanitized.as_object_mut() {
+        obj.remove("screenshot_b64");
+        if let Some(ref su) = screenshot_url {
+            obj.insert("screenshot_url".to_string(), json!(su));
+        }
+    }
+
+    let sources = if page_url.is_empty() {
+        Vec::new()
+    } else {
+        vec![json!({
+            "title": if title.is_empty() { page_url.clone() } else { title },
+            "url": page_url,
+            "fetched": true,
+        })]
+    };
+
+    let summary = if screenshot_url.is_some() {
+        format!("ok · screenshot (y={scroll_y}/{scroll_h})")
+    } else {
+        format!("ok (y={scroll_y}/{scroll_h})")
+    };
+
+    ExecutedToolResult {
+        ok: true,
+        summary,
+        result_json: sanitized.to_string(),
+        sources,
+        screenshot_b64,
+        screenshot_url,
+        screenshot_caption,
+    }
 }
 
 #[expect(
     clippy::too_many_lines,
-    reason = "cohesive tool dispatcher for web_search, web_fetch, web_research, and get_datetime"
+    reason = "cohesive tool dispatcher for web_search, web_fetch, browser_*, and get_datetime"
 )]
 async fn execute_webchat_tool(
-    client: &reqwest::Client,
+    st: &WebchatState,
+    chat_id: &str,
     name: &str,
     args_str: &str,
 ) -> ExecutedToolResult {
@@ -2231,15 +3147,25 @@ async fn execute_webchat_tool(
                 .and_then(Value::as_u64)
                 .map_or(5, |n| usize::try_from(n).unwrap_or(10).clamp(1, 10));
             if q.is_empty() {
-                return ExecutedToolResult {
-                    ok: false,
-                    summary: "Missing query".to_string(),
-                    result_json: json!({ "ok": false, "error": "Missing non-empty 'query'" })
-                        .to_string(),
-                    sources: Vec::new(),
-                };
+                return ExecutedToolResult::simple(
+                    false,
+                    "Missing query".to_string(),
+                    json!({ "ok": false, "error": "Missing non-empty 'query'" }).to_string(),
+                    Vec::new(),
+                );
             }
-            match perform_web_search(client, q, limit).await {
+            let (client, using_vpn) = match web_http_client(st) {
+                Ok(v) => v,
+                Err(e) => {
+                    return ExecutedToolResult::simple(
+                        false,
+                        "VPN error".to_string(),
+                        json!({ "ok": false, "error": e }).to_string(),
+                        Vec::new(),
+                    );
+                }
+            };
+            match perform_web_search(&client, q, limit).await {
                 Ok((engine, results)) => {
                     let sources: Vec<Value> = results
                         .iter()
@@ -2251,28 +3177,35 @@ async fn execute_webchat_tool(
                             })
                         })
                         .collect();
-                    let summary = format!("{} results ({})", results.len(), engine);
+                    let summary = if using_vpn {
+                        format!("{} results ({engine} via VPN)", results.len())
+                    } else {
+                        format!("{} results ({engine})", results.len())
+                    };
                     let result_json = json!({
                         "ok": true,
                         "query": q,
                         "engine": engine,
+                        "vpn": using_vpn,
                         "count": results.len(),
                         "results": results,
                     })
                     .to_string();
-                    ExecutedToolResult {
-                        ok: true,
-                        summary,
-                        result_json,
-                        sources,
-                    }
+                    ExecutedToolResult::simple(true, summary, result_json, sources)
                 }
-                Err(e) => ExecutedToolResult {
-                    ok: false,
-                    summary: format!("Search failed: {e}"),
-                    result_json: json!({ "ok": false, "error": e }).to_string(),
-                    sources: Vec::new(),
-                },
+                Err(e) => {
+                    let msg = if using_vpn {
+                        format!("{e} (VPN is ON — request blocked to prevent IP/DNS leak)")
+                    } else {
+                        e
+                    };
+                    ExecutedToolResult::simple(
+                        false,
+                        format!("Search failed: {msg}"),
+                        json!({ "ok": false, "error": msg }).to_string(),
+                        Vec::new(),
+                    )
+                }
             }
         }
         "web_fetch" => {
@@ -2288,22 +3221,36 @@ async fn execute_webchat_tool(
                     usize::try_from(n).unwrap_or(16_000).clamp(500, 16_000)
                 });
             if url.is_empty() {
-                return ExecutedToolResult {
-                    ok: false,
-                    summary: "Missing url".to_string(),
-                    result_json: json!({ "ok": false, "error": "Missing non-empty 'url'" })
-                        .to_string(),
-                    sources: Vec::new(),
-                };
+                return ExecutedToolResult::simple(
+                    false,
+                    "Missing url".to_string(),
+                    json!({ "ok": false, "error": "Missing non-empty 'url'" }).to_string(),
+                    Vec::new(),
+                );
             }
-            match perform_web_fetch(client, url, max_chars).await {
+            let (client, using_vpn) = match web_http_client(st) {
+                Ok(v) => v,
+                Err(e) => {
+                    return ExecutedToolResult::simple(
+                        false,
+                        "VPN error".to_string(),
+                        json!({ "ok": false, "error": e }).to_string(),
+                        Vec::new(),
+                    );
+                }
+            };
+            match perform_web_fetch(&client, url, max_chars).await {
                 Ok((title, text)) => {
                     let display_title = if title.is_empty() {
                         url.to_string()
                     } else {
                         title.clone()
                     };
-                    let summary = format!("{} chars", text.len());
+                    let summary = if using_vpn {
+                        format!("{} chars (VPN)", text.len())
+                    } else {
+                        format!("{} chars", text.len())
+                    };
                     let sources = vec![json!({
                         "title": display_title,
                         "url": url,
@@ -2313,24 +3260,91 @@ async fn execute_webchat_tool(
                         "ok": true,
                         "url": url,
                         "title": title,
+                        "vpn": using_vpn,
                         "chars": text.len(),
                         "text": text,
                     })
                     .to_string();
-                    ExecutedToolResult {
-                        ok: true,
-                        summary,
-                        result_json,
-                        sources,
-                    }
+                    ExecutedToolResult::simple(true, summary, result_json, sources)
                 }
-                Err(e) => ExecutedToolResult {
-                    ok: false,
-                    summary: format!("Fetch failed: {e}"),
-                    result_json: json!({ "ok": false, "error": e }).to_string(),
-                    sources: Vec::new(),
-                },
+                Err(e) => {
+                    let msg = if using_vpn {
+                        format!("{e} (VPN is ON — request blocked to prevent IP/DNS leak)")
+                    } else {
+                        e
+                    };
+                    ExecutedToolResult::simple(
+                        false,
+                        format!("Fetch failed: {msg}"),
+                        json!({ "ok": false, "error": msg }).to_string(),
+                        Vec::new(),
+                    )
+                }
             }
+        }
+        "browser_visit" => {
+            let url = args
+                .get("url")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if url.is_empty() || !is_safe_public_url(url) {
+                return ExecutedToolResult::simple(
+                    false,
+                    "Invalid URL".to_string(),
+                    json!({ "ok": false, "error": "Only public http:// and https:// URLs are allowed." }).to_string(),
+                    Vec::new(),
+                );
+            }
+            let payload = json!({
+                "session_id": sanitize_chat_id(chat_id).unwrap_or_else(|| "default".to_string()),
+                "url": url,
+                "viewport_width": args.get("viewport_width").and_then(Value::as_u64).unwrap_or(1280).clamp(320, 1920),
+                "viewport_height": args.get("viewport_height").and_then(Value::as_u64).unwrap_or(800).clamp(320, 1440),
+                "wait_ms": args.get("wait_ms").and_then(Value::as_u64).unwrap_or(1000).clamp(0, 10000),
+            });
+            call_vpn_browser(st, "/visit", payload, chat_id, "visit").await
+        }
+        "browser_scroll" => {
+            let dir = args
+                .get("direction")
+                .and_then(|v| v.as_str())
+                .unwrap_or("down");
+            let payload = json!({
+                "session_id": sanitize_chat_id(chat_id).unwrap_or_else(|| "default".to_string()),
+                "direction": dir,
+                "amount": args.get("amount").and_then(Value::as_u64).unwrap_or(800).clamp(100, 5000),
+                "take_screenshot": args.get("take_screenshot").and_then(Value::as_bool).unwrap_or(true),
+            });
+            call_vpn_browser(st, "/scroll", payload, chat_id, "scroll").await
+        }
+        "browser_screenshot" => {
+            let payload = json!({
+                "session_id": sanitize_chat_id(chat_id).unwrap_or_else(|| "default".to_string()),
+                "full_page": args.get("full_page").and_then(Value::as_bool).unwrap_or(false),
+            });
+            call_vpn_browser(st, "/screenshot", payload, chat_id, "screenshot").await
+        }
+        "browser_click" => {
+            let target = args
+                .get("selector_or_text")
+                .and_then(|v| v.as_str())
+                .unwrap_or("")
+                .trim();
+            if target.is_empty() {
+                return ExecutedToolResult::simple(
+                    false,
+                    "Missing target".to_string(),
+                    json!({ "ok": false, "error": "Missing non-empty 'selector_or_text'" })
+                        .to_string(),
+                    Vec::new(),
+                );
+            }
+            let payload = json!({
+                "session_id": sanitize_chat_id(chat_id).unwrap_or_else(|| "default".to_string()),
+                "selector_or_text": target,
+            });
+            call_vpn_browser(st, "/click", payload, chat_id, "click").await
         }
         "get_datetime" => {
             let tz = args.get("timezone").and_then(|v| v.as_str());
@@ -2343,20 +3357,14 @@ async fn execute_webchat_tool(
             )
             .trim()
             .to_string();
-            ExecutedToolResult {
-                ok: true,
-                summary,
-                result_json: dt.to_string(),
-                sources: Vec::new(),
-            }
+            ExecutedToolResult::simple(true, summary, dt.to_string(), Vec::new())
         }
-        other => ExecutedToolResult {
-            ok: false,
-            summary: format!("Unknown tool: {other}"),
-            result_json: json!({ "ok": false, "error": format!("Unknown tool: {other}") })
-                .to_string(),
-            sources: Vec::new(),
-        },
+        other => ExecutedToolResult::simple(
+            false,
+            format!("Unknown tool: {other}"),
+            json!({ "ok": false, "error": format!("Unknown tool: {other}") }).to_string(),
+            Vec::new(),
+        ),
     }
 }
 
@@ -2365,6 +3373,32 @@ struct PartialToolCall {
     id: String,
     name: String,
     arguments: String,
+}
+
+fn strip_vision_images(body: &mut Value) -> bool {
+    let mut stripped = false;
+    if let Some(msgs) = body.get_mut("messages").and_then(Value::as_array_mut) {
+        for msg in msgs.iter_mut() {
+            if let Some(parts) = msg.get_mut("content").and_then(Value::as_array_mut) {
+                let mut had_img = false;
+                parts.retain(|p| {
+                    let is_img = p.get("type").and_then(Value::as_str) == Some("image_url");
+                    if is_img {
+                        had_img = true;
+                        stripped = true;
+                    }
+                    !is_img
+                });
+                if had_img {
+                    parts.push(json!({
+                        "type": "text",
+                        "text": "[Visual screenshot omitted because the active LLM does not accept image inputs; rely on the returned text/links/scroll metrics.]"
+                    }));
+                }
+            }
+        }
+    }
+    stripped
 }
 
 #[expect(
@@ -2380,6 +3414,11 @@ fn run_tool_calling_stream(
     use futures_util::StreamExt;
 
     let (tx, rx) = tokio::sync::mpsc::channel::<Result<Bytes, std::io::Error>>(64);
+    let chat_id = session_id
+        .as_deref()
+        .and_then(|s| s.strip_prefix("webchat-"))
+        .and_then(sanitize_chat_id)
+        .unwrap_or_else(|| "default".to_string());
 
     tokio::spawn(async move {
         const MAX_TOOL_ROUNDS: usize = 8;
@@ -2390,7 +3429,7 @@ fn run_tool_calling_stream(
             obj.insert("tools".to_string(), webchat_tool_definitions());
             obj.insert("tool_choice".to_string(), json!("auto"));
 
-            let tool_sys = "IMPORTANT: You HAVE live tool access in this chat. You MUST use these tools whenever the user asks to look something up, asks about current events/news/prices/weather/people/docs, asks for the current date or time, or asks about a URL. NEVER claim you lack internet access, real-time information, or tools.\n\nAvailable tools:\n- `web_search(query, max_results?)`: Search the live internet and return titles, URLs, and snippets.\n- `web_fetch(url, max_chars?)`: Fetch and read the full plain text of any public http/https URL.\n- `get_datetime(timezone?)`: Get the exact current local & UTC date, time, day of week, and Unix timestamp.\n\nAlways call `web_search` (and `web_fetch` when full page details are needed) before answering questions that require up-to-date or external information, and cite URLs cleanly.";
+            let tool_sys = "IMPORTANT: You HAVE live tool access in this chat. You MUST use these tools whenever the user asks to look something up, asks about current events/news/prices/weather/people/docs, asks for the current date or time, or asks about a URL. NEVER claim you lack internet access, real-time information, or tools.\n\nAvailable tools:\n- `web_search(query, max_results?)`: Search the live internet and return titles, URLs, and snippets.\n- `web_fetch(url, max_chars?)`: Fetch and read plain text of any public http/https URL.\n- `browser_visit(url, viewport_width?, viewport_height?, wait_ms?)`: Visit ANY public website in a sandboxed Mullvad-VPN headless Chromium browser, render JS, capture a screenshot you can visually inspect, and get visible text & links.\n- `browser_scroll(direction, amount?, take_screenshot?)`: Scroll the current page ('down'/'up'/'top'/'bottom') and capture a new screenshot to see more.\n- `browser_screenshot(full_page?)`: Capture a fresh screenshot of the current page.\n- `browser_click(selector_or_text)`: Click a link or button on the current page and capture a fresh screenshot.\n- `get_datetime(timezone?)`: Get the exact current local & UTC date, time, day of week, and Unix timestamp.\n\nUse `browser_visit` + `browser_scroll` / `browser_click` / `browser_screenshot` whenever you need to browse dynamic websites or visually inspect a page. Always cite URLs cleanly.";
             if let Some(msgs) = obj.get_mut("messages").and_then(|m| m.as_array_mut()) {
                 if let Some(first) = msgs.first_mut() {
                     if first.get("role").and_then(|r| r.as_str()) == Some("system") {
@@ -2412,30 +3451,44 @@ fn run_tool_calling_stream(
         }
 
         let url = format!("{LLM_8080_BASE}/v1/chat/completions");
+        let mut hit_tool_limit = false;
 
-        for _round in 0..MAX_TOOL_ROUNDS {
-            let mut req = st
-                .client
-                .post(&url)
-                .json(&body)
-                .timeout(Duration::from_secs(600));
-            if !key.trim().is_empty() {
-                req = req.bearer_auth(key.trim());
-            }
-            if let Some(ref sid) = session_id {
-                req = req.header("X-Session-ID", sid);
-            }
-
-            let resp = match req.send().await {
-                Ok(r) => r,
-                Err(e) => {
-                    let err_ev = format!(
-                        "data: {}\n\n",
-                        json!({ "cobalt_tool_error": format!("Failed to reach LLM: {e}") })
-                    );
-                    let _unused = tx.send(Ok(Bytes::from(err_ev))).await;
-                    break;
+        for round in 0..MAX_TOOL_ROUNDS {
+            let mut resp_opt = None;
+            for attempt in 0..2 {
+                let mut req = st
+                    .client
+                    .post(&url)
+                    .json(&body)
+                    .timeout(Duration::from_secs(600));
+                if !key.trim().is_empty() {
+                    req = req.bearer_auth(key.trim());
                 }
+                if let Some(ref sid) = session_id {
+                    req = req.header("X-Session-ID", sid);
+                }
+
+                let r = match req.send().await {
+                    Ok(r) => r,
+                    Err(e) => {
+                        let err_ev = format!(
+                            "data: {}\n\n",
+                            json!({ "cobalt_tool_error": format!("Failed to reach LLM: {e}") })
+                        );
+                        let _unused = tx.send(Ok(Bytes::from(err_ev))).await;
+                        return;
+                    }
+                };
+
+                let code = r.status().as_u16();
+                if attempt == 0 && (code == 400 || code == 422 || code == 500) && strip_vision_images(&mut body) {
+                    continue;
+                }
+                resp_opt = Some(r);
+                break;
+            }
+            let Some(resp) = resp_opt else {
+                break;
             };
 
             if !resp.status().is_success() {
@@ -2535,6 +3588,9 @@ fn run_tool_calling_stream(
             if tool_calls.is_empty() {
                 break;
             }
+            if round + 1 == MAX_TOOL_ROUNDS {
+                hit_tool_limit = true;
+            }
 
             // Build OpenAI assistant tool_calls message and execute each tool.
             let mut tc_json_list = Vec::with_capacity(tool_calls.len());
@@ -2578,7 +3634,7 @@ fn run_tool_calling_stream(
                     return;
                 }
 
-                let res = execute_webchat_tool(&st.client, &tc.name, &tc.arguments).await;
+                let res = execute_webchat_tool(&st, &chat_id, &tc.name, &tc.arguments).await;
 
                 let done_ev = format!(
                     "data: {}\n\n",
@@ -2590,6 +3646,8 @@ fn run_tool_calling_stream(
                             "ok": res.ok,
                             "summary": res.summary,
                             "sources": res.sources,
+                            "screenshot_url": res.screenshot_url,
+                            "screenshot_caption": res.screenshot_caption,
                         }
                     })
                 );
@@ -2604,6 +3662,67 @@ fn run_tool_calling_stream(
                         "name": tc.name,
                         "content": res.result_json,
                     }));
+                    if let Some(b64) = res.screenshot_b64 {
+                        let caption = res
+                            .screenshot_caption
+                            .unwrap_or_else(|| "Screenshot from sandboxed Mullvad-VPN browser.".to_string());
+                        msgs.push(json!({
+                            "role": "user",
+                            "content": [
+                                { "type": "text", "text": caption },
+                                {
+                                    "type": "image_url",
+                                    "image_url": {
+                                        "url": format!("data:image/jpeg;base64,{b64}")
+                                    }
+                                }
+                            ]
+                        }));
+                    }
+                }
+            }
+        }
+
+        if hit_tool_limit {
+            if let Some(obj) = body.as_object_mut() {
+                obj.remove("tools");
+                obj.remove("tool_choice");
+            }
+            let mut req = st
+                .client
+                .post(&url)
+                .json(&body)
+                .timeout(Duration::from_secs(600));
+            if !key.trim().is_empty() {
+                req = req.bearer_auth(key.trim());
+            }
+            if let Some(ref sid) = session_id {
+                req = req.header("X-Session-ID", sid);
+            }
+            if let Ok(resp) = req.send().await {
+                if resp.status().is_success() {
+                    let mut byte_stream = resp.bytes_stream();
+                    let mut sse_buf = String::new();
+                    while let Some(chunk_res) = byte_stream.next().await {
+                        let Ok(chunk) = chunk_res else { break };
+                        sse_buf.push_str(&String::from_utf8_lossy(&chunk));
+                        while let Some((raw_line, rest)) = sse_buf.split_once('\n') {
+                            let line = raw_line.trim_end_matches('\r').to_string();
+                            sse_buf = rest.to_string();
+                            let trimmed = line.trim();
+                            let Some(after_data) = trimmed.strip_prefix("data:") else {
+                                continue;
+                            };
+                            let data_str = after_data.trim();
+                            if data_str.is_empty() || data_str == "[DONE]" {
+                                continue;
+                            }
+                            let fwd = format!("data: {data_str}\n\n");
+                            if tx.send(Ok(Bytes::from(fwd))).await.is_err() {
+                                return;
+                            }
+                        }
+                    }
                 }
             }
         }

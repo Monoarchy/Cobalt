@@ -2277,11 +2277,22 @@ pub(crate) fn recommended_engines_for_model(
     let lower_path = model_path.to_string_lossy().to_ascii_lowercase();
     let is_inkling2 = crate::config::is_inkling2_model(model_id)
         || crate::config::is_inkling2_model(&lower_path);
+    let is_muse_glimmer = crate::config::is_muse_glimmer_model(model_id)
+        || crate::config::is_muse_glimmer_model(&lower_path);
+    let is_mistral5_nano = crate::config::is_nemochonk_model(model_id)
+        || crate::config::is_nemochonk_model(&lower_path);
+    let is_mg_pure_q4k = is_muse_glimmer
+        && (lower_path.contains("/scream/")
+            || (lower_id.contains("q4_k")
+                && !lower_id.contains("q4_k_m")
+                && !lower_id.contains("pxq")));
     let is_scream_dir = model_path.is_dir()
         && (model_path.join("profile.json").is_file()
             || lower_path.contains("/scream/")
             || lower_id.contains("nvfp4"));
     let is_scream_compat = is_inkling2
+        || is_muse_glimmer
+        || is_mistral5_nano
         || is_scream_dir
         || lower_id.contains("qwen3.5")
         || lower_id.contains("qwen3_5")
@@ -2309,6 +2320,18 @@ pub(crate) fn recommended_engines_for_model(
         push_unique(
             EngineKind::Pxa,
             "PXA fallback with single-GPU Flash Attention tuning",
+        );
+        for (eng, reason, _) in hw.tier.recommended_engines(EngineCategory::Llm) {
+            push_unique(eng, reason);
+        }
+    } else if is_mg_pure_q4k && hw.tier == HardwareTier::PascalP100 {
+        push_unique(
+            EngineKind::Scream,
+            "Optimized Scream-P100 engine-mg for Muse Glimmer 1.5 (pure Q4_K)",
+        );
+        push_unique(
+            EngineKind::Pxa,
+            "PXA fallback for Muse Glimmer 1.5",
         );
         for (eng, reason, _) in hw.tier.recommended_engines(EngineCategory::Llm) {
             push_unique(eng, reason);
@@ -2348,10 +2371,14 @@ pub(crate) fn recommended_engines_for_model(
             push_unique(EngineKind::Mlx, "Apple MLX (native Metal on Apple Silicon)");
         }
         if is_scream_compat {
-            push_unique(
-                EngineKind::Scream,
-                "Scream-P100 Strata split engine (experimental)",
-            );
+            let reason = if is_muse_glimmer {
+                "Scream-P100 engine-mg for Muse Glimmer 1.5 (requires pure Q4_K GGUF)"
+            } else if is_mistral5_nano {
+                "Scream-P100 engine-m5n for Mistral 5 Nano (MXFP4, requires >=52 GB RAM)"
+            } else {
+                "Scream-P100 Strata split engine (experimental)"
+            };
+            push_unique(EngineKind::Scream, reason);
         }
     }
 

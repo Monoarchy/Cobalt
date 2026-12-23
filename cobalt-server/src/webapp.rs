@@ -1288,6 +1288,40 @@ impl WebContext {
     }
 }
 
+/// Convert days since Unix epoch (1970-01-01) to UTC `(year, month, day)`.
+fn unix_days_to_ymd(days: i64) -> (i32, u8, u8) {
+    let z = days + 719_468;
+    let era = z.div_euclid(146_097);
+    let doe = z.rem_euclid(146_097);
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let year = y + i64::from(m <= 2);
+    (
+        i32::try_from(year).unwrap_or(2026),
+        u8::try_from(m).unwrap_or(1),
+        u8::try_from(d).unwrap_or(1),
+    )
+}
+
+/// Bind a TCP listener on dual-stack `[::]:port` when given `0.0.0.0:port`,
+/// falling back to the requested IPv4 address if IPv6 bind fails.
+pub(crate) fn bind_dual_stack_tcp(addr: SocketAddr) -> Result<std::net::TcpListener> {
+    if addr.ip().is_unspecified() && addr.is_ipv4() {
+        let v6_addr = SocketAddr::new(
+            std::net::IpAddr::V6(std::net::Ipv6Addr::UNSPECIFIED),
+            addr.port(),
+        );
+        if let Ok(listener) = std::net::TcpListener::bind(v6_addr) {
+            return Ok(listener);
+        }
+    }
+    std::net::TcpListener::bind(addr).with_context(|| format!("failed to bind {addr}"))
+}
+
 pub(crate) fn ensure_self_signed_tls(hostname: &str) -> Result<(PathBuf, PathBuf)> {
     let dir = tls_dir();
     std::fs::create_dir_all(&dir)?;
@@ -1301,18 +1335,26 @@ pub(crate) fn ensure_self_signed_tls(hostname: &str) -> Result<(PathBuf, PathBuf
     let mut sans = vec![
         "localhost".to_string(),
         "127.0.0.1".to_string(),
+        "::1".to_string(),
         "0.0.0.0".to_string(),
         "debian.local".to_string(),
         hostname.to_string(),
-        format!("{}.local", hostname),
+        format!("{hostname}.local"),
+        format!("chat.{hostname}.local"),
+        format!("console.{hostname}.local"),
+        format!("code.{hostname}.local"),
     ];
 
-    // Also include local LAN IPv4 addresses if discoverable via `hostname -I`
+    // Also include local LAN IPv4 and non-link-local IPv6 addresses if discoverable via `hostname -I`
     if let Ok(out) = std::process::Command::new("hostname").arg("-I").output() {
         if out.status.success() {
             let s = String::from_utf8_lossy(&out.stdout);
             for tok in s.split_whitespace() {
-                if !tok.contains(':') && !sans.iter().any(|x| x == tok) {
+                let lower = tok.to_ascii_lowercase();
+                if lower.starts_with("fe80:") || tok.contains('%') {
+                    continue;
+                }
+                if !sans.iter().any(|x| x == tok) {
                     sans.push(tok.to_string());
                 }
             }
@@ -1321,10 +1363,23 @@ pub(crate) fn ensure_self_signed_tls(hostname: &str) -> Result<(PathBuf, PathBuf
     sans.sort();
     sans.dedup();
 
-    let certified = rcgen::generate_simple_self_signed(sans)
-        .context("failed to generate self-signed TLS certificate")?;
-    std::fs::write(&cert_path, certified.cert.pem())?;
-    std::fs::write(&key_path, certified.key_pair.serialize_pem())?;
+    let now_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0_i64, |d| i64::try_from(d.as_secs()).unwrap_or(0));
+    let today_days = now_secs.div_euclid(86_400);
+    let (nb_y, nb_m, nb_d) = unix_days_to_ymd(today_days - 1);
+    let (na_y, na_m, na_d) = unix_days_to_ymd(today_days + 365);
+
+    let key_pair = rcgen::KeyPair::generate().context("failed to generate TLS key pair")?;
+    let mut params =
+        rcgen::CertificateParams::new(sans).context("failed to build TLS certificate params")?;
+    params.not_before = rcgen::date_time_ymd(nb_y, nb_m, nb_d);
+    params.not_after = rcgen::date_time_ymd(na_y, na_m, na_d);
+    let cert = params
+        .self_signed(&key_pair)
+        .context("failed to self-sign TLS certificate")?;
+    std::fs::write(&cert_path, cert.pem())?;
+    std::fs::write(&key_path, key_pair.serialize_pem())?;
 
     Ok((cert_path, key_path))
 }
@@ -1438,11 +1493,13 @@ pub(crate) async fn run_webapp_server(
     let router = build_webapp_router(state.clone(), initial_session, handle.clone());
 
     let addr: SocketAddr = format!("0.0.0.0:{port}").parse()?;
+    let std_listener = bind_dual_stack_tcp(addr)?;
+    let actual_addr = std_listener.local_addr().unwrap_or(addr);
     state.supervisor.push_log(format!(
-        "[cobalt-server] WebApp HTTPS listening on https://{hostname}.local:{port} (0.0.0.0:{port})"
+        "[cobalt-server] WebApp HTTPS listening on https://{hostname}.local:{port} ({actual_addr})"
     ));
 
-    axum_server::bind_rustls(addr, tls_config)
+    axum_server::from_tcp_rustls(std_listener, tls_config)
         .handle(handle)
         .serve(router.into_make_service())
         .await?;

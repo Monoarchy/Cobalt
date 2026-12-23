@@ -458,6 +458,7 @@ dependencies = [
  "tao",
  "tokio",
  "tokio-stream",
+ "tokio-tungstenite",
  "toml 0.8.23",
  "tower-http",
  "tracing",

@@ -1540,8 +1540,28 @@ impl EngineSupervisor {
 
         let is_inkling2 = crate::config::is_inkling2_model(&model.id)
             || crate::config::is_inkling2_model(&model.model_file.to_string_lossy());
+        let is_muse_glimmer = crate::config::is_muse_glimmer_model(&model.id)
+            || crate::config::is_muse_glimmer_model(&model.model_file.to_string_lossy());
+        let is_mistral5_nano = crate::config::is_nemochonk_model(&model.id)
+            || crate::config::is_nemochonk_model(&model.model_file.to_string_lossy());
 
         let mut cmd = if engine == EngineKind::Scream {
+            let scream_base = bin
+                .parent()
+                .map_or_else(|| home_dir().join("scream-p100"), Path::to_path_buf);
+            let scream_py = || -> PathBuf {
+                if let Some(p) = std::env::var_os("SCREAM_PY") {
+                    let pb = PathBuf::from(p);
+                    if is_executable_file(&pb) {
+                        return pb;
+                    }
+                }
+                let comfy_py = home_dir().join("ComfyUI/venv/bin/python");
+                if is_executable_file(&comfy_py) {
+                    return comfy_py;
+                }
+                which("python3").unwrap_or_else(|| PathBuf::from("python3"))
+            };
             let data_dir = if model.model_file.is_dir() {
                 model.model_file.clone()
             } else {
@@ -1551,8 +1571,23 @@ impl EngineSupervisor {
                     .map_or_else(|| model.model_file.clone(), Path::to_path_buf)
             };
             let ink2_run_sh = if is_inkling2 {
-                bin.parent()
-                    .map(|p| p.join("engine-inkling2").join("run.sh"))
+                Some(scream_base.join("engine-inkling2").join("run.sh"))
+                    .filter(|p| is_executable_file(p))
+            } else {
+                None
+            };
+            let mg_run_sh = if is_muse_glimmer
+                && is_executable_file(&scream_base.join("engine-mg").join("mg"))
+            {
+                Some(scream_base.join("engine-mg").join("serve").join("run_server.sh"))
+                    .filter(|p| is_executable_file(p))
+            } else {
+                None
+            };
+            let m5n_run_sh = if is_mistral5_nano
+                && is_executable_file(&scream_base.join("engine-m5n").join("m5n"))
+            {
+                Some(scream_base.join("engine-m5n").join("serve").join("run_server.sh"))
                     .filter(|p| is_executable_file(p))
             } else {
                 None
@@ -1561,7 +1596,69 @@ impl EngineSupervisor {
                 clippy::option_if_let_else,
                 reason = "multi-step command builder is clearer as if-let"
             )]
-            if let Some(run_sh) = ink2_run_sh {
+            if let Some(run_sh) = mg_run_sh {
+                // Scream-P100 Muse Glimmer 1.5 uses engine-mg/serve/run_server.sh
+                let ctx_arg = if model.ctx_size > 0 {
+                    model.ctx_size.to_string()
+                } else {
+                    "262144".to_string()
+                };
+                let mut c = Command::new("bash");
+                c.arg(&run_sh)
+                    .arg("--model")
+                    .arg(&model.model_file)
+                    .arg("--alias")
+                    .arg(&model.id)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(backend_port.to_string())
+                    .arg("-c")
+                    .arg(&ctx_arg);
+                c.env("PY", scream_py());
+                // Auto-detect a DFlash 2 drafter GGUF beside the model if present
+                if let Ok(entries) = std::fs::read_dir(&data_dir) {
+                    if let Some(drafter) = entries.flatten().map(|e| e.path()).find(|p| {
+                        p.is_file()
+                            && p.file_name()
+                                .and_then(|n| n.to_str())
+                                .is_some_and(|n| {
+                                    let l = n.to_ascii_lowercase();
+                                    l.starts_with("dflash") && l.ends_with(".gguf")
+                                })
+                    }) {
+                        c.arg("--drafter").arg(drafter);
+                    }
+                }
+                for extra in &model.extra_args {
+                    c.arg(extra);
+                }
+                c
+            } else if let Some(run_sh) = m5n_run_sh {
+                // Scream-P100 Mistral 5 Nano uses engine-m5n/serve/run_server.sh
+                let ctx_arg = if model.ctx_size > 0 {
+                    model.ctx_size.to_string()
+                } else {
+                    "131072".to_string()
+                };
+                let mut c = Command::new("bash");
+                c.arg(&run_sh)
+                    .arg("--model")
+                    .arg(&model.model_file)
+                    .arg("--alias")
+                    .arg(&model.id)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(backend_port.to_string())
+                    .arg("-c")
+                    .arg(&ctx_arg);
+                c.env("PY", scream_py());
+                for extra in &model.extra_args {
+                    c.arg(extra);
+                }
+                c
+            } else if let Some(run_sh) = ink2_run_sh {
                 // Scream-P100 Inkling 2 Mini uses its dedicated engine-inkling2/run.sh:
                 // `bash engine-inkling2/run.sh <DATA_DIR> <CTX> <PORT>` with `INK2_LOOPS=1..6`.
                 let ctx_arg = if model.ctx_size > 0 {

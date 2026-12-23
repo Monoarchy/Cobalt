@@ -577,7 +577,14 @@ pub(crate) async fn run_codeweb_addon_daemon(_cfg: CobaltServerConfig) -> Result
                     return Err(anyhow::anyhow!(msg));
                 }
             };
-        if let Err(e) = axum_server::bind_rustls(bind_addr, tls_cfg)
+        let std_listener = match crate::webapp::bind_dual_stack_tcp(bind_addr) {
+            Ok(l) => l,
+            Err(e) => {
+                let _unused = std::fs::write(codeweb_error_path(), format!("bind {bind_addr}: {e}"));
+                return Err(e);
+            }
+        };
+        if let Err(e) = axum_server::from_tcp_rustls(std_listener, tls_cfg)
             .serve(app.into_make_service())
             .await
         {
@@ -586,7 +593,19 @@ pub(crate) async fn run_codeweb_addon_daemon(_cfg: CobaltServerConfig) -> Result
         }
         Ok(())
     } else {
-        let listener = match tokio::net::TcpListener::bind(bind_addr).await {
+        let std_listener = match crate::webapp::bind_dual_stack_tcp(bind_addr) {
+            Ok(l) => l,
+            Err(e) => {
+                let _unused =
+                    std::fs::write(codeweb_error_path(), format!("bind {bind_addr}: {e}"));
+                return Err(e);
+            }
+        };
+        if let Err(e) = std_listener.set_nonblocking(true) {
+            let _unused = std::fs::write(codeweb_error_path(), format!("bind {bind_addr}: {e}"));
+            return Err(e.into());
+        }
+        let listener = match tokio::net::TcpListener::from_std(std_listener) {
             Ok(l) => l,
             Err(e) => {
                 let _unused =
