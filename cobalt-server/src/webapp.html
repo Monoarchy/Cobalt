@@ -1445,6 +1445,33 @@ let addonsErr = '';
 let addonsData = null;
 let addonsSelectedId = null;
 let addonWhisperFamIdx = 0;
+
+function browserAddonUrl(rawUrl, fallbackPort, fallbackHttps) {
+  const s = String(rawUrl || '').trim();
+  const host = window.location.hostname || 'localhost';
+  if (s) {
+    try {
+      const u = new URL(s);
+      if (u.hostname === '0.0.0.0' || u.hostname === '127.0.0.1' || u.hostname === 'localhost') {
+        u.hostname = host;
+      }
+      return u.toString().replace(/\/$/, '');
+    } catch {
+      return s;
+    }
+  }
+  const scheme = fallbackHttps ? 'https' : 'http';
+  return fallbackPort ? `${scheme}://${host}:${fallbackPort}` : '';
+}
+
+function renderAddonMsg(msg) {
+  if (!msg) return '';
+  const safe = esc(msg).replace(
+    /(https?:\/\/[^\s)<>]+)/g,
+    (url) => `<a href="${url}" target="_blank" rel="noopener noreferrer" style="color:#60A5FA;text-decoration:underline;text-underline-offset:3px;">${url} ↗</a>`
+  );
+  return `<div style="font-size:12px;color:#4ADE80;font-weight:600;">${safe}</div>`;
+}
 let dlModalOpen = false;
 let dlLoading = false;
 let dlRefreshing = false;
@@ -2258,7 +2285,10 @@ async function startWebchatAddon() {
     const d = await r.json();
     addonsBusy = false;
     if (!d.ok) addonsErr = d.error || 'Failed to start Webchat addon.';
-    else addonsMsg = `✓ Webchat addon is LIVE at ${d.status.endpoint_url} (PID ${d.status.pid})`;
+    else {
+      const url = browserAddonUrl(d.status.endpoint_url, d.status.port, false);
+      addonsMsg = `✓ Webchat addon is LIVE at ${url} (PID ${d.status.pid})`;
+    }
     await refreshAddons();
   } catch (e) {
     addonsBusy = false; addonsErr = 'Start error: ' + e; renderAddonsBody();
@@ -2382,7 +2412,10 @@ async function startCodewebAddon() {
     const d = await r.json();
     addonsBusy = false;
     if (!d.ok) addonsErr = d.error || 'Failed to start CodeWeb addon.';
-    else addonsMsg = `✓ CodeWeb addon is LIVE at ${d.status.base_url} (PID ${d.status.pid})`;
+    else {
+      const url = browserAddonUrl(d.status.base_url, d.status.port, d.status.https);
+      addonsMsg = `✓ CodeWeb addon is LIVE at ${url} (PID ${d.status.pid})`;
+    }
     await refreshAddons();
   } catch (e) {
     addonsBusy = false; addonsErr = 'Start error: ' + e; renderAddonsBody();
@@ -2508,7 +2541,7 @@ function renderAddonsBody() {
       </div>
 
       ${addonsErr ? `<div class="tts-voice-error">${esc(addonsErr)}</div>` : ''}
-      ${addonsMsg ? `<div style="font-size:12px;color:#4ADE80;font-weight:600;">${esc(addonsMsg)}</div>` : ''}
+      ${renderAddonMsg(addonsMsg)}
 
       ${runningList.length > 0 ? `
       <div class="engine-group" style="border-color:rgba(74,222,128,0.35);background:rgba(74,222,128,0.04);">
@@ -2526,7 +2559,7 @@ function renderAddonsBody() {
                 <span class="stat-chip" style="color:var(--success);">${esc(r.model_id)}</span>
               </div>
               <div class="btn-row">
-                ${(r.id === 'webchat' || r.id === 'codeweb') ? `<a class="btn btn-primary btn-sm" href="${esc(r.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
+                ${(r.id === 'webchat' || r.id === 'codeweb') ? `<a class="btn btn-primary btn-sm" href="${esc(browserAddonUrl(r.endpoint_url, r.port, r.id === 'codeweb' ? cwSt.https : false))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                 <button class="btn btn-sm" onclick="selectAddon('${esc(r.id)}')">Settings</button>
                 <button class="btn btn-danger btn-sm" onclick="stopBgAddon('${esc(r.id)}')" ${addonsBusy ? 'disabled' : ''}>■ Stop</button>
               </div>
@@ -2554,7 +2587,8 @@ function renderAddonsBody() {
                 <div class="muted" style="font-size:12px;margin-top:4px;">${esc(a.description)}</div>
               </div>
               <div class="btn-row">
-                ${a.id === 'webchat' && wcSt.running ? `<a class="btn btn-sm" href="${esc(wcSt.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
+                ${a.id === 'webchat' && wcSt.running ? `<a class="btn btn-sm" href="${esc(browserAddonUrl(wcSt.endpoint_url, wcSt.port, false))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
+                ${a.id === 'codeweb' && cwSt.running ? `<a class="btn btn-sm" href="${esc(browserAddonUrl(cwSt.base_url, cwSt.port, cwSt.https))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                 <button class="btn btn-sm" onclick="installAddonFromGh('${esc(a.id)}')" ${addonsBusy ? 'disabled' : ''}>
                   ${a.installed ? '↻ Update' : '⬇ Download'}
                 </button>
@@ -2589,7 +2623,7 @@ function renderAddonsBody() {
           </span>
         </div>
         <div class="btn-row">
-          ${wcSt.running ? `<a class="btn btn-accent btn-sm" href="${esc(wcSt.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Webchat ↗</a>` : ''}
+          ${wcSt.running ? `<a class="btn btn-accent btn-sm" href="${esc(browserAddonUrl(wcSt.endpoint_url, wcSt.port, false))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open Webchat ↗</a>` : ''}
           <button class="btn btn-sm" onclick="saveWebchatAddonConfig()" ${addonsBusy ? 'disabled' : ''}>💾 Save</button>
           <button class="btn btn-primary btn-sm" onclick="startWebchatAddon()" ${addonsBusy ? 'disabled' : ''}>${wcSt.running ? '↻ Restart' : '▶ Start'}</button>
           ${wcSt.running ? `<button class="btn btn-danger btn-sm" onclick="stopWebchatAddon()" ${addonsBusy ? 'disabled' : ''}>■ Stop</button>` : ''}
@@ -2597,7 +2631,7 @@ function renderAddonsBody() {
       </div>
 
       ${addonsErr ? `<div class="tts-voice-error">${esc(addonsErr)}</div>` : ''}
-      ${addonsMsg ? `<div style="font-size:12px;color:#4ADE80;font-weight:600;">${esc(addonsMsg)}</div>` : ''}
+      ${renderAddonMsg(addonsMsg)}
 
       <div class="engine-group" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;">
         <div style="font-size:12px;">
@@ -2611,7 +2645,7 @@ function renderAddonsBody() {
 
       <div class="engine-group" style="display:flex;align-items:center;justify-content:space-between;gap:10px;flex-wrap:wrap;padding:10px 12px;">
         <div style="font-size:12px;">
-          <strong>LAN Address:</strong> <code>http://${esc(wcSt.lan_hostname || 'chat.debian.local')}</code>
+          <strong>LAN Address:</strong> <a href="http://${esc(wcSt.lan_hostname || 'chat.debian.local')}" target="_blank" rel="noopener noreferrer" style="color:#60A5FA;text-decoration:underline;text-underline-offset:3px;"><code>http://${esc(wcSt.lan_hostname || 'chat.debian.local')} ↗</code></a>
           <span class="stat-chip" style="margin-left:6px;${wcSt.lan_ready ? 'color:#4ADE80;border-color:rgba(74,222,128,0.45);' : 'color:#F0B429;'}">
             ${wcSt.lan_ready ? '● LAN READY (port 80 + Avahi)' : '○ Needs one-time sudo setup'}
           </span>
@@ -2711,11 +2745,11 @@ function renderAddonsBody() {
       </div>
 
       ${addonsErr ? `<div class="tts-voice-error">${esc(addonsErr)}</div>` : ''}
-      ${addonsMsg ? `<div style="font-size:12px;color:#4ADE80;font-weight:600;">${esc(addonsMsg)}</div>` : ''}
+      ${renderAddonMsg(addonsMsg)}
       ${cwSt.last_error ? `<div class="tts-voice-error">Last error: ${esc(cwSt.last_error)}</div>` : ''}
 
       <div class="iv-path" style="display:flex;flex-direction:column;gap:3px;">
-        <div><strong>Web IDE URL:</strong> <code>${esc(cwBase)}</code></div>
+        <div><strong>Web IDE URL:</strong> <a href="${esc(cwBase)}" target="_blank" rel="noopener noreferrer" style="color:#60A5FA;text-decoration:underline;text-underline-offset:3px;"><code>${esc(cwBase)} ↗</code></a></div>
         <div><strong>Projects Folder:</strong> <code>${esc(cwSt.projects_dir || '~/cobalt-server/Projects')}</code></div>
         <div><strong>Agent Binary:</strong> <code>${esc(cwSt.cobalt_bin || '~/.local/bin/cobalt-bin')}</code></div>
         <div><strong>CLI:</strong> <code>cobalt-server -a codeweb -start</code> · <code>cobalt-server -a codeweb -stop</code></div>
@@ -4400,10 +4434,13 @@ function renderSetupEngine(mainEl) {
                     </div>
                     <div style="display:flex;align-items:center;gap:6px;flex-wrap:wrap;font-size:11.5px;">
                       <span class="stat-chip">${esc(a.model_id)}</span>
-                      <code class="muted" style="font-size:11px;word-break:break-all;">${esc(a.endpoint_url)}</code>
+                      ${(a.id === 'webchat' || a.id === 'codeweb') ? (() => {
+                        const url = browserAddonUrl(a.id === 'codeweb' ? '' : a.endpoint_url, a.port || (a.id === 'codeweb' ? 9000 : 0), a.https);
+                        return `<a href="${esc(url)}" target="_blank" rel="noopener noreferrer" style="color:#60A5FA;font-size:11px;word-break:break-all;text-decoration:underline;text-underline-offset:3px;"><code>${esc(url)} ↗</code></a>`;
+                      })() : `<code class="muted" style="font-size:11px;word-break:break-all;">${esc(a.endpoint_url)}</code>`}
                     </div>
                     <div class="btn-row" style="justify-content:flex-end;margin-top:2px;">
-                      ${(a.id === 'webchat' || a.id === 'codeweb') ? `<a class="btn btn-primary btn-sm" href="${esc(a.id === 'codeweb' ? ((a.https ? 'https://' : 'http://') + window.location.hostname + ':' + (a.port || 9000)) : a.endpoint_url)}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
+                      ${(a.id === 'webchat' || a.id === 'codeweb') ? `<a class="btn btn-primary btn-sm" href="${esc(browserAddonUrl(a.id === 'codeweb' ? '' : a.endpoint_url, a.port || (a.id === 'codeweb' ? 9000 : 0), a.https))}" target="_blank" rel="noopener noreferrer" style="text-decoration:none;">Open ↗</a>` : ''}
                       <button class="btn btn-sm" onclick="openAddonsModal('${esc(a.id)}')">Settings</button>
                       <button class="btn btn-danger btn-sm" onclick="stopBgAddon('${esc(a.id)}')">■ Stop</button>
                     </div>
