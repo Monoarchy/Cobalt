@@ -1,4 +1,4 @@
-<!-- Tuning PR — follow CONTRIBUTE.md. Title: tune(<hardware_slug>): <engine> <model> pp X→Y tok/s, tg A→B tok/s -->
+<!-- Tuning PR — follow CONTRIBUTING.md. Title: tune(<hardware_slug>): <engine> <model> pp X→Y tok/s, tg A→B tok/s -->
 ## Tuning contribution
 - Hardware slug: `…`  (paste `cobalt-server ctl hw --compact`)
 - Driver / CUDA / ROCm / Metal: `…`

@@ -2,7 +2,7 @@
 <!-- Briefly describe what this PR improves, tunes, fixes, or adds. -->
 
 ## Type of Change
-- [ ] **Hardware / Model Tuning Profile** (`cobalt-server/tuning/`) — follow [CONTRIBUTE.md](CONTRIBUTE.md)
+- [ ] **Hardware / Model Tuning Profile** (`cobalt-server/tuning/`) — follow [CONTRIBUTING.md](CONTRIBUTING.md)
 - [ ] Hardware compatibility / defaults (`cobalt-server/src/hwdb.rs`)
 - [ ] Engine adapter or flags (`cobalt-server/src/engines.rs`)
 - [ ] Cobalt Addon (`cobalt-addons/`)

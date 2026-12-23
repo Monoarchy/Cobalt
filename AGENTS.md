@@ -25,6 +25,4 @@ Do not hand-assemble manual `cargo build` + copy/wrapper commands when building 
 
 ## Benchmarking & Tuning Hardware
 
-**If user is asking to benchmark it, read [`agents-help/benchmark.md`](agents-help/benchmark.md).**
-
-For the full tuning profile schema and hardware database (`hwdb.rs`) rules, see [`CONTRIBUTE.md`](CONTRIBUTE.md) using `cobalt-server --headless` and `cobalt-server ctl <hw|sweep|bench|watch|profile|apply-profile>`.
+For hardware benchmarking, tuning profiles (`cobalt-tuning-profile/v1`), adding cards (`cobalt-server/src/hwdb.rs`), or adding new engines, see [`CONTRIBUTING.md`](CONTRIBUTING.md).

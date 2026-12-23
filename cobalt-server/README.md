@@ -27,7 +27,7 @@ cobalt-server ctl sweep <model> --variants-file tuning/variants/llama-family-03-
 cobalt-server ctl watch --logs            # stream errors & engine logs as JSON Lines
 ```
 
-Tuned your hardware with an agent? Share it — see [CONTRIBUTE.md](CONTRIBUTE.md).
+Tuned your hardware with an agent? Share it — see [CONTRIBUTING.md](../CONTRIBUTING.md).
 
 ---
 
