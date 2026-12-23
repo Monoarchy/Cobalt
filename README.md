@@ -48,6 +48,20 @@
   </tr>
 </table>
 
+### Terminal UIs — Cobalt Server & Cobalt Agent
+<table>
+  <tr>
+    <td width="50%">
+      <p align="center"><strong>Cobalt Server TUI</strong></p>
+      <img src="assets/screenshot-server-tui.png" alt="Cobalt Server TUI" width="100%" />
+    </td>
+    <td width="50%">
+      <p align="center"><strong>Cobalt Agent TUI (<code>cobalt</code>)</strong></p>
+      <img src="assets/screenshot-agent-tui.png" alt="Cobalt Agent TUI" width="100%" />
+    </td>
+  </tr>
+</table>
+
 ---
 
 ## Benchmarks (2× Tesla P100 · 32GB VRAM)
