@@ -27,6 +27,37 @@
 
 ---
 
+## Screenshots
+
+### Cobalt Server — Category-First WebApp
+<p align="center">
+  <img src="assets/screenshot-webapp.png" alt="Cobalt Server WebApp — Category-First Home" width="100%" />
+</p>
+
+### Cobalt Code Web & WebChat
+<table>
+  <tr>
+    <td width="50%">
+      <p align="center"><strong>Cobalt Code Web</strong></p>
+      <img src="assets/screenshot-codeweb.png" alt="Cobalt Code Web UI" width="100%" />
+    </td>
+    <td width="50%">
+      <p align="center"><strong>Cobalt WebChat</strong></p>
+      <img src="assets/screenshot-webchat.png" alt="Cobalt WebChat UI" width="100%" />
+    </td>
+  </tr>
+</table>
+
+---
+
+## Benchmarks (2× Tesla P100 · 32GB VRAM)
+
+<p align="center">
+  <img src="assets/p100-benchmarks.png" alt="Cobalt 2x Tesla P100 LLM Benchmarks" width="100%" />
+</p>
+
+---
+
 ## Downloads (`v0.1`)
 
 Unified releases bundle both **`cobalt-server`** and **`cobalt`** (agent). Prebuilt packages are available on the [Releases page](https://github.com/Monoarchy/Cobalt/releases/latest) and [monoarchy.com/cobalt](https://monoarchy.com/cobalt).
