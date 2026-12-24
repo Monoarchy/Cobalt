@@ -1616,6 +1616,19 @@ impl EngineSupervisor {
                     .arg("-c")
                     .arg(&ctx_arg);
                 c.env("PY", scream_py());
+                // Forward reasoning_effort to MG_EFFORT when configured (normalize med -> medium).
+                if let Some(ref eff) = model.reasoning_effort {
+                    let norm = match eff.trim().to_ascii_lowercase().as_str() {
+                        "low" => Some("low"),
+                        "med" | "medium" => Some("medium"),
+                        "high" => Some("high"),
+                        "xhigh" | "max" => Some("xhigh"),
+                        _ => None,
+                    };
+                    if let Some(mg_eff) = norm {
+                        c.env("MG_EFFORT", mg_eff);
+                    }
+                }
                 // Auto-detect a DFlash 2 drafter GGUF beside the model if present
                 if let Ok(entries) = std::fs::read_dir(&data_dir) {
                     if let Some(drafter) = entries.flatten().map(|e| e.path()).find(|p| {
@@ -1628,6 +1641,23 @@ impl EngineSupervisor {
                                 })
                     }) {
                         c.arg("--drafter").arg(drafter);
+                    }
+                }
+                // Auto-detect mmproj*.gguf beside the model only if engine-mg/serve/mg_vis is built
+                let mg_vis = scream_base.join("engine-mg").join("serve").join("mg_vis");
+                if is_executable_file(&mg_vis) {
+                    if let Ok(entries) = std::fs::read_dir(&data_dir) {
+                        if let Some(mmproj) = entries.flatten().map(|e| e.path()).find(|p| {
+                            p.is_file()
+                                && p.file_name()
+                                    .and_then(|n| n.to_str())
+                                    .is_some_and(|n| {
+                                        let l = n.to_ascii_lowercase();
+                                        l.starts_with("mmproj") && l.ends_with(".gguf")
+                                    })
+                        }) {
+                            c.arg("--mmproj").arg(mmproj);
+                        }
                     }
                 }
                 for extra in &model.extra_args {

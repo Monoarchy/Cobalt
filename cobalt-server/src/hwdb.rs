@@ -851,6 +851,16 @@ fn seed_hw_rules(conn: &Connection) -> Result<()> {
         (
             "muse-glimmer",
             "pascal_p100",
+            "scream",
+            0,
+            0,
+            "999",
+            "",
+            "Benchmarked Scream-P100 engine-mg (8eb0e49f) 2×P100 150W (Muse Glimmer 1.5 30B pure Q4_K + DFlash 2 drafter, auto --drafter dflash*.gguf, -c 65536..1048576): 99.05 tok/s prose / 161.12 tok/s code / 475.93 pp, 142.20 tg on 6.3k prompt, 18.5 GiB VRAM (9,467/9,463 MiB), warm load 9.8s",
+        ),
+        (
+            "muse-glimmer",
+            "pascal_p100",
             "pxa",
             0,
             0,
@@ -2264,7 +2274,7 @@ fn format_flags_summary(
 /// Return compatible LLM engines ordered with the best recommended engine at index 0.
 ///
 /// Centralized here so future PXA / Scream-P100 updates only need changes in one place:
-/// - **Inkling-2-Mini** → **Scream-P100** first (when installed / for Scream folders).
+/// - **Inkling-2-Mini** & **Muse-Glimmer-1.5 (pure Q4_K)** → **Scream-P100** first (when installed / for Scream folders).
 /// - **Most other LLMs** → **PXA** first on NVIDIA/CUDA/Pascal/Volta (or tier default).
 pub(crate) fn recommended_engines_for_model(
     hw: &HardwareProfile,
@@ -2327,7 +2337,7 @@ pub(crate) fn recommended_engines_for_model(
     } else if is_mg_pure_q4k && hw.tier == HardwareTier::PascalP100 {
         push_unique(
             EngineKind::Scream,
-            "Optimized Scream-P100 engine-mg for Muse Glimmer 1.5 (pure Q4_K)",
+            "Recommended Scream-P100 engine-mg + DFlash 2 for Muse Glimmer 1.5 (pure Q4_K, 99–161 tok/s)",
         );
         push_unique(
             EngineKind::Pxa,

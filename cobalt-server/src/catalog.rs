@@ -1493,7 +1493,7 @@ pub(crate) fn default_catalog() -> Vec<CatalogFamily> {
         looping_summary: "No".into(),
         tool_calling: true,
         license: "Apache 2.0".into(),
-        recommended_engines: "PXA (recommended), llama.cpp".into(),
+        recommended_engines: "Scream-P100 (recommended on 2× P100, pure Q4_K + DFlash 2), PXA, llama.cpp".into(),
         summary: "Meta's 30B dense multimodal coding & agentic model with 1M context, QAT-friendly 4-bit quantization, and controllable reasoning effort.".into(),
         standard: CatalogVariant {
             repo: "unsloth/Muse-Glimmer-1.5-30B-GGUF".into(),
