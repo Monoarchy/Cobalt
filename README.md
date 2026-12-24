@@ -81,6 +81,24 @@
   <img src="assets/p100-1x-benchmarks.png" alt="Cobalt 1x Tesla P100 LLM Benchmarks (RAM Offload)" width="100%" />
 </p>
 
+### Context Window Scaling (KV Cache · GiB per 100K Tokens)
+
+Measured on **PXA v5.1.0** (`-ctk f16 -ctv f16`) and verified against **Scream-P100** allocations. Use **GiB** (`1,024 MiB`) when budgeting against `nvidia-smi` free VRAM (`Q8_0` KV cache cuts growing KV roughly in half: ~0.53× in PXA/llama.cpp due to block scales, ~0.51× in Scream-P100).
+
+| Model | Engine | Growing KV Layers | FP16 GiB / 100K | ~Q8 GiB / 100K | Fixed State / SWA Ring | Max Native Ctx |
+|---|---|---|---:|---:|---:|---:|
+| **Nemotron-Labs-Cascade-3-30B-A3B** | PXA | 6 full *(+46 Mamba/MoE)* | **0.57 GiB** | ~0.29 GiB | ~48 MiB | 1M |
+| **Muse-Glimmer-1.5-30B** | Scream (`mg`) | 13 full *(+39 SWA-2048)* | **1.24 GiB** | ~0.62 GiB | ~98 MiB | 1M |
+| **Muse-Glimmer-1.5-30B** | PXA | 52 all *(SWA kept full)* | **4.96 GiB** | ~2.48 GiB | 0 MiB | 1M |
+| **Loyal-Puli-1.5-30B** | Scream (`mg` / `mg-puli`) | 13 full *(+39 SWA-2048)* | **1.24 GiB** | ~0.62 GiB | 78–98 MiB | 131K |
+| **Loyal-Puli-1.5-30B** | PXA | 52 all *(SWA kept full)* | **4.96 GiB** | ~2.48 GiB | 0 MiB | 131K |
+| **LFM3-1.7B** | PXA | 11 all *(6 full + 5 SWA-256)* | **2.10 GiB** | ~1.05 GiB | <1 MiB | 262K |
+| **Qwen4-35B-A3B** | Scream (`q4e`) | 11 full *(10+MTP, +30 rec., +idx)* | **2.23 GiB** | ~1.11 GiB | 48 MiB | 1M |
+| **Inkling-2-Mini** | Scream (`ink2`) | 8 full *(+40 SWA-1024)* | **3.05 GiB** | ~1.53 GiB | 640 MiB | 1M |
+| **Inkling-2-Mini** | PXA | 48 all *(24 phys, 3× loop)* | **18.31 GiB** | ~9.16 GiB | 0 MiB | 1M |
+
+> **Why Scream-P100 vs PXA differs on SWA models:** Scream-P100 ring-buffers sliding-window attention (SWA) layers at a fixed VRAM cost, so only full-attention layers grow with context. PXA v5.1.0 allocates full-context KV for all attention layers (including SWA and looped virtual slots), resulting in 4× higher KV growth on `Muse-Glimmer`/`Loyal-Puli` and 6× higher on `Inkling-2-Mini`. For `Qwen4-35B-A3B`, the `2.23 GiB / 100K` figure includes the MTP layer and GPU pooled indexer keys (`1.95 GiB / 100K` for pure 10-layer KV).
+
 ---
 
 ## Downloads (`v0.1`)
