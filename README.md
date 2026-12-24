@@ -3,7 +3,7 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/Monoarchy/Cobalt/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1-60A5FA?style=for-the-badge&logo=github&logoColor=white" alt="Release v0.1" /></a>
+  <a href="https://github.com/Monoarchy/Cobalt/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1__1-60A5FA?style=for-the-badge&logo=github&logoColor=white" alt="Release v0.1_1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563EB?style=for-the-badge" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Built%20with-Rust-1D4ED8?style=for-the-badge&logo=rust&logoColor=white" alt="Built with Rust" />
 </p>
@@ -101,16 +101,16 @@ Measured on **PXA v5.1.0** (`-ctk f16 -ctv f16`) and verified against **Scream-P
 
 ---
 
-## Downloads (`v0.1`)
+## Downloads (`v0.1_1`)
 
 Unified releases bundle both **`cobalt-server`** and **`cobalt`** (agent). Prebuilt packages are available on the [Releases page](https://github.com/Monoarchy/Cobalt/releases/latest) and [monoarchy.com/cobalt](https://monoarchy.com/cobalt).
 
 | Platform | Architecture | Package |
 |---|---|---|
-| **macOS** | Apple Silicon (M1–M4, MLX) | [`Cobalt-v0.1-macos-arm64.dmg`](https://github.com/Monoarchy/Cobalt/releases/download/v0.1/Cobalt-v0.1-macos-arm64.dmg) |
-| **macOS** | Intel (`x86_64`, `ik_llama.cpp`) | [`Cobalt-v0.1-macos-x86_64.dmg`](https://github.com/Monoarchy/Cobalt/releases/download/v0.1/Cobalt-v0.1-macos-x86_64.dmg) |
-| **Linux (Arch / Generic)** | `x86_64` | [`cobalt-v0.1-arch-x86_64.tar.gz`](https://github.com/Monoarchy/Cobalt/releases/download/v0.1/cobalt-v0.1-arch-x86_64.tar.gz) · [headless](https://github.com/Monoarchy/Cobalt/releases/download/v0.1/cobalt-v0.1-arch-x86_64-headless.tar.gz) |
-| **Linux (Debian / Ubuntu)** | `amd64` | [`cobalt_0.1.0_amd64.deb`](https://github.com/Monoarchy/Cobalt/releases/download/v0.1/cobalt_0.1.0_amd64.deb) · [`tar.gz`](https://github.com/Monoarchy/Cobalt/releases/download/v0.1/cobalt-v0.1-debian-x86_64.tar.gz) · [headless](https://github.com/Monoarchy/Cobalt/releases/download/v0.1/cobalt-v0.1-debian-x86_64-headless.tar.gz) |
+| **macOS** | Apple Silicon (M1–M4, MLX) | [`Cobalt-v0.1_1-macos-arm64.dmg`](https://github.com/Monoarchy/Cobalt/releases/download/v0.1_1/Cobalt-v0.1_1-macos-arm64.dmg) |
+| **macOS** | Intel (`x86_64`, `ik_llama.cpp`) | [`Cobalt-v0.1_1-macos-x86_64.dmg`](https://github.com/Monoarchy/Cobalt/releases/download/v0.1_1/Cobalt-v0.1_1-macos-x86_64.dmg) |
+| **Linux (Arch / Generic)** | `x86_64` | [`cobalt-v0.1_1-arch-x86_64.tar.gz`](https://github.com/Monoarchy/Cobalt/releases/download/v0.1_1/cobalt-v0.1_1-arch-x86_64.tar.gz) · [headless](https://github.com/Monoarchy/Cobalt/releases/download/v0.1_1/cobalt-v0.1_1-arch-x86_64-headless.tar.gz) |
+| **Linux (Debian / Ubuntu)** | `amd64` | [`cobalt_0.1-1_amd64.deb`](https://github.com/Monoarchy/Cobalt/releases/download/v0.1_1/cobalt_0.1-1_amd64.deb) · [`tar.gz`](https://github.com/Monoarchy/Cobalt/releases/download/v0.1_1/cobalt-v0.1_1-debian-x86_64.tar.gz) · [headless](https://github.com/Monoarchy/Cobalt/releases/download/v0.1_1/cobalt-v0.1_1-debian-x86_64-headless.tar.gz) |
 
 SHA-256 checksums are attached to every release (`SHA256SUMS-arch.txt`, `SHA256SUMS-debian.txt`, `*.dmg.sha256`).
 

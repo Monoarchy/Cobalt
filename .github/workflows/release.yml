@@ -6,7 +6,7 @@ on:
       tag:
         description: "Release tag to build and attach assets to"
         required: true
-        default: "v0.1"
+        default: "v0.1_1"
       only_missing:
         description: "Build only Arch and macOS arm64 (skip Debian & Intel Mac)"
         required: false
@@ -37,11 +37,10 @@ jobs:
             cat > /tmp/release-notes.md <<'EOF'
           ## Cobalt ${{ env.TAG }}
 
-          - **Category-First Home**: LLMs (`:8080`), Text-to-Speech (`:8082`), Speech-to-Text (`:8081`), **ComfyUI** (`:8083`), and Image Generation (`:8083`).
-          - **Model-First Engine Selection**: Pick a model first, then select the recommended engine at the top (Scream-P100 for Inkling-2-Mini, PXA for most NVIDIA/CUDA LLMs, **MLX** for Apple Silicon M-series Macs, and **ik_llama.cpp** for Intel Macs).
-          - **TTS/STT Compute & Memory Allocation**: Choose GPU (VRAM) or CPU-only (System RAM) with explicit VRAM/RAM allocation sliders so you can keep GPU VRAM free for LLMs.
-          - **Unified Monorepo Release**: Bundles both `cobalt-server` and `cobalt` (`cobalt-bin` agent).
-          - **PEMS v1 Addon**: Pinecone Embodied Mind bridge addon (`:8087`).
+          - **Scream-P100 Engine Expansion**: `engine-q4e` default for **Qwen4-35B-A3B** on 2× P100, `engine-mg` + **DFlash 2** for **Muse-Glimmer-1.5-30B** & **Loyal-Puli-1.5-30B**, and native 1× P100 ternary **`mg-puli`** support.
+          - **Catalog & Memory Profiles**: Added **Loyal-Puli-1.5-30B**, `gpu_count`-aware 1×/2× P100 engine recommendations, and measured `memdb` VRAM/context scaling profiles.
+          - **Updated Benchmarks & KV Scaling**: New 2× and 1× Tesla P100 benchmark charts with **100K context KV scaling** bubbles (`GiB / 100K tokens`) and README reference table.
+          - **Docs**: Cross-OS `BUILD.md` (including Windows WSL2 & native MSVC agent) and `CONTRIBUTING.md` `ik_llama.cpp` MoE VRAM/RAM offloading guide.
 
           ### Assets
           - **macOS Apple Silicon (M-series, MLX)**: `Cobalt-${TAG}-macos-arm64.dmg`
@@ -102,7 +101,7 @@ jobs:
           if echo "${RAW_VER}" | grep -qE '^[0-9]+\.[0-9]+$'; then
             DEB_VER="${RAW_VER}.0"
           else
-            DEB_VER="${RAW_VER}"
+            DEB_VER="$(echo "${RAW_VER}" | tr '_' '-')"
           fi
 
           cat > dist/cobalt <<'EOF'
@@ -187,7 +186,7 @@ jobs:
           if echo "${RAW_VER}" | grep -qE '^[0-9]+\.[0-9]+$'; then
             DEB_VER="${RAW_VER}.0"
           else
-            DEB_VER="${RAW_VER}"
+            DEB_VER="$(echo "${RAW_VER}" | tr '_' '-')"
           fi
           gh release upload "${TAG}" \
             --repo "${GITHUB_REPOSITORY}" \
@@ -326,7 +325,7 @@ jobs:
           TAG: ${{ inputs.tag || github.ref_name }}
         run: |
           set -euo pipefail
-          VER="${TAG#v}"
+          VER="$(echo "${TAG#v}" | tr '_' '.')"
           SERVER_BIN="cobalt-server/target/${{ matrix.target }}/release/cobalt-server"
           AGENT_BIN="cobalt-agent/target/${{ matrix.target }}/release/opencode"
 
