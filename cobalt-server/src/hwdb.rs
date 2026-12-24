@@ -859,16 +859,6 @@ fn seed_hw_rules(conn: &Connection) -> Result<()> {
             "Benchmarked Scream-P100 engine-mg (8eb0e49f) 2×P100 150W (Muse Glimmer 1.5 30B pure Q4_K + DFlash 2 drafter, auto --drafter dflash*.gguf, -c 65536..1048576): 99.05 tok/s prose / 161.12 tok/s code / 475.93 pp, 142.20 tg on 6.3k prompt, 18.5 GiB VRAM (9,467/9,463 MiB), warm load 9.8s",
         ),
         (
-            "muse-glimmer",
-            "pascal_p100",
-            "pxa",
-            0,
-            0,
-            "999",
-            "-b 2048 -ub 1024 -fa on",
-            "Benchmarked PXA 2×P100 (Muse Glimmer 1.5 30B Q4_K_M): 141.05 pp / 19.31 tg, 18,940 MiB; PXQ4 requant 213.65 pp (+51.5%) / 22.93 tg (+18.7%), 17,326 MiB. PXA v5.1.0 refuses -sm tensor for muse-glimmer (no split builder), so layer split + FA + b2048/ub1024 wins; -fa off -8% tg, larger b/ub no gain",
-        ),
-        (
             "nemotron-labs-cascade-3",
             "pascal_p100",
             "pxa",
@@ -2291,11 +2281,6 @@ pub(crate) fn recommended_engines_for_model(
         || crate::config::is_muse_glimmer_model(&lower_path);
     let is_mistral5_nano = crate::config::is_nemochonk_model(model_id)
         || crate::config::is_nemochonk_model(&lower_path);
-    let is_mg_pure_q4k = is_muse_glimmer
-        && (lower_path.contains("/scream/")
-            || (lower_id.contains("q4_k")
-                && !lower_id.contains("q4_k_m")
-                && !lower_id.contains("pxq")));
     let is_scream_dir = model_path.is_dir()
         && (model_path.join("profile.json").is_file()
             || lower_path.contains("/scream/")
@@ -2334,16 +2319,15 @@ pub(crate) fn recommended_engines_for_model(
         for (eng, reason, _) in hw.tier.recommended_engines(EngineCategory::Llm) {
             push_unique(eng, reason);
         }
-    } else if is_mg_pure_q4k && hw.tier == HardwareTier::PascalP100 {
+    } else if is_muse_glimmer && hw.tier == HardwareTier::PascalP100 {
         push_unique(
             EngineKind::Scream,
             "Recommended Scream-P100 engine-mg + DFlash 2 for Muse Glimmer 1.5 (pure Q4_K, 99–161 tok/s)",
         );
-        push_unique(
-            EngineKind::Pxa,
-            "PXA fallback for Muse Glimmer 1.5",
-        );
         for (eng, reason, _) in hw.tier.recommended_engines(EngineCategory::Llm) {
+            if eng == EngineKind::Pxa {
+                continue;
+            }
             push_unique(eng, reason);
         }
     } else {
@@ -2693,20 +2677,30 @@ mod tests {
     }
 
     #[test]
-    fn muse_glimmer_p100_pxa_rule_is_selected() {
+    fn muse_glimmer_p100_scream_rule_is_selected() {
         let mut p100 = mock_hw(HardwareTier::PascalP100, "nvidia", "6.0", 14);
         p100.gpu_count = 2;
         p100.total_vram_mib = 32768;
         let d = recommended_model_defaults(
             &p100,
-            EngineKind::Pxa,
-            "Muse-Glimmer-1.5-30B-Uncensored-Q4_K_M",
-            16_935_315_808,
+            EngineKind::Scream,
+            "Muse-Glimmer-1.5-30B-Uncensored-Q4_K",
+            15_686_273_536,
         );
         assert!(!d.single_gpu);
         assert!(!d.cpu_only);
         assert_eq!(d.gpu_layers.as_deref(), Some("999"));
-        assert_eq!(d.extra_args, vec!["-b", "2048", "-ub", "1024", "-fa", "on"]);
+        assert!(d.extra_args.is_empty());
+
+        let opts = recommended_engines_for_model(
+            &p100,
+            "Muse-Glimmer-1.5-30B-Uncensored-Q4_K",
+            Path::new("/home/albert/Models/SCREAM/Muse-Glimmer-1.5-30B-Uncensored-Q4_K.gguf"),
+            15_686_273_536,
+            &[],
+        );
+        assert_eq!(opts.first().map(|o| o.engine), Some(EngineKind::Scream));
+        assert!(!opts.iter().any(|o| o.engine == EngineKind::Pxa));
     }
 
     #[test]
