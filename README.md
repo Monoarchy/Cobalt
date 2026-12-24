@@ -3,10 +3,13 @@
 </p>
 
 <p align="center">
-  <a href="https://monoarchy.com/cobalt"><img src="https://img.shields.io/badge/Website-monoarchy.com%2Fcobalt-3B82F6?style=for-the-badge" alt="Website" /></a>
   <a href="https://github.com/Monoarchy/Cobalt/releases/latest"><img src="https://img.shields.io/badge/Release-v0.1-60A5FA?style=for-the-badge&logo=github&logoColor=white" alt="Release v0.1" /></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-MIT-2563EB?style=for-the-badge" alt="MIT License" /></a>
   <img src="https://img.shields.io/badge/Built%20with-Rust-1D4ED8?style=for-the-badge&logo=rust&logoColor=white" alt="Built with Rust" />
+</p>
+
+<p align="center">
+  <a href="https://monoarchy.com"><img src="https://img.shields.io/badge/Created%20by-Monoarchy-3B82F6?style=for-the-badge" alt="Created by Monoarchy" height="44" /></a>
 </p>
 
 <p align="center">
@@ -64,10 +67,18 @@
 
 ---
 
-## Benchmarks (2× Tesla P100 · 32GB VRAM)
+## Benchmarks
+
+### 2× Tesla P100 · 32GB VRAM
 
 <p align="center">
   <img src="assets/p100-benchmarks.png" alt="Cobalt 2x Tesla P100 LLM Benchmarks" width="100%" />
+</p>
+
+### 1× Tesla P100 · 16GB VRAM + RAM Offload
+
+<p align="center">
+  <img src="assets/p100-1x-benchmarks.png" alt="Cobalt 1x Tesla P100 LLM Benchmarks (RAM Offload)" width="100%" />
 </p>
 
 ---
