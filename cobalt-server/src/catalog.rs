@@ -1517,6 +1517,84 @@ pub(crate) fn default_catalog() -> Vec<CatalogFamily> {
         },
     };
 
+    // 4b. Loyal-Puli-1.5-30B (LoyalAI GGUF — Muse Glimmer 1.5 architecture)
+    let loyal_puli_quants = vec![
+        make_single_quant(
+            "Loyal-Puli-1.5-30B-Q4_K_M",
+            "Q4_K_M",
+            "Loyal-Puli-1.5-30B-Q4_K_M.gguf",
+            16_935_315_872,
+            Some(true),
+        ),
+        make_single_quant(
+            "Loyal-Puli-1.5-30B-Q5_K_M",
+            "Q5_K_M",
+            "Loyal-Puli-1.5-30B-Q5_K_M.gguf",
+            19_811_399_904,
+            Some(false),
+        ),
+        make_single_quant(
+            "Loyal-Puli-1.5-30B-Q6_K",
+            "Q6_K",
+            "Loyal-Puli-1.5-30B-Q6_K.gguf",
+            22_867_239_392,
+            Some(false),
+        ),
+        make_single_quant(
+            "Loyal-Puli-1.5-30B-Q8_0",
+            "Q8_0",
+            "Loyal-Puli-1.5-30B-Q8_0.gguf",
+            29_612_982_240,
+            Some(false),
+        ),
+    ];
+
+    let loyal_puli = CatalogFamily {
+        id: "loyal-puli-1.5-30b".into(),
+        name: "Loyal-Puli-1.5-30B".into(),
+        category: EngineCategory::Llm,
+        category_key: "llm".into(),
+        target_engine: None,
+        has_uncensored_variant: false,
+        architecture: "muse_glimmer".into(),
+        arch_summary: "Muse Glimmer 1.5 dense Transformer (52 layers: 39 SWA + 13 full)".into(),
+        params_summary: "27.9B text params (dense · ternary native 6.95 GB checkpoint available)".into(),
+        native_context: 131_072,
+        native_context_label: "128K tokens (131,072)".into(),
+        default_ctx_size: 131_072,
+        default_kv_cache: KvCacheType::Fp16,
+        kv_mib_per_1k_fp16: 13.0,
+        compute_mib_per_1k: 0.0,
+        has_ngram_streaming: false,
+        ngram_note: "Runs at full Muse Glimmer 1.5 speed on 2× P100 via Scream-P100 engine-mg + DFlash 2 (load-time Q6_K->Q4_K). Native 6.9 GB ternary checkpoint fits 100% on 1× P100 via mg-puli.".into(),
+        thinking_summary: "Yes (low / medium / high / xhigh · default xhigh)".into(),
+        looping_summary: "No".into(),
+        tool_calling: true,
+        license: "Apache 2.0".into(),
+        recommended_engines: "Scream-P100 (2× P100: engine-mg + DFlash 2 Q4_K_M; 1× P100: mg-puli 6.9 GB ternary), ik_llama.cpp".into(),
+        summary: "LoyalAI's compressed Muse Glimmer 1.5 30B model. Runs identically to Muse Glimmer 1.5 on 2× P100 (479.1 pp / 95–131 tg) and fits on a single 16 GB P100 in native ternary form (74.3 pp / 14.0 tg).".into(),
+        standard: CatalogVariant {
+            repo: "LoyalAI/Loyal-Puli-1.5-30B-GGUF".into(),
+            publisher: "LoyalAI".into(),
+            variant_label: "Official LoyalAI GGUF".into(),
+            variant_note: "Official GGUF releases (Q4_K_M recommended on 2× P100 with Scream-P100 engine-mg + DFlash 2). For 1× P100 native ternary (7.71 GiB VRAM), download LoyalAI/Loyal-Puli-1.5-30B into ~/Models/SCREAM/.".into(),
+            is_uncensored: false,
+            is_base_model: false,
+            companion_loras: Vec::new(),
+            quants: loyal_puli_quants,
+        },
+        uncensored: CatalogVariant {
+            repo: String::new(),
+            publisher: String::new(),
+            variant_label: String::new(),
+            variant_note: String::new(),
+            is_uncensored: false,
+            is_base_model: false,
+            companion_loras: Vec::new(),
+            quants: Vec::new(),
+        },
+    };
+
     // 5. Nemotron-Labs-Cascade-3-30B-A3B (NetProjects GGUF)
     let mut cascade3_quants = vec![
         make_single_quant(
@@ -2249,6 +2327,7 @@ pub(crate) fn default_catalog() -> Vec<CatalogFamily> {
         lfm3,
         inkling,
         muse_glimmer,
+        loyal_puli,
         cascade3,
         nemochonk,
         whisper_en,

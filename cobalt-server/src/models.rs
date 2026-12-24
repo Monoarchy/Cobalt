@@ -284,8 +284,10 @@ fn scan_llm_unified_dir(
                 continue;
             }
 
-            // Scream-P100 folder (either has profile.json or lives under SCREAM/)
-            if path.join("profile.json").is_file() || in_scream_dir {
+            // Scream-P100 folder (has profile.json, ternary scales.st+layer-00.st, or lives under SCREAM/)
+            let is_puli_dir =
+                path.join("scales.st").is_file() && path.join("layer-00.st").is_file();
+            if path.join("profile.json").is_file() || is_puli_dir || in_scream_dir {
                 let folder_files = collect_model_files_in_folder(&path);
                 if folder_files.is_empty() {
                     continue;
@@ -586,8 +588,10 @@ fn scan_subdir(
         return;
     }
 
-    // Scream-P100 DATA directory containing profile.json — only for Scream LLM
-    if path.join("profile.json").is_file() {
+    // Scream-P100 DATA directory containing profile.json or ternary scales.st+layer-00.st — only for Scream LLM
+    if path.join("profile.json").is_file()
+        || (path.join("scales.st").is_file() && path.join("layer-00.st").is_file())
+    {
         if cfg.engine == EngineKind::Scream && seen_ids.insert(name.to_string()) {
             out.push(build_folder_model(
                 name.to_string(),

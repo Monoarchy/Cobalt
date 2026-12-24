@@ -869,6 +869,16 @@ fn seed_hw_rules(conn: &Connection) -> Result<()> {
             "Benchmarked Scream-P100 engine-mg (8eb0e49f) 2×P100 150W (Muse Glimmer 1.5 30B pure Q4_K + DFlash 2 drafter, auto --drafter dflash*.gguf, -c 65536..1048576): 99.05 tok/s prose / 161.12 tok/s code / 475.93 pp, 142.20 tg on 6.3k prompt, 18.5 GiB VRAM (9,467/9,463 MiB), warm load 9.8s",
         ),
         (
+            "loyal-puli",
+            "pascal_p100",
+            "scream",
+            0,
+            0,
+            "999",
+            "",
+            "2×P100 150W (engine-mg + DFlash 2, Q4_K_M load-time Q6_K->Q4_K, -c 131072): 479.1 tok/s pp / 95.3–130.6 tok/s tg, 19.3 GiB VRAM, 15.0s load. 1×P100 150W (mg-puli --gpus 1, 6.9 GB ternary): 74.3 tok/s pp / 14.0 tok/s tg, 7.71 GiB VRAM",
+        ),
+        (
             "nemotron-labs-cascade-3",
             "pascal_p100",
             "pxa",
@@ -2295,6 +2305,7 @@ pub(crate) fn recommended_engines_for_model(
         || crate::config::is_qwen4_model(&lower_path);
     let is_scream_dir = model_path.is_dir()
         && (model_path.join("profile.json").is_file()
+            || (model_path.join("scales.st").is_file() && model_path.join("layer-00.st").is_file())
             || lower_path.contains("/scream/")
             || lower_id.contains("nvfp4"));
     let is_scream_compat = is_inkling2
@@ -2333,22 +2344,44 @@ pub(crate) fn recommended_engines_for_model(
             push_unique(eng, reason);
         }
     } else if is_qwen4 && hw.tier == HardwareTier::PascalP100 {
-        push_unique(
-            EngineKind::Scream,
-            "Recommended Scream-P100 engine-q4e for Qwen4-35B-A3B (118.6 tok/s decode, 2,048 tok/s prefill)",
-        );
-        push_unique(
-            EngineKind::Pxa,
-            "PXA fallback for Qwen4-35B-A3B (supports runtime LoRA & 1× P100 offload)",
-        );
+        if hw.gpu_count >= 2 {
+            push_unique(
+                EngineKind::Scream,
+                "Recommended Scream-P100 engine-q4e for Qwen4-35B-A3B (2× P100: 118.6 tok/s decode, 2,048 tok/s prefill)",
+            );
+            push_unique(
+                EngineKind::Pxa,
+                "PXA fallback for Qwen4-35B-A3B (supports runtime LoRA & 1× P100 offload)",
+            );
+        } else {
+            push_unique(
+                EngineKind::Pxa,
+                "Recommended PXA for Qwen4-35B-A3B on 1× P100 (-ot blk.(20-39).ffn_.*_exps.=CPU, 128K ctx, q8_0 KV)",
+            );
+            push_unique(
+                EngineKind::Scream,
+                "Scream-P100 engine-q4e (requires 2× P100)",
+            );
+        }
         for (eng, reason, _) in hw.tier.recommended_engines(EngineCategory::Llm) {
             push_unique(eng, reason);
         }
     } else if is_muse_glimmer && hw.tier == HardwareTier::PascalP100 {
-        push_unique(
-            EngineKind::Scream,
-            "Recommended Scream-P100 engine-mg + DFlash 2 for Muse Glimmer 1.5 (pure Q4_K, 99–161 tok/s)",
-        );
+        if hw.gpu_count >= 2 {
+            push_unique(
+                EngineKind::Scream,
+                "Recommended Scream-P100 engine-mg + DFlash 2 (2× P100: Q4_K / Q4_K_M, 479 pp / 95–173 tg)",
+            );
+        } else {
+            push_unique(
+                EngineKind::Scream,
+                "Scream-P100 mg-puli --gpus 1 for 6.9 GB ternary Loyal Puli 1.5 (74.3 pp / 14.0 tg, 7.71 GiB VRAM)",
+            );
+            push_unique(
+                EngineKind::IkLlama,
+                "ik_llama.cpp fallback for Q4_K / Q4_K_M on 1× P100 (engine-mg requires 2 GPUs)",
+            );
+        }
         for (eng, reason, _) in hw.tier.recommended_engines(EngineCategory::Llm) {
             if eng == EngineKind::Pxa {
                 continue;
