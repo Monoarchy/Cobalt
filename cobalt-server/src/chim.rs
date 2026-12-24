@@ -646,7 +646,7 @@ pub(crate) async fn start_chim_addon(server_cfg: &CobaltServerConfig) -> Result<
     ensure_runtime_dir()?;
     let _unused = std::fs::remove_file(chim_error_path());
 
-    let exe = std::env::current_exe()?;
+    let exe = crate::config::current_exe_path()?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--addon-daemon")
         .arg("chim")

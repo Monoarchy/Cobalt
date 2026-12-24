@@ -1157,7 +1157,12 @@ async fn handle_tts_speak(
     };
 
     let installed = list_installed_audiocpp_models();
-    let want = req.model_id.trim();
+    let cfg_tts = st.cfg.read().tts_model.trim().to_string();
+    let want = if req.model_id.trim().is_empty() {
+        cfg_tts.as_str()
+    } else {
+        req.model_id.trim()
+    };
     let chosen = if want.is_empty() {
         installed.first()
     } else {

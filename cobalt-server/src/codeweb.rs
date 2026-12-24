@@ -235,7 +235,7 @@ pub(crate) async fn start_codeweb_addon(cfg: &CobaltServerConfig) -> Result<Code
     let _unused = std::fs::create_dir_all(acfg.resolved_projects_dir());
     let _unused = std::fs::remove_file(codeweb_error_path());
 
-    let exe = std::env::current_exe().context("Failed to locate cobalt-server binary")?;
+    let exe = crate::config::current_exe_path().context("Failed to locate cobalt-server binary")?;
     let mut cmd = std::process::Command::new(exe);
     cmd.args(["--addon-daemon", "codeweb"])
         .stdin(Stdio::null())
@@ -502,6 +502,7 @@ pub(crate) async fn run_agent_ui_server(host: Option<String>, port: Option<u16>)
 
 pub(crate) async fn run_codeweb_addon_daemon(_cfg: CobaltServerConfig) -> Result<()> {
     ensure_runtime_dir()?;
+    let _unused = std::fs::write(codeweb_pid_path(), format!("{}\n", std::process::id()));
     let acfg = CodewebAddonConfig::load();
     let projects_dir = acfg.resolved_projects_dir();
     if let Err(e) = std::fs::create_dir_all(&projects_dir) {

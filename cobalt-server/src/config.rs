@@ -3,6 +3,21 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+/// Resolves the running executable path, stripping Linux's `" (deleted)"` suffix when the binary
+/// was replaced in-place (e.g. by `./install.sh`) and the original path exists on disk.
+pub(crate) fn current_exe_path() -> Result<PathBuf> {
+    let exe = std::env::current_exe().context("Failed to locate current executable")?;
+    if let Some(raw) = exe.to_str() {
+        if let Some(stripped) = raw.strip_suffix(" (deleted)") {
+            let candidate = PathBuf::from(stripped);
+            if candidate.exists() {
+                return Ok(candidate);
+            }
+        }
+    }
+    Ok(exe)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "UPPERCASE")]
 pub(crate) enum EngineCategory {

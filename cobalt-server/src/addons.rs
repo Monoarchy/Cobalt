@@ -953,7 +953,7 @@ pub(crate) async fn start_whisper_addon(
     ensure_ufw_lan_ports(&[(wcfg.port, "Whisper STT")]);
     let _unused = std::fs::remove_file(whisper_error_path());
 
-    let exe = std::env::current_exe()?;
+    let exe = crate::config::current_exe_path()?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--addon-daemon")
         .arg("whisper")
@@ -1422,7 +1422,7 @@ pub(crate) async fn start_webchat_addon(
     ensure_ufw_lan_ports(&[(wcfg.port, "WebChat UI")]);
     let _unused = std::fs::remove_file(webchat_error_path());
 
-    let exe = std::env::current_exe()?;
+    let exe = crate::config::current_exe_path()?;
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("--addon-daemon")
         .arg("webchat")

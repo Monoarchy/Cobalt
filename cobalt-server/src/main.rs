@@ -917,7 +917,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
         }
 
         ensure_runtime_dir()?;
-        let exe = std::env::current_exe()?;
+        let exe = crate::config::current_exe_path()?;
         let mut cmd = std::process::Command::new(exe);
         cmd.arg("--headless-daemon");
         if let Some(ref h) = cli.host {
@@ -986,7 +986,7 @@ async fn async_main(cli: Cli, mut cfg: CobaltServerConfig, cli_port: Option<u16>
             return Ok(());
         }
         ensure_runtime_dir()?;
-        let exe = std::env::current_exe()?;
+        let exe = crate::config::current_exe_path()?;
 
         let mut cmd = std::process::Command::new(exe);
         cmd.arg("--webapp-daemon");
