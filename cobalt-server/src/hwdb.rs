@@ -791,6 +791,16 @@ fn seed_hw_rules(conn: &Connection) -> Result<()> {
         (
             "qwen4",
             "pascal_p100",
+            "scream",
+            0,
+            0,
+            "999",
+            "",
+            "Benchmarked Scream-P100 engine-q4e 2×P100 150W (Q4E_TABLES_RAM=0, -c 65536): 118.6 tok/s decode / 2,048 tok/s prefill (4096 tok), warm load 22.1 s, 1.70 GB free VRAM per card",
+        ),
+        (
+            "qwen4",
+            "pascal_p100",
             "pxa",
             0,
             0,
@@ -2281,6 +2291,8 @@ pub(crate) fn recommended_engines_for_model(
         || crate::config::is_muse_glimmer_model(&lower_path);
     let is_mistral5_nano = crate::config::is_nemochonk_model(model_id)
         || crate::config::is_nemochonk_model(&lower_path);
+    let is_qwen4 = crate::config::is_qwen4_model(model_id)
+        || crate::config::is_qwen4_model(&lower_path);
     let is_scream_dir = model_path.is_dir()
         && (model_path.join("profile.json").is_file()
             || lower_path.contains("/scream/")
@@ -2288,6 +2300,7 @@ pub(crate) fn recommended_engines_for_model(
     let is_scream_compat = is_inkling2
         || is_muse_glimmer
         || is_mistral5_nano
+        || is_qwen4
         || is_scream_dir
         || lower_id.contains("qwen3.5")
         || lower_id.contains("qwen3_5")
@@ -2315,6 +2328,18 @@ pub(crate) fn recommended_engines_for_model(
         push_unique(
             EngineKind::Pxa,
             "PXA fallback with single-GPU Flash Attention tuning",
+        );
+        for (eng, reason, _) in hw.tier.recommended_engines(EngineCategory::Llm) {
+            push_unique(eng, reason);
+        }
+    } else if is_qwen4 && hw.tier == HardwareTier::PascalP100 {
+        push_unique(
+            EngineKind::Scream,
+            "Recommended Scream-P100 engine-q4e for Qwen4-35B-A3B (118.6 tok/s decode, 2,048 tok/s prefill)",
+        );
+        push_unique(
+            EngineKind::Pxa,
+            "PXA fallback for Qwen4-35B-A3B (supports runtime LoRA & 1× P100 offload)",
         );
         for (eng, reason, _) in hw.tier.recommended_engines(EngineCategory::Llm) {
             push_unique(eng, reason);

@@ -1592,11 +1592,64 @@ impl EngineSupervisor {
             } else {
                 None
             };
+            let is_qwen4 = crate::config::is_qwen4_model(&model.id)
+                || crate::config::is_qwen4_model(&model.model_file.to_string_lossy());
+            let q4e_run_sh = if is_qwen4
+                && is_executable_file(&scream_base.join("engine-q4e").join("build").join("q4e"))
+            {
+                Some(scream_base.join("engine-q4e").join("serve").join("run_server.sh"))
+                    .filter(|p| is_executable_file(p))
+            } else {
+                None
+            };
             #[expect(
                 clippy::option_if_let_else,
                 reason = "multi-step command builder is clearer as if-let"
             )]
-            if let Some(run_sh) = mg_run_sh {
+            if let Some(run_sh) = q4e_run_sh {
+                // Scream-P100 Qwen4-35B-A3B uses engine-q4e/serve/run_server.sh
+                let first_shard = if model.model_file.is_dir() {
+                    std::fs::read_dir(&model.model_file)
+                        .ok()
+                        .and_then(|rd| {
+                            let mut files: Vec<PathBuf> = rd
+                                .flatten()
+                                .map(|e| e.path())
+                                .filter(|p| {
+                                    p.extension().and_then(|x| x.to_str()) == Some("gguf")
+                                })
+                                .collect();
+                            files.sort();
+                            files
+                                .iter()
+                                .find(|p| p.to_string_lossy().contains("-00001-of-"))
+                                .cloned()
+                                .or_else(|| files.into_iter().next())
+                        })
+                        .unwrap_or_else(|| model.model_file.clone())
+                } else {
+                    model.model_file.clone()
+                };
+                let ctx_arg = if model.ctx_size > 0 {
+                    model.ctx_size.to_string()
+                } else {
+                    "65536".to_string()
+                };
+                let mut c = Command::new("bash");
+                c.arg(&run_sh)
+                    .arg("--model")
+                    .arg(&first_shard)
+                    .arg("--alias")
+                    .arg(&model.id)
+                    .arg("--host")
+                    .arg("127.0.0.1")
+                    .arg("--port")
+                    .arg(backend_port.to_string())
+                    .arg("-c")
+                    .arg(&ctx_arg);
+                c.env("PY", scream_py());
+                c
+            } else if let Some(run_sh) = mg_run_sh {
                 // Scream-P100 Muse Glimmer 1.5 uses engine-mg/serve/run_server.sh
                 let ctx_arg = if model.ctx_size > 0 {
                     model.ctx_size.to_string()

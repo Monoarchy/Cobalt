@@ -366,6 +366,7 @@ fn is_scream_supported_model(id: &str) -> bool {
     crate::config::is_inkling2_model(id)
         || crate::config::is_muse_glimmer_model(id)
         || crate::config::is_nemochonk_model(id)
+        || crate::config::is_qwen4_model(id)
         || lower.contains("qwen3.5")
         || lower.contains("qwen3_5")
         || lower.contains("q35")

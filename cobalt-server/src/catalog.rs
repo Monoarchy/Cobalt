@@ -876,7 +876,7 @@ pub(crate) fn default_catalog() -> Vec<CatalogFamily> {
         looping_summary: "No".into(),
         tool_calling: true,
         license: "Apache 2.0".into(),
-        recommended_engines: "PXA (recommended), llama.cpp".into(),
+        recommended_engines: "Scream-P100 (recommended on 2× P100, engine-q4e), PXA, llama.cpp".into(),
         summary: "Hybrid linear + sparse attention MoE with massive SSD-streamable n-gram embedding table and 1M native context.".into(),
         standard: CatalogVariant {
             repo: "unsloth/Qwen4-35B-A3B-GGUF".into(),

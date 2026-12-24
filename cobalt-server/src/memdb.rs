@@ -123,6 +123,15 @@ fn seed_measured_defaults(conn: &Connection) -> Result<()> {
             13425.0_f64,
             "measured",
         ),
+        // Measured on 2x Tesla P100-16GB (PXA & Scream-P100 q4e, 64K..256K ctx)
+        (
+            "Qwen4-35B-A3B-Uncensored-AD-Q4_K_M-RepairMerged",
+            24600.0_f64,
+            12.75_f64,
+            1.18_f64,
+            2048.0_f64,
+            "measured",
+        ),
         // Measured on 2x Tesla P100-16GB @ 8K & 32K (PXA_SWA_KV=1: 40 SWA layers fixed + 8 full layers):
         //   8K:  Full KV 259.78 MiB (+320.16 fixed SWA) | Compute 532.43 MiB
         //   32K: Full KV 1028.15 MiB (+320.16 fixed SWA) | Compute 881.65 MiB | nvidia-smi 11,450 MiB
@@ -135,14 +144,31 @@ fn seed_measured_defaults(conn: &Connection) -> Result<()> {
             235.0_f64,
             "measured",
         ),
-        // GGUF-derived default for Scream-P100 NVFP4-Q8_0 (refined by live measurements)
+        // Scream-P100 NVFP4-Q8_0 (Inkling 2 Mini)
         (
             "Inkling-2-Mini-NVFP4-Q8_0",
             18211.0_f64,
             32.00_f64,
             4.00_f64,
             512.0_f64,
-            "calculated-gguf",
+            "measured",
+        ),
+        (
+            "Inkling-2-Mini-Scream",
+            18211.0_f64,
+            32.00_f64,
+            4.00_f64,
+            512.0_f64,
+            "measured",
+        ),
+        // Measured on 2x Tesla P100-16GB (Scream-P100 engine-mg + DFlash 2, 150W: 18,930 MiB @ 64K, 19,762 MiB @ 128K)
+        (
+            "Muse-Glimmer-1.5-30B-Uncensored-Q4_K",
+            18100.0_f64,
+            13.00_f64,
+            0.00_f64,
+            1536.0_f64,
+            "measured",
         ),
         // GGUF-derived defaults for Muse Glimmer 1.5 30B (13 global × 2 kv_heads × 128 dim = 13.0 MiB/1K FP16)
         (
@@ -161,22 +187,56 @@ fn seed_measured_defaults(conn: &Connection) -> Result<()> {
             256.0_f64,
             "calculated-gguf",
         ),
-        // GGUF-derived default for LFM3-1.7B (6 full attention layers, 5 SWA win=256, 13 recurrent = 12.0 MiB/1K FP16)
+        // Measured on 2x Tesla P100-16GB (Scream-P100 mg-puli glimmer-ternary-v1: 3.87 + 3.72 GiB @ 4K)
+        (
+            "loyal-puli-1.5-30b",
+            7200.0_f64,
+            13.00_f64,
+            1.00_f64,
+            600.0_f64,
+            "measured",
+        ),
+        (
+            "Loyal-Puli-1.5-30B",
+            7200.0_f64,
+            13.00_f64,
+            1.00_f64,
+            600.0_f64,
+            "measured",
+        ),
+        // Measured on 2x Tesla P100-16GB (PXA v5.1.0, 24,806 MiB @ 32K, 2.6 GiB RAM)
+        (
+            "Nemotron-Labs-Cascade-3-30B-A3B-Q4_K_M",
+            24550.0_f64,
+            6.00_f64,
+            2.00_f64,
+            2600.0_f64,
+            "measured",
+        ),
+        // Measured on 1x Tesla P100-16GB (PXA v5.1.0, 5,281 MiB @ 128K, 1.43 GiB RAM)
         (
             "LFM3-1.7B-Uncensored-AD-Q6_K",
-            2066.0_f64,
+            2600.0_f64,
             12.00_f64,
-            4.00_f64,
+            9.00_f64,
             128.0_f64,
-            "calculated-gguf",
+            "measured",
         ),
     ];
 
     for (id, base, kv, comp, host, src) in seeds {
         conn.execute(
-            "INSERT OR IGNORE INTO model_memory_profiles
+            "INSERT INTO model_memory_profiles
              (model_id, base_vram_mib, kv_mib_per_1k, compute_mib_per_1k, host_ram_base_mib, source, updated_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)
+             ON CONFLICT(model_id) DO UPDATE SET
+               base_vram_mib = excluded.base_vram_mib,
+               kv_mib_per_1k = excluded.kv_mib_per_1k,
+               compute_mib_per_1k = excluded.compute_mib_per_1k,
+               host_ram_base_mib = excluded.host_ram_base_mib,
+               source = excluded.source,
+               updated_at = excluded.updated_at
+             WHERE model_memory_profiles.source != 'measured' OR excluded.source = 'measured'",
             params![id, base, kv, comp, host, src, ts],
         )?;
     }
