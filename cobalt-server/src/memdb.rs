@@ -187,6 +187,15 @@ fn seed_measured_defaults(conn: &Connection) -> Result<()> {
             256.0_f64,
             "calculated-gguf",
         ),
+        // Measured on 2x Tesla P100-16GB (Scream-P100 engine-mg + DFlash 2, 150W: 19,762 MiB @ 128K)
+        (
+            "Loyal-Puli-1.5-30B-Q4_K_M",
+            18100.0_f64,
+            13.00_f64,
+            0.00_f64,
+            1536.0_f64,
+            "measured",
+        ),
         // Measured on 2x Tesla P100-16GB (Scream-P100 mg-puli glimmer-ternary-v1: 3.87 + 3.72 GiB @ 4K)
         (
             "loyal-puli-1.5-30b",

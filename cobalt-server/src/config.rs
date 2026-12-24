@@ -565,7 +565,7 @@ pub(crate) fn is_muse_glimmer_model(model_id: &str) -> bool {
         .filter(|c| !matches!(c, '-' | '_' | ' ' | '.'))
         .flat_map(char::to_lowercase)
         .collect();
-    norm.contains("museglimmer") || norm.contains("glimmer15")
+    norm.contains("museglimmer") || norm.contains("glimmer15") || norm.contains("loyalpuli")
 }
 
 pub(crate) fn is_nemotron_cascade3_model(model_id: &str) -> bool {
